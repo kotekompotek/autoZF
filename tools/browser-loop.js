@@ -288,22 +288,31 @@
     const hire = buy.some((e) => e.itemId === 'D_FLOWER1') ? null : hirePlan(budget, placed, nextId);
     if (hire) buy.push(hire);
     if (buy.length) { await act(buy); await restart(); }
-    let extra = 0;
+    let extra = await freeGifts();
     for (const step of L.steps) extra += (await step(ctx)) || 0; // шаги, добавленные снаружи: zfLoop.steps.push(async (ctx) => …)
     return ev.length + sell.length + buy.length + extra;
   }
 
-  async function friendIds() { // друзья со страницы «Игроки»: у них форма «Удалить»
-    const ids = [];
-    let url = '/players?sort=id';
-    for (let page = 0; page < 8 && url; page++) {
-      const d = new DOMParser().parseFromString(await (await fetch(url)).text(), 'text/html');
-      for (const f of d.querySelectorAll('form[action^="/profile/friends/remove"] input[name=id]')) ids.push(f.value);
-      const next = [...d.querySelectorAll('a')].find((a) => a.textContent.trim().startsWith('Дальше'));
-      url = next && next.getAttribute('href');
-      await sleep(500);
-    }
-    return ids;
+  async function friendIds() { // друзья со страницы профиля: у каждого форма «Удалить»; раз в игровые сутки
+    if (L.friends && L.friendsDay === mskDay()) return L.friends;
+    const d = new DOMParser().parseFromString(await (await fetch('/profile?tab=friends')).text(), 'text/html');
+    L.friends = [...new Set([...d.querySelectorAll('form[action^="/profile/friends/remove"] input[name=id]')].map((f) => f.value))];
+    L.friendsDay = mskDay();
+    return L.friends;
+  }
+  async function freeGifts() { // бесплатный подарок соседям и друзьям раз в сутки; со склада ничего не берёт
+    const ok = ((IT.FREE_GIFTS || {}).freeGifts || []).filter((g) => (g.level || 0) <= S.level && !g.startDate && !g.endDate && !g.limit && !g.mission).map((g) => bare(g.item));
+    const gift = ok.includes('CR_44') ? 'CR_44' : ok[0];
+    const blocked = new Set((S.freeGiftUsers || []).filter((g) => g.blockedUntil > now()).map((g) => g.user));
+    const prefix = FV.channelid + '.' + FV.siteid + '.';
+    const todo = [...new Set([...Array.from({ length: 10 }, (_, i) => 'b' + (i + 1)), ...(await friendIds())].map((u) => prefix + u))].filter((u) => !blocked.has(u));
+    if (!gift || !todo.length) return 0;
+    const ev = [];
+    for (let i = 0; i < todo.length; i += 20) ev.push({ type: 'gifts', action: 'sendFreeGifts', itemId: gift, userIds: todo.slice(i, i + 20), msg: '' });
+    await act(ev);
+    await restart();
+    say('подарил ' + nm(gift) + ': ' + todo.length);
+    return ev.length;
   }
   async function visits() { // раз в игровые сутки: сундуки, клады, бесплатные подарки
     const freePack = {};

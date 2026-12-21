@@ -14,7 +14,15 @@ from autozf.friends import Friends, parse_players
 from autozf.layout import Layout, LayoutError, parse_compositions, parse_world
 from autozf.memory import Memory
 from autozf.needs import Needs
-from autozf.planner import next_wakeup, plan, plan_bury, plan_cleanup, plan_visit
+from autozf.planner import (
+    free_gift_item,
+    next_wakeup,
+    plan,
+    plan_bury,
+    plan_cleanup,
+    plan_free_gifts,
+    plan_visit,
+)
 from autozf.protocol import ProtocolError, ServerError, decode, encode, md5, salt
 from autozf.state import Catalog, State
 
@@ -41,6 +49,12 @@ ITEMS = [
     {"id": "IDOL", "type": "decoration", "buyCoins": 50000, "sellCoins": 5000, "objAnim": ["rock"]},
     {"id": "CRYPT", "type": "decoration", "buyCash": 1000, "sellCoins": 0, "objAnim": ["rock"]},
     {"id": "BENCH", "type": "decoration", "buyCoins": 3500, "sellCoins": 350, "objAnim": ["rock"]},
+    {"id": "FREE_GIFTS", "type": "freeGifts", "freeGifts": [
+        {"item": "@EGG", "level": 0, "endDate": "1776027540000"},
+        {"item": "@CR_31", "level": 0},
+        {"item": "@CR_44", "level": 0},
+        {"item": "@CR_208", "level": 0, "limit": 20},
+        {"item": "@CR_99", "level": 30}]},
     {"id": "SG", "type": "stoneGrave", "buyCoins": 1000, "level": 1, "objAnim": ["rock"]},
     {"id": "SG2", "type": "stoneGraveDouble", "buyCoins": 20000, "level": 11, "objAnim": ["rock"]},
     {"id": "COOKS", "type": "cookGrave", "brainsCount": 2, "buyCoins": 50000, "objAnim": ["rock"]},
@@ -720,3 +734,19 @@ def test_brains_split_into_lasting_and_temporary():
     }  # fmt: skip
     parsed = State.parse(message, now=1000)
     assert (parsed.brains, parsed.brains_temporary) == (3 + 1, 2)
+
+
+def test_free_gifts_once_a_day_to_everyone_in_batches():
+    users = [f"1.103.{n}" for n in range(25)]
+    given = [{"user": "1.103.0", "blockedUntil": 5000}, {"user": "1.103.1", "blockedUntil": 10}]
+    state = make_state([], free_gift_users=given)
+    events = plan_free_gifts(state, CATALOG, Config(), [*users, "1.103.2"])
+    assert [len(e["userIds"]) for e in events] == [20, 4]  # первому сегодня уже дарили
+    assert events[0] | {"userIds": []} == {
+        "type": "gifts", "action": "sendFreeGifts", "itemId": "CR_44", "userIds": [], "msg": ""
+    }  # fmt: skip
+    assert "1.103.1" in events[0]["userIds"]  # его запрет уже истёк
+    assert plan_free_gifts(state, CATALOG, Config(free_gifts=False), users) == []
+    # праздничные, ограниченные и не по уровню не выбираются; без нужного берётся первый постоянный
+    assert free_gift_item(state, CATALOG, "EGG") == "CR_31"
+    assert free_gift_item(state, CATALOG, "CR_99") == "CR_31"

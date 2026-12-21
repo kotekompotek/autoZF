@@ -344,6 +344,57 @@ def plan_hire(build: Build) -> list[Event]:
     return []
 
 
+FREE_GIFTS = "FREE_GIFTS"
+GIFT_BATCH = 20  # получателей в одном событии; клиент тоже шлёт пачками
+
+
+def free_gift_item(state: State, catalog: Catalog, wanted: str) -> str | None:
+    """Бесплатный подарок на сегодня: wanted, если он есть среди постоянных, иначе первый из них.
+
+    Праздничные (с датами), ограниченные по числу и привязанные к заданию бот не выбирает.
+    """
+    options = [
+        ref(entry["item"])
+        for entry in catalog.get(FREE_GIFTS).get("freeGifts", [])
+        if entry.get("level", 0) <= state.level
+        and not any(entry.get(key) for key in ("startDate", "endDate", "limit", "mission"))
+    ]
+    if wanted in options:
+        return wanted
+    return options[0] if options else None
+
+
+def plan_free_gifts(
+    state: State, catalog: Catalog, config: Config, users: list[str]
+) -> list[Event]:
+    """Подарить бесплатный подарок всем из users, кому сегодня ещё не дарили.
+
+    Подарок бесплатный и со склада ничего не берёт. Одному игроку можно дарить раз в сутки:
+    сервер записывает его в state.freeGiftUsers с blockedUntil.
+    """
+    if not config.free_gifts:
+        return []
+    gift = free_gift_item(state, catalog, config.free_gift)
+    blocked = {
+        entry.get("user")
+        for entry in state.free_gift_users
+        if entry.get("blockedUntil", 0) > state.now
+    }
+    todo = list(dict.fromkeys(user for user in users if user not in blocked))
+    if gift is None or not todo:
+        return []
+    return [
+        {
+            "type": "gifts",
+            "action": "sendFreeGifts",
+            "itemId": gift,
+            "userIds": todo[start : start + GIFT_BATCH],
+            "msg": "",
+        }
+        for start in range(0, len(todo), GIFT_BATCH)
+    ]
+
+
 def plan_collections(state: State, config: Config, needs: Needs) -> list[Event]:
     """Обменять коллекции: только те, что засчитаются открытому заданию или никому не нужны."""
     if not config.exchange_collections:

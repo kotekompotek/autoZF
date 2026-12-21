@@ -60,6 +60,7 @@ class State:
     bury_slots: list[dict[str, Any]] = field(default_factory=list)
     brains: int = 0  # постоянные мозги для работников: свои и от закопанных соседей
     brains_temporary: int = 0  # купленные на время, скоро кончатся
+    free_gift_users: list[dict[str, Any]] = field(default_factory=list)  # кому уже дарили
     daily_from: int | None = None  # с какого момента (по часам клиента) доступен ежедневный бонус
 
     @classmethod
@@ -80,6 +81,7 @@ class State:
             gifted=[*state.get("remoteNewYear", []), *state.get("remoteTrickTreating", [])],
             collection=state.get("collectionItems", {}),
             bury_slots=state.get("burySlots", []),
+            free_gift_users=state.get("freeGiftUsers", []),
             brains=state.get("brainsCount", 0)
             + sum(bool(slot.get("user")) for slot in state.get("burySlots", [])),
             brains_temporary=sum(

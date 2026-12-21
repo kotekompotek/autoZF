@@ -11,7 +11,7 @@ from dataclasses import asdict
 from typing import Any, TextIO
 
 from .bot import Bot
-from .planner import is_free
+from .planner import FREE_GIFTS, is_free
 
 ALLOWED = {
     ("item", "pick"),
@@ -26,6 +26,7 @@ ALLOWED = {
     ("gameState", "gameState"),
     ("pickup", "pick"),
     ("gift", "applyGift"),
+    ("gifts", "sendFreeGifts"),
 }
 
 
@@ -36,6 +37,13 @@ def check(event: dict[str, Any], bot: Bot) -> None:
     gift = event.get("action") in ("remoteNewYear", "remoteTrickTreating")
     if gift and not is_free(bot.catalog.get(str(event.get("itemId", "")))):
         raise ValueError("дарить можно только бесплатные наборы")
+    if key == ("gifts", "sendFreeGifts"):
+        free = {
+            str(e.get("item", "")).lstrip("@")
+            for e in bot.catalog.get(FREE_GIFTS).get("freeGifts", [])
+        }
+        if event.get("itemId") not in free:
+            raise ValueError("дарить друзьям можно только бесплатные подарки")
     if key == ("item", "sell") and "objId" in event:
         raise ValueError("объекты с поля продаёт только сам бот по своим правилам")
     if key == ("item", "buy"):

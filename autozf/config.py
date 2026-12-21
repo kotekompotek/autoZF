@@ -27,6 +27,8 @@ class Config:
     daily_bonus: bool = True
     bury_neighbours: bool = True
     hire_workers: bool = True  # нанимать дровосеков и камнетёсов, пока есть свободные мозги
+    free_gifts: bool = True  # раз в сутки дарить друзьям и соседям бесплатный подарок
+    free_gift: str = "CR_44"  # что дарить («Мир»); если его нет в списке бесплатных, первое оттуда
     # мусор: дешёвые украшения на поле продаются; продажа необратима, поэтому выключено
     sell_junk: bool = False
     junk_max_price: int = 1500
