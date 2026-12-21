@@ -5,8 +5,10 @@
 // Если игру открыть в другом окне, сервер отзовёт сессию, и цикл остановится сам.
 (() => {
   if (window.zfLoop && window.zfLoop.running) return 'уже работает';
+  document.querySelectorAll('[data-zfloop]').forEach((e) => e.remove()); // плашка от прошлого запуска
   const L = (window.zfLoop = { running: true, log: [], cycles: 0, strikes: 0, started: Date.now(), digs: 0 });
   const box = document.createElement('div');
+  box.dataset.zfloop = '1';
   box.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:99999;background:#222;color:#fff;padding:8px 12px;border-radius:8px;font:13px sans-serif;max-width:460px';
   const text = document.createElement('div');
   const btn = document.createElement('button');
