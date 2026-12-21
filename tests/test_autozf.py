@@ -1,5 +1,6 @@
 import io
 import json
+import struct
 import zlib
 
 import pytest
@@ -10,16 +11,24 @@ from autozf.bot import Bot
 from autozf.client import GameClient, RateLimiter
 from autozf.config import Config
 from autozf.friends import Friends, parse_players
+from autozf.layout import Layout, LayoutError, parse_compositions, parse_world
 from autozf.memory import Memory
 from autozf.planner import next_wakeup, plan, plan_visit
 from autozf.protocol import ProtocolError, ServerError, decode, encode, md5, salt
 from autozf.state import Catalog, State
 
 ITEMS = [
-    {"id": "GROUND", "type": "ground", "buyCoins": 15},
-    {"id": "SLAG", "type": "slag"},
+    {"id": "GROUND", "type": "ground", "buyCoins": 15, "objAnim": ["ground_00"]},
+    {"id": "SLAG", "type": "slag", "objAnim": ["ground_00"]},
+    {"id": "main", "type": "location", "areas": [{"name": "mount", "cells": [2]}]},
+    {"id": "ROCK", "type": "stone", "objAnim": ["rock", "rock_turned"]},
+    {"id": "Q1", "type": "gameMission", "tasks": [
+        {"id": "T1", "type": "buy", "item": ["@P_14R"], "count": 2},
+        {"id": "T2", "type": "buy", "item": ["@ROCK"], "count": 3}]},
+    {"id": "A1", "type": "achievement", "tasks": [
+        {"id": "A1", "type": "buy", "item": ["@P_09"], "count": 300}]},
     {"id": "P_03R", "type": "seed", "level": 1, "buyCoins": 10, "harvestTime": 3600,
-     "storageItem": "@S_03"},
+     "storageItem": "@S_03", "objAnim": ["ground_00"]},
     {"id": "P_14R", "type": "seed", "level": 1, "buyCoins": 40, "harvestTime": 7200,
      "storageItem": "@S_14"},
     {"id": "P_09", "type": "seed", "level": 2, "buyCoins": 65, "harvestTime": 3600,
@@ -329,3 +338,111 @@ def test_bot_visits_each_friend_once_a_day(tmp_path):
     before = len(server.events)
     bot.cycle()
     assert not [e for e in server.events[before:] if e["action"] == "gameState"]
+
+
+def soc(entries):
+    out = struct.pack(">i", len(entries))
+    for name, rect, parts in entries:
+        out += struct.pack(">i", len(name)) + name.encode() + b"\x00" + struct.pack(">4i", *rect)
+        out += struct.pack(">i", parts) + b"\x00" * 12 * parts
+    return out
+
+
+def world(rows):
+    flat = [value for row in rows for value in row]
+    return zlib.compress(struct.pack(f">2i{len(flat)}i", len(rows[0]), len(rows), *flat))
+
+
+SOC = soc(
+    [("ground_00", (0, 0, 4, 4), 1), ("rock", (0, 0, 2, 1), 2), ("rock_turned", (-1, 0, 1, 2), 0)]
+)
+# Карта 6×4 клетки, то есть 12×8 единиц: слева участок 1, справа участок 2 (mount), угол 5 (вода).
+WORLD = world([[1, 1, 1, 1, 2, 2], [1, 1, 1, 1, 2, 2], [1, 1, 1, 1, 2, 2], [5, 5, 1, 1, 2, 2]])
+LAYOUT = Layout(parse_compositions(SOC), parse_world(WORLD), CATALOG)
+
+
+def test_client_files_parse_and_reject_garbage():
+    assert parse_compositions(zlib.compress(SOC))["rock_turned"] == (-1, 0, 1, 2)
+    assert parse_world(WORLD)[3] == [5, 5, 1, 1, 2, 2]
+    for broken in (SOC[:-1], SOC + b"\x00", b"\x78garbage", struct.pack(">i", -1)):
+        with pytest.raises(LayoutError):
+            parse_compositions(broken)
+    with pytest.raises(LayoutError):
+        parse_world(struct.pack(">3i", 2, 2, 1))
+
+
+def test_layout_rects_follow_rotation():
+    assert LAYOUT.rect(plot(1, "ROCK")) == (1, 0, 2, 1)
+    assert LAYOUT.rect({"id": 1, "item": "@ROCK", "x": 5, "y": 5, "rotate": 1}) == (4, 5, 1, 2)
+    assert LAYOUT.rect(plot(1, "TREE")) is None
+
+
+def test_free_spots_avoid_objects_water_and_closed_areas():
+    seeded = {"id": 1, "item": "@P_03R", "x": 0, "y": 0, "jobFinishTime": 10**9}
+    rock = {"id": 2, "item": "@ROCK", "x": 5, "y": 4, "rotate": 0}
+    state = make_state([seeded, rock])
+    # (0,4) залезает в воду, (4,4) занят камнем, (8,*) лежит в закрытом участке
+    assert LAYOUT.free_spots(state, "GROUND", (0, 0), 4) == [(4, 0)]
+    opened = make_state([seeded, rock], opened_areas=["mount"])
+    assert LAYOUT.free_spots(opened, "GROUND", (0, 0), 4) == [(4, 0), (8, 0), (8, 4)]
+    unknown = make_state([seeded, plot(3, "TREE")])
+    assert LAYOUT.unknown(unknown) == ["@TREE"]
+    assert LAYOUT.free_spots(unknown, "GROUND", (0, 0), 4) == []
+
+
+def test_expansion_buys_plots_within_budget_and_limit():
+    seeded = {"id": 7, "item": "@P_03R", "x": 0, "y": 0, "jobFinishTime": 10**9}
+    state = make_state([seeded], coins=60, opened_areas=["mount"])
+    events = plan(state, CATALOG, Config(), LAYOUT)
+    assert events == [
+        {"type": "item", "action": "buy", "objId": 8, "itemId": "GROUND", "x": 4, "y": 0},
+        {"type": "item", "action": "buy", "itemId": "P_03R", "objId": 8, "x": 4, "y": 0},
+        {"type": "item", "action": "buy", "objId": 9, "itemId": "GROUND", "x": 4, "y": 4},
+        {"type": "item", "action": "buy", "itemId": "P_03R", "objId": 9, "x": 4, "y": 4},
+    ]  # 60 монет: две грядки с клевером по 25, на третью уже не хватает
+    rich = make_state([seeded], coins=10**6, opened_areas=["mount"])
+    assert len(plan(rich, CATALOG, Config(max_plots=2), LAYOUT)) == 2
+    assert plan(rich, CATALOG, Config(expand=False), LAYOUT) == []
+    assert plan(rich, CATALOG, Config()) == []  # без карты бот не строит
+    away = make_state([seeded], coins=10**6, location="un_01")
+    assert not [e for e in plan(away, CATALOG, Config(), LAYOUT) if e["itemId"] == "GROUND"]
+
+
+def test_quest_crops_come_first_but_achievements_do_not():
+    missions = [
+        {"item": "@Q1", "type": "gameMission", "finished": False,
+         "tasks": {"T1": {"count": 1, "finished": False}}},
+        {"item": "@A1", "type": "achievement", "finished": False, "tasks": {}},
+    ]  # fmt: skip
+    state = make_state([plot(i, "GROUND") for i in (1, 2)], coins=1000, level=2, missions=missions)
+    bought = [e["itemId"] for e in plan(state, CATALOG, Config())]
+    assert bought == ["P_14R", "P_09"]  # одна тыква по заданию, дальше самое выгодное
+    assert [e["itemId"] for e in plan(state, CATALOG, Config(quest_crops=False))] == ["P_09"] * 2
+
+
+def test_client_resource_urls():
+    class Http:
+        def __init__(self):
+            self.urls = []
+
+        def get(self, url, timeout=None):
+            self.urls.append(url.removeprefix("https://zombiefarm.top"))
+
+            class Response:
+                text = "world.bin=aa\n!world.bin=150\nres/compositions.soc=bb\n"
+                content = b"data"
+
+                def raise_for_status(self):
+                    pass
+
+            return Response()
+
+    http = Http()
+    auth = GameAuth("1.103.5", "k", "VER")
+    client = GameClient(http, auth, RateLimiter(10, sleep=lambda _: None))
+    assert client.resource("res/compositions.soc") == client.resource("world.bin") == b"data"
+    assert http.urls == [
+        "/zf/res-sp/VERdigests.txt", "/zf/res-sp/res/bbcompositions.soc", "/zf/res-sp/aaworld.bin",
+    ]  # fmt: skip
+    with pytest.raises(ProtocolError):
+        client.resource("res/objects.sob")

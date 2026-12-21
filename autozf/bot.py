@@ -11,6 +11,7 @@ from .auth import AuthError
 from .client import GameClient
 from .config import Config
 from .friends import Friends
+from .layout import Layout
 from .memory import Memory
 from .planner import next_wakeup, plan, plan_visit
 from .protocol import ProtocolError
@@ -28,9 +29,18 @@ class Bot:
         config: Config,
         friends: Friends | None = None,
         memory: Memory | None = None,
+        layout: Layout | None = None,
     ) -> None:
         self.client, self.catalog, self.config = client, catalog, config
+        self.layout = layout
         self.friends, self.memory = friends, memory or Memory()
+
+    def plan(self, state: State) -> list[Event]:
+        if self.layout is not None and self.config.expand:
+            unknown = self.layout.unknown(state)
+            if unknown:
+                log.warning("грядки не докупаю: неизвестен размер %s", ", ".join(unknown[:5]))
+        return plan(state, self.catalog, self.config, self.layout)
 
     def read(self) -> State:
         message = self.client.snapshot()
@@ -56,7 +66,7 @@ class Bot:
 
     def cycle(self, dry_run: bool = False) -> State:
         before = self.read()
-        events = plan(before, self.catalog, self.config)
+        events = self.plan(before)
         summary = Counter(event["action"] for event in events)
         log.info(
             "ур. %d, монет %d, опыт %d; план: %s",
@@ -75,7 +85,7 @@ class Bot:
             log.error("друзья и гости: %s", exc)
         after = self.read()  # сервер не сообщает об отказах, поэтому сверяемся
         log.info("итог: монеты %+d, опыт %+d", after.coins - before.coins, after.xp - before.xp)
-        if events and len(plan(after, self.catalog, self.config)) >= len(events):
+        if events and len(self.plan(after)) >= len(events):
             log.warning("действия не изменили состояние: сервер их, видимо, отклонил")
         return after
 

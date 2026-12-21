@@ -11,7 +11,6 @@ from dataclasses import asdict
 from typing import Any, TextIO
 
 from .bot import Bot
-from .planner import plan
 
 ALLOWED = {
     ("item", "pick"),
@@ -44,7 +43,7 @@ def handle(request: dict[str, Any], bot: Bot) -> Any:
         view = asdict(state)
         useful = {"seed", "slag", "ground", "woodGrave", "stoneGrave"}
         view["objects"] = [o for o in state.objects if bot.catalog.type_of(o["item"]) in useful]
-        return {"state": view, "suggested": plan(state, bot.catalog, bot.config)}
+        return {"state": view, "suggested": bot.plan(state)}
     if command == "item":
         return bot.catalog.get(str(request["id"]))
     if command == "act":

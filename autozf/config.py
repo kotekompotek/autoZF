@@ -19,6 +19,10 @@ class Config:
     coin_reserve: int = 0
     crop: str | None = None
     keep: dict[str, int] = field(default_factory=dict)
+    quest_crops: bool = True
+    # новые грядки
+    expand: bool = True
+    max_plots: int = 40
     # друзья
     add_friends: bool = True
     friends_per_minute: float = 10.0

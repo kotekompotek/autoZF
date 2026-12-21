@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 Item = dict[str, Any]
@@ -38,6 +38,8 @@ class State:
     gifts: list[dict[str, Any]]
     objects: list[dict[str, Any]]
     now: int
+    opened_areas: list[str] = field(default_factory=list)
+    missions: list[dict[str, Any]] = field(default_factory=list)
 
     @classmethod
     def parse(cls, message: dict[str, Any], now: int) -> State:
@@ -52,4 +54,6 @@ class State:
             gifts=state.get("gifts", []),
             objects=event["gameObjects"],
             now=now,
+            opened_areas=event["location"].get("openedAreas", []),
+            missions=state.get("allMissions", []),
         )

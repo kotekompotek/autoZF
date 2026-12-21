@@ -13,6 +13,7 @@ from . import agent, auth, config
 from .bot import Bot
 from .client import GameClient, RateLimiter
 from .friends import Friends
+from .layout import Layout, LayoutError, parse_compositions, parse_world
 from .memory import Memory
 from .protocol import ProtocolError
 from .state import Catalog
@@ -44,6 +45,16 @@ def open_game(session: requests.Session) -> auth.GameAuth:
     return sign_in(session, interactive=False)
 
 
+def load_layout(client: GameClient, catalog: Catalog) -> Layout | None:
+    """Размеры объектов и карта. Без них бот играет, но ничего не строит."""
+    try:
+        sizes = parse_compositions(client.resource("res/compositions.soc"))
+        return Layout(sizes, parse_world(client.resource("world.bin")), catalog)
+    except (LayoutError, ProtocolError, requests.RequestException) as exc:
+        logging.getLogger("autozf").warning("строить не буду, карта не загрузилась: %s", exc)
+        return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="autozf", description="Автоматическая «Зомби Ферма»")
     parser.add_argument("--config", type=Path, default=Path("config.toml"))
@@ -66,7 +77,8 @@ def main() -> int:
         client = GameClient(session, open_game(session), limiter)
         friends = Friends(session, limiter, RateLimiter(settings.friends_per_minute / 60))
         memory = Memory(HOME / "state.json")
-        bot = Bot(client, Catalog(client.items()), settings, friends, memory)
+        catalog = Catalog(client.items())
+        bot = Bot(client, catalog, settings, friends, memory, load_layout(client, catalog))
         if args.command == "run":
             bot.run()
         elif args.command == "agent":

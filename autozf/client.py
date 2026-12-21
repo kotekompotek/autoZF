@@ -43,6 +43,7 @@ class GameClient:
         self._session_key: str | None = None
         self._request_id = 1
         self._server_time = 0
+        self._digests: dict[str, str] | None = None
         self._event_id = 0
 
     @property
@@ -78,6 +79,26 @@ class GameClient:
 
     def items(self) -> list[dict[str, Any]]:
         return self._post("/zombiesp/items").json()
+
+    def _get(self, path: str) -> requests.Response:
+        self._limiter.wait()
+        response = self._http.get(f"{BASE_URL}{path}", timeout=60)
+        response.raise_for_status()
+        return response
+
+    def resource(self, path: str) -> bytes:
+        """Файл клиента по имени из digests.txt, например res/compositions.soc."""
+        root = "/zf/res-sp/"
+        if self._digests is None:
+            lines = self._get(f"{root}{self._auth.digest_ver}digests.txt").text.splitlines()
+            pairs = (line.split("=", 1) for line in lines if "=" in line and line[0] != "!")
+            self._digests = dict(pairs)
+        if path not in self._digests:
+            raise ProtocolError(f"в списке файлов клиента нет {path}")
+        folder, _, name = path.rpartition("/")
+        return self._get(
+            f"{root}{folder + '/' if folder else ''}{self._digests[path]}{name}"
+        ).content
 
     def reset(self) -> None:
         """Забыть сессию: следующий snapshot() начнёт её заново."""

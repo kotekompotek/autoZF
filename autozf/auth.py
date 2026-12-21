@@ -24,6 +24,7 @@ class AuthError(Exception):
 class GameAuth:
     user: str
     auth_key: str
+    digest_ver: str = ""  # версия списка файлов клиента
 
 
 def parse_flashvars(html: str) -> GameAuth:
@@ -34,7 +35,7 @@ def parse_flashvars(html: str) -> GameAuth:
     values = {key: json.loads(value) for key, value in pairs}
     try:
         user = f"{values['channelid']}.{values['siteid']}.{values['UID']}"
-        return GameAuth(user=user, auth_key=values["auth"])
+        return GameAuth(user, values["auth"], values.get("digestVer", ""))
     except KeyError as exc:
         raise AuthError(f"в параметрах игры нет поля {exc}") from exc
 

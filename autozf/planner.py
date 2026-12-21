@@ -6,6 +6,7 @@ from math import hypot
 from typing import Any
 
 from .config import Config
+from .layout import Layout
 from .state import Catalog, Item, State, ref
 
 Event = dict[str, Any]
@@ -27,8 +28,34 @@ def profit_per_hour(seed: Item, catalog: Catalog) -> float:
     return (income - seed["buyCoins"]) * 3600 / seed["harvestTime"]
 
 
-def choose_seed(state: State, catalog: Catalog, config: Config, budget: int) -> Item | None:
-    """Самая выгодная культура, доступная по уровню, локации и монетам."""
+def quest_needs(state: State, catalog: Catalog) -> dict[str, int]:
+    """Сколько каких семян осталось купить по открытым заданиям (достижения не в счёт)."""
+    needs: dict[str, int] = {}
+    for mission in state.missions:
+        if mission.get("type") != "gameMission" or mission.get("finished"):
+            continue
+        if mission.get("disabled"):
+            continue
+        progress = mission.get("tasks", {})
+        for task in catalog.get(mission["item"]).get("tasks", []):
+            done = progress.get(task["id"], {})
+            left = task.get("count", 0) - done.get("count", 0)
+            if task.get("type") != "buy" or done.get("finished") or left <= 0:
+                continue
+            for item in task.get("item", []):
+                if catalog.type_of(item) == "seed":
+                    needs[ref(item)] = max(needs.get(ref(item), 0), left)
+    return needs
+
+
+def choose_seed(
+    state: State,
+    catalog: Catalog,
+    config: Config,
+    budget: int,
+    needs: dict[str, int] | None = None,
+) -> Item | None:
+    """Культура для посадки: заданная в настройках, нужная по заданию или самая выгодная."""
 
     def allowed(seed: Item) -> bool:
         places = seed.get("locations")
@@ -41,11 +68,16 @@ def choose_seed(state: State, catalog: Catalog, config: Config, budget: int) -> 
             and (not places or state.location in places)
         )
 
+    def profit(seed: Item) -> float:
+        return profit_per_hour(seed, catalog)
+
     options = [seed for seed in catalog.seeds if allowed(seed)]
     if config.crop:
         return next((seed for seed in options if seed["id"] == config.crop), None)
-    options = [seed for seed in options if profit_per_hour(seed, catalog) > 0]
-    return max(options, key=lambda seed: profit_per_hour(seed, catalog), default=None)
+    wanted = [seed for seed in options if (needs or {}).get(seed["id"], 0) > 0]
+    if wanted:
+        return max(wanted, key=profit)
+    return max((seed for seed in options if profit(seed) > 0), key=profit, default=None)
 
 
 def plan_gifts(state: State, config: Config) -> list[Event]:
@@ -72,12 +104,18 @@ def plan_sales(
     return events, income
 
 
-def plan_field(state: State, catalog: Catalog, config: Config) -> list[Event]:
-    """Собрать урожай, вскопать, продать, посадить."""
+PLOT_TYPES = ("seed", "slag", "ground")
+
+
+def plan_field(
+    state: State, catalog: Catalog, config: Config, layout: Layout | None = None
+) -> list[Event]:
+    """Собрать урожай, вскопать, продать, посадить, докупить грядки."""
     events: list[Event] = []
     storage = dict(state.storage)
     free: list[dict[str, Any]] = []
-    for obj in state.objects:
+    plots = [obj for obj in state.objects if catalog.type_of(obj["item"]) in PLOT_TYPES]
+    for obj in plots:
         kind = catalog.type_of(obj["item"])
         if kind == "seed" and plant_ready(obj, state.now):
             events.append(item_event("pick", objId=obj["id"]))
@@ -94,13 +132,53 @@ def plan_field(state: State, catalog: Catalog, config: Config) -> list[Event]:
     sales, income = plan_sales(storage, catalog, config)
     events += sales
     budget = state.coins + income - config.coin_reserve
-    for obj in free:
-        seed = choose_seed(state, catalog, config, budget)
+    needs = quest_needs(state, catalog) if config.quest_crops else {}
+
+    def plant(obj: dict[str, Any], extra_cost: int = 0) -> bool:
+        nonlocal budget
+        seed = choose_seed(state, catalog, config, budget - extra_cost, needs)
         if seed is None:
-            break
-        budget -= seed["buyCoins"]
+            return False
+        budget -= seed["buyCoins"] + extra_cost
+        needs[seed["id"]] = needs.get(seed["id"], 0) - 1
+        if extra_cost:  # сначала сама грядка
+            events.append(item_event("buy", objId=obj["id"], itemId=GROUND, x=obj["x"], y=obj["y"]))
         events.append(item_event("buy", itemId=seed["id"], objId=obj["id"], x=obj["x"], y=obj["y"]))
+        return True
+
+    for obj in free:
+        if not plant(obj):
+            return events
+    for obj in new_plots(state, catalog, config, layout, plots):
+        if not plant(obj, extra_cost=catalog.get(GROUND)["buyCoins"]):
+            break
     return events
+
+
+GROUND = "GROUND"
+
+
+def new_plots(
+    state: State,
+    catalog: Catalog,
+    config: Config,
+    layout: Layout | None,
+    plots: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Места под новые грядки: рядом с имеющимися, на той же сетке, без наложений."""
+    ground = catalog.get(GROUND)
+    count = config.max_plots - len(plots)
+    if layout is None or not config.expand or not plots or count <= 0:
+        return []
+    if state.location != "main" or ground.get("buyCash") or not ground.get("buyCoins"):
+        return []
+    size = layout.size(GROUND)
+    if size is None or size[2] != size[3]:
+        return []
+    anchor = (plots[0]["x"], plots[0]["y"])
+    spots = layout.free_spots(state, GROUND, anchor, step=size[2])[:count]
+    first = max(obj["id"] for obj in state.objects) + 1
+    return [{"id": first + i, "x": x, "y": y} for i, (x, y) in enumerate(spots)]
 
 
 def plan_workers(state: State, catalog: Catalog) -> list[Event]:
@@ -171,10 +249,12 @@ def plan_visit(farm: dict[str, Any], catalog: Catalog, config: Config, digs: int
     return events
 
 
-def plan(state: State, catalog: Catalog, config: Config) -> list[Event]:
+def plan(
+    state: State, catalog: Catalog, config: Config, layout: Layout | None = None
+) -> list[Event]:
     return (
         plan_gifts(state, config)
-        + plan_field(state, catalog, config)
+        + plan_field(state, catalog, config, layout)
         + plan_workers(state, catalog)
     )
 
