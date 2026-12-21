@@ -82,6 +82,15 @@
 | `remoteDig` | `objId`, `x`, `y` | копка клада; в ответе `{"type":"pickup","action":"add","pickups":[…]}` |
 | `pick` | `objId` сундука (`pickupBox`) | открыть сундук; в ответе такие же `pickups` |
 
+Подарки в гостях (проверено у одного игрока: после каждого действия свой id появился в `users` постройки):
+
+| Действие | Поля | Что это |
+|---|---|---|
+| `remoteNewYear` | `objId` ёлки, `itemId` набора | пряник под ёлку (`newYearTree`); бесплатный набор: `CAKE_PACK_FREE1` из поля `gifts` ёлки; мест под ёлкой `placesCount` |
+| `remoteTrickTreating` | `objId` постройки, `itemId` набора | подарок в праздничную постройку (`halloweenTower`); набор: предмет типа `bellBox`, у которого `item` равен `material` постройки; бесплатные: `CAKE_PACK_DEFAULT`, `ZF_NYBALL_PACK_1` |
+
+Что уже подарено, сервер отдаёт в состоянии: `remoteNewYear` (`treeId`, `user`) и `remoteTrickTreating` (`item`, `user`).
+
 Вернуться домой: тот же `gameState` со своим `user` (проверено).
 
 Добыча (`coins`, `xp`, `collection`, `shovel`) подбирается отдельным событием `{"type":"pickup","action":"pick","pickups":[…]}`: в него кладутся объекты из ответа как есть. После него монеты и опыт выросли, но отдельно, без этого события, не проверялось.
@@ -103,7 +112,7 @@
 
 ## Найдено в клиенте, но не проверено
 
-`remoteNewYear` (`objId` ёлки, `itemId` набора пряников: положить пряник под ёлку друга), `remoteTrickTreating` (праздничные башни друзей, нужен материал башни).
+`remoteTrickTreating` (праздничные башни друзей, нужен материал башни).
 
 
 `cook`, `craft`, `start`, `stop`, `fertilize`, `speedup`, `chop`, `upgrade`, `placeFromStorage`, `moveToStorage`, `skipTask`, `digOut`, `gameState` (переход между островами), `getMissions`.

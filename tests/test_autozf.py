@@ -46,7 +46,13 @@ ITEMS = [
     {"id": "BOX", "type": "pickupBox"},
     {"id": "FREE", "type": "prizeStorageBox", "buyCash": 0, "buyCoins": 0},
     {"id": "PAID", "type": "prizeStorageBox", "buyCash": 5},
-    {"id": "ELKA", "type": "newYearTree", "gifts": ["@PAID", "@FREE"]},
+    {"id": "OFF", "type": "prizeStorageBox", "buyCash": 0, "disabled": True},
+    {"id": "ELKA", "type": "newYearTree", "gifts": ["@PAID", "@OFF", "@FREE"], "placesCount": 2},
+    {"id": "TOWER", "type": "halloweenTower", "material": "@BALL"},
+    {"id": "PALACE", "type": "halloweenTower", "material": "@GOLD"},
+    {"id": "BALL_1", "type": "bellBox", "item": "@BALL", "buyCash": 0, "buyCoins": 0},
+    {"id": "BALL_10", "type": "bellBox", "item": "@BALL", "buyCash": 3},
+    {"id": "GOLD_5", "type": "bellBox", "item": "@GOLD", "buyCash": 5},
 ]  # fmt: skip
 CATALOG = Catalog(ITEMS)
 
@@ -446,3 +452,38 @@ def test_client_resource_urls():
     ]  # fmt: skip
     with pytest.raises(ProtocolError):
         client.resource("res/objects.sob")
+
+
+def test_visit_gifts_only_free_and_only_once():
+    def gifts(objects, **extra):
+        farm = {"gameObjects": objects}
+        quiet = Config(open_boxes=False)
+        return [
+            (e["action"], e["objId"], e["itemId"])
+            for e in plan_visit(farm, CATALOG, quiet, 0, **extra)
+        ]
+
+    def elka(i, *users):
+        return plot(i, "ELKA", users=[{"id": u} for u in users])
+
+    farm = [elka(1), elka(2, "a", "b"), elka(3, "me"), elka(4, "a"), plot(5, "TOWER"),
+            plot(6, "TOWER"), plot(7, "PALACE")]  # fmt: skip
+    assert gifts(farm, me="me", done=frozenset({"4"})) == [
+        ("remoteNewYear", 1, "FREE"),  # под ёлкой 2 нет места, под 3 уже лежит наш, 4 помним
+        ("remoteTrickTreating", 5, "BALL_1"),  # второй такой же башне набор уже не положен
+    ]  # у PALACE бесплатного набора нет: платные бот не трогает
+    assert gifts(farm, me="me", done=frozenset({"1", "4", "BALL_1"})) == []
+    off = Config(open_boxes=False, new_year_gifts=False, knock_towers=False)
+    assert plan_visit({"gameObjects": farm}, CATALOG, off, 0) == []
+
+
+def test_agent_refuses_paid_gifts():
+    out = io.StringIO()
+    asks = [
+        {"cmd": "act", "events": [{"type": "item", "action": "remoteTrickTreating", "objId": 5,
+                                   "itemId": "BALL_10"}]},
+        {"cmd": "act", "events": [{"type": "item", "action": "remoteNewYear", "objId": 1,
+                                   "itemId": "FREE"}]},
+    ]  # fmt: skip
+    agent.serve(make_bot(FakeServer()), io.StringIO("\n".join(map(json.dumps, asks))), out)
+    assert [json.loads(line)["ok"] for line in out.getvalue().splitlines()] == [False, True]

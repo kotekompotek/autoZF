@@ -80,7 +80,7 @@ class Bot:
         if events:
             self.collect(self.client.send(events))
         try:
-            self.social()
+            self.social(before)
         except (requests.RequestException, ProtocolError, AuthError) as exc:
             log.error("друзья и гости: %s", exc)
         after = self.read()  # сервер не сообщает об отказах, поэтому сверяемся
@@ -89,11 +89,11 @@ class Bot:
             log.warning("действия не изменили состояние: сервер их, видимо, отклонил")
         return after
 
-    def social(self) -> None:
+    def social(self, state: State) -> None:
         if self.friends is not None and self.config.add_friends:
             self.sync_friends()
         if self.config.visit_friends:
-            self.visit_all()
+            self.visit_all(state)
 
     def sync_friends(self) -> None:
         data, config = self.memory.data, self.config
@@ -110,7 +110,7 @@ class Bot:
             len(known),
         )
 
-    def visit_all(self) -> None:
+    def visit_all(self, state: State) -> None:
         """Обойти соседей и друзей, у которых сегодня ещё не были."""
         today, config = self.memory.today(), self.config
         prefix = self.client.user.rsplit(".", 1)[0]
@@ -122,7 +122,12 @@ class Bot:
             today["visited"].append(user)
             if farm is not None:
                 digs = min(config.digs_per_friend, config.digs_per_day - today["digs"])
-                events = plan_visit(farm, self.catalog, config, digs)
+                done = frozenset(
+                    str(gift.get("treeId") or gift.get("item", "")).removeprefix("@")
+                    for gift in state.gifted
+                    if gift.get("user") == user
+                )
+                events = plan_visit(farm, self.catalog, config, digs, self.client.user, done)
                 if events:
                     total += self.collect(self.client.send(events))
                     today["digs"] += sum(e["action"] == "remoteDig" for e in events)

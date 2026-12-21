@@ -36,6 +36,7 @@ class Config:
     digs_per_day: int = 100
     open_boxes: bool = True
     new_year_gifts: bool = True
+    knock_towers: bool = True
 
     def __post_init__(self) -> None:
         if not 0 < self.max_rps <= RPS_LIMIT:

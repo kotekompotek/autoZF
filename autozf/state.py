@@ -11,11 +11,22 @@ def ref(value: str) -> str:
     return value.removeprefix("@")
 
 
+def _costs_nothing(item: Item) -> bool:
+    paid = any(item.get(key) for key in ("buyCash", "buyCoins", "buyReal", "originalBuyReal"))
+    return not paid and not item.get("disabled")
+
+
 class Catalog:
     def __init__(self, items: list[Item]) -> None:
         self._items = {item["id"]: item for item in items}
         self.seeds = [item for item in self._items.values() if item.get("type") == "seed"]
         self.crops = {ref(s["storageItem"]) for s in self.seeds if s.get("storageItem")}
+        # бесплатные наборы для праздничных построек друзей: материал постройки -> набор
+        self.free_packs = {
+            ref(item["item"]): item["id"]
+            for item in self._items.values()
+            if item.get("type") == "bellBox" and item.get("item") and _costs_nothing(item)
+        }
 
     def get(self, item_id: str) -> Item:
         return self._items.get(ref(item_id), {})
@@ -40,6 +51,7 @@ class State:
     now: int
     opened_areas: list[str] = field(default_factory=list)
     missions: list[dict[str, Any]] = field(default_factory=list)
+    gifted: list[dict[str, Any]] = field(default_factory=list)  # что и кому уже дарили в гостях
 
     @classmethod
     def parse(cls, message: dict[str, Any], now: int) -> State:
@@ -56,4 +68,5 @@ class State:
             now=now,
             opened_areas=event["location"].get("openedAreas", []),
             missions=state.get("allMissions", []),
+            gifted=[*state.get("remoteNewYear", []), *state.get("remoteTrickTreating", [])],
         )

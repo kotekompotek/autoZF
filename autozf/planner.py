@@ -218,13 +218,22 @@ DIG_TYPES = ("woodTree", "stone", "decoration")
 
 
 def is_free(item: Item) -> bool:
-    return bool(item) and not any(
-        item.get(key) for key in ("buyCash", "buyCoins", "buyReal", "originalBuyReal")
-    )
+    paid = any(item.get(key) for key in ("buyCash", "buyCoins", "buyReal", "originalBuyReal"))
+    return bool(item) and not paid and not item.get("disabled")
 
 
-def plan_visit(farm: dict[str, Any], catalog: Catalog, config: Config, digs: int) -> list[Event]:
-    """Что сделать в гостях: открыть сундуки, выкопать клады, положить бесплатный пряник."""
+def plan_visit(
+    farm: dict[str, Any],
+    catalog: Catalog,
+    config: Config,
+    digs: int,
+    me: str = "",
+    done: frozenset[str] = frozenset(),
+) -> list[Event]:
+    """Что сделать в гостях: сундуки, клады, бесплатные подарки под ёлки и в праздничные постройки.
+
+    done: номера ёлок и наборы, которые этому игроку уже дарили (из своего состояния).
+    """
     objects = farm.get("gameObjects", [])
     events: list[Event] = []
     if config.open_boxes:
@@ -238,14 +247,20 @@ def plan_visit(farm: dict[str, Any], catalog: Catalog, config: Config, digs: int
         events += [
             item_event("remoteDig", objId=obj["id"], x=obj["x"], y=obj["y"]) for obj in spots[:digs]
         ]
-    if config.new_year_gifts:
-        for obj in objects:
-            tree = catalog.get(obj["item"])
-            if tree.get("type") != "newYearTree":
-                continue
-            gift = next((g for g in tree.get("gifts", []) if is_free(catalog.get(g))), None)
-            if gift:
+    used = set(done)
+    for obj in objects:
+        item = catalog.get(obj["item"])
+        guests = [guest.get("id") for guest in obj.get("users", [])]
+        if item.get("type") == "newYearTree" and config.new_year_gifts:
+            gift = next((g for g in item.get("gifts", []) if is_free(catalog.get(g))), None)
+            full = len(guests) >= item.get("placesCount", len(guests) + 1)
+            if gift and not full and me not in guests and str(obj["id"]) not in used:
                 events.append(item_event("remoteNewYear", objId=obj["id"], itemId=ref(gift)))
+        elif item.get("type") == "halloweenTower" and config.knock_towers:
+            pack = catalog.free_packs.get(ref(item.get("material", "")))
+            if pack and pack not in used:  # один бесплатный набор каждого вида на игрока
+                used.add(pack)
+                events.append(item_event("remoteTrickTreating", objId=obj["id"], itemId=pack))
     return events
 
 
