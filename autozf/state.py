@@ -1,0 +1,55 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+Item = dict[str, Any]
+
+
+def ref(value: str) -> str:
+    """@P_01 -> P_01"""
+    return value.removeprefix("@")
+
+
+class Catalog:
+    def __init__(self, items: list[Item]) -> None:
+        self._items = {item["id"]: item for item in items}
+        self.seeds = [item for item in self._items.values() if item.get("type") == "seed"]
+        self.crops = {ref(s["storageItem"]) for s in self.seeds if s.get("storageItem")}
+
+    def get(self, item_id: str) -> Item:
+        return self._items.get(ref(item_id), {})
+
+    def type_of(self, item_id: str) -> str:
+        return self.get(item_id).get("type", "")
+
+    def price(self, item_id: str) -> int:
+        return self.get(item_id).get("sellCoins") or 0
+
+
+@dataclass
+class State:
+    coins: int
+    cash: int
+    xp: int
+    level: int
+    location: str
+    storage: dict[str, int]
+    gifts: list[dict[str, Any]]
+    objects: list[dict[str, Any]]
+    now: int
+
+    @classmethod
+    def parse(cls, message: dict[str, Any], now: int) -> State:
+        state, event = message["state"], message["params"]["event"]
+        return cls(
+            coins=state["gameMoney"],
+            cash=state["cashMoney"],
+            xp=state["experience"],
+            level=state["level"],
+            location=event["location"]["id"],
+            storage={ref(s["item"]): s["count"] for s in state["storageItems"]},
+            gifts=state.get("gifts", []),
+            objects=event["gameObjects"],
+            now=now,
+        )

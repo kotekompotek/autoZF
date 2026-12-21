@@ -1,0 +1,76 @@
+from __future__ import annotations
+
+import argparse
+import getpass
+import logging
+import os
+import sys
+from pathlib import Path
+
+import requests
+
+from . import agent, auth, config
+from .bot import Bot
+from .client import GameClient, RateLimiter
+from .protocol import ProtocolError
+from .state import Catalog
+
+HOME = Path.home() / ".autozf"
+COOKIES = HOME / "cookies.json"
+
+
+def sign_in(session: requests.Session, *, interactive: bool) -> auth.GameAuth:
+    username, password = os.getenv("ZF_LOGIN"), os.getenv("ZF_PASSWORD")
+    if interactive:
+        username = username or input("Логин: ")
+        password = password or getpass.getpass("Пароль: ")
+    if not username or not password:
+        raise auth.AuthError("сессии нет: выполните autozf login")
+    session.cookies.clear()
+    auth.login(session, username, password)
+    game = auth.fetch_game_auth(session)
+    auth.save_cookies(session, COOKIES)
+    return game
+
+
+def open_game(session: requests.Session) -> auth.GameAuth:
+    if auth.load_cookies(session, COOKIES):
+        try:
+            return auth.fetch_game_auth(session)
+        except auth.AuthError:
+            pass  # сессия истекла, входим заново
+    return sign_in(session, interactive=False)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="autozf", description="Автоматическая «Зомби Ферма»")
+    parser.add_argument("--config", type=Path, default=Path("config.toml"))
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("login", help="войти и сохранить сессию")
+    commands.add_parser("plan", help="показать план, ничего не делая")
+    commands.add_parser("once", help="один цикл")
+    commands.add_parser("run", help="играть непрерывно")
+    commands.add_parser("agent", help="JSON-интерфейс для ИИ-агента (stdin/stdout)")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", stream=sys.stderr)
+
+    try:
+        settings = config.load(args.config)
+        session = auth.new_session()
+        if args.command == "login":
+            print("Вход выполнен:", sign_in(session, interactive=True).user)
+            return 0
+        client = GameClient(session, open_game(session), RateLimiter(settings.max_rps))
+        bot = Bot(client, Catalog(client.items()), settings)
+        if args.command == "run":
+            bot.run()
+        elif args.command == "agent":
+            agent.serve(bot, sys.stdin, sys.stdout)
+        else:
+            bot.cycle(dry_run=args.command == "plan")
+    except KeyboardInterrupt:
+        return 130
+    except (auth.AuthError, ProtocolError, requests.RequestException, ValueError) as exc:
+        print(f"Ошибка: {exc}", file=sys.stderr)
+        return 1
+    return 0
