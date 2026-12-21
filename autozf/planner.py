@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, replace
 from math import hypot
 from typing import Any
 
@@ -28,9 +29,17 @@ def profit_per_hour(seed: Item, catalog: Catalog) -> float:
     return (income - seed["buyCoins"]) * 3600 / seed["harvestTime"]
 
 
-def quest_needs(state: State, catalog: Catalog) -> dict[str, int]:
-    """Сколько каких семян осталось купить по открытым заданиям (достижения не в счёт)."""
-    needs: dict[str, int] = {}
+@dataclass
+class QuestTask:
+    """Задание вида «купить»: подходит любой из предметов, осталось купить left штук."""
+
+    items: set[str]
+    left: int
+
+
+def quest_tasks(state: State, catalog: Catalog) -> list[QuestTask]:
+    """Что осталось купить по открытым заданиям (достижения не в счёт)."""
+    tasks = []
     for mission in state.missions:
         if mission.get("type") != "gameMission" or mission.get("finished"):
             continue
@@ -40,12 +49,19 @@ def quest_needs(state: State, catalog: Catalog) -> dict[str, int]:
         for task in catalog.get(mission["item"]).get("tasks", []):
             done = progress.get(task["id"], {})
             left = task.get("count", 0) - done.get("count", 0)
-            if task.get("type") != "buy" or done.get("finished") or left <= 0:
-                continue
-            for item in task.get("item", []):
-                if catalog.type_of(item) == "seed":
-                    needs[ref(item)] = max(needs.get(ref(item), 0), left)
-    return needs
+            if task.get("type") == "buy" and not done.get("finished") and left > 0:
+                tasks.append(QuestTask({ref(item) for item in task.get("item", [])}, left))
+    return tasks
+
+
+def wanted(tasks: list[QuestTask]) -> set[str]:
+    return {item for task in tasks if task.left > 0 for item in task.items}
+
+
+def bought(tasks: list[QuestTask], item_id: str) -> None:
+    for task in tasks:
+        if item_id in task.items:
+            task.left -= 1
 
 
 def choose_seed(
@@ -53,7 +69,7 @@ def choose_seed(
     catalog: Catalog,
     config: Config,
     budget: int,
-    needs: dict[str, int] | None = None,
+    tasks: list[QuestTask] | None = None,
 ) -> Item | None:
     """Культура для посадки: заданная в настройках, нужная по заданию или самая выгодная."""
 
@@ -74,9 +90,10 @@ def choose_seed(
     options = [seed for seed in catalog.seeds if allowed(seed)]
     if config.crop:
         return next((seed for seed in options if seed["id"] == config.crop), None)
-    wanted = [seed for seed in options if (needs or {}).get(seed["id"], 0) > 0]
-    if wanted:
-        return max(wanted, key=profit)
+    needed = wanted(tasks or [])
+    for_quest = [seed for seed in options if seed["id"] in needed]
+    if for_quest:
+        return max(for_quest, key=profit)
     return max((seed for seed in options if profit(seed) > 0), key=profit, default=None)
 
 
@@ -105,12 +122,54 @@ def plan_sales(
 
 
 PLOT_TYPES = ("seed", "slag", "ground")
+GROUND = "GROUND"
 
 
-def plan_field(
-    state: State, catalog: Catalog, config: Config, layout: Layout | None = None
-) -> list[Event]:
+class Build:
+    """Общий счёт одного цикла: монеты, номера новых объектов и уже занятые ими места."""
+
+    def __init__(self, state: State, catalog: Catalog, config: Config, layout: Layout | None):
+        self.state, self.catalog, self.config, self.layout = state, catalog, config, layout
+        self.budget = state.coins - config.coin_reserve
+        self.tasks = quest_tasks(state, catalog) if config.quest_crops or config.quest_decor else []
+        self._next_id = max((obj["id"] for obj in state.objects), default=0) + 1
+        self._placed: list[dict[str, Any]] = []
+
+    def spots(self, item_id: str, anchor: tuple[int, int], step: int) -> list[tuple[int, int]]:
+        if self.layout is None or self.state.location != "main":
+            return []
+        farm = replace(self.state, objects=[*self.state.objects, *self._placed])
+        return self.layout.free_spots(farm, item_id, anchor, step)
+
+    def place(self, item_id: str, spot: tuple[int, int]) -> dict[str, Any]:
+        """Купить предмет на свободное место. Возвращает новый объект и событие покупки."""
+        obj = {"id": self._next_id, "item": f"@{item_id}", "x": spot[0], "y": spot[1]}
+        self._next_id += 1
+        self._placed.append(obj)
+        self.budget -= self.catalog.get(item_id)["buyCoins"]
+        return obj
+
+    def buy_event(self, obj: dict[str, Any]) -> Event:
+        return item_event("buy", objId=obj["id"], itemId=ref(obj["item"]), x=obj["x"], y=obj["y"])
+
+
+def coin_priced(item: Item, state: State) -> bool:
+    """Можно купить за монеты прямо сейчас: без зомбаксов, по уровню, не сезонное."""
+    places = item.get("locations")
+    return (
+        item.get("buyCoins", 0) > 0
+        and not item.get("buyCash")
+        and not item.get("buyReal")
+        and item.get("level", 0) <= state.level
+        and not item.get("startSellingDate")
+        and not item.get("endSellingDate")
+        and (not places or state.location in places)
+    )
+
+
+def plan_field(build: Build) -> list[Event]:
     """Собрать урожай, вскопать, продать, посадить, докупить грядки."""
+    state, catalog, config = build.state, build.catalog, build.config
     events: list[Event] = []
     storage = dict(state.storage)
     free: list[dict[str, Any]] = []
@@ -131,54 +190,83 @@ def plan_field(
 
     sales, income = plan_sales(storage, catalog, config)
     events += sales
-    budget = state.coins + income - config.coin_reserve
-    needs = quest_needs(state, catalog) if config.quest_crops else {}
+    build.budget += income
+    tasks = build.tasks if config.quest_crops else []
 
-    def plant(obj: dict[str, Any], extra_cost: int = 0) -> bool:
-        nonlocal budget
-        seed = choose_seed(state, catalog, config, budget - extra_cost, needs)
-        if seed is None:
-            return False
-        budget -= seed["buyCoins"] + extra_cost
-        needs[seed["id"]] = needs.get(seed["id"], 0) - 1
-        if extra_cost:  # сначала сама грядка
-            events.append(item_event("buy", objId=obj["id"], itemId=GROUND, x=obj["x"], y=obj["y"]))
+    def seed_for(extra_cost: int = 0) -> Item | None:
+        return choose_seed(state, catalog, config, build.budget - extra_cost, tasks)
+
+    def plant(obj: dict[str, Any], seed: Item) -> None:
+        build.budget -= seed["buyCoins"]
+        bought(tasks, seed["id"])
         events.append(item_event("buy", itemId=seed["id"], objId=obj["id"], x=obj["x"], y=obj["y"]))
-        return True
 
     for obj in free:
-        if not plant(obj):
+        seed = seed_for()
+        if seed is None:
             return events
-    for obj in new_plots(state, catalog, config, layout, plots):
-        if not plant(obj, extra_cost=catalog.get(GROUND)["buyCoins"]):
+        plant(obj, seed)
+
+    ground = catalog.get(GROUND)
+    size = build.layout.size(GROUND) if build.layout else None
+    count = config.max_plots - len(plots)
+    if not config.expand or not plots or count <= 0 or not coin_priced(ground, state):
+        return events
+    if size is None or size[2] != size[3]:
+        return events
+    anchor = (plots[0]["x"], plots[0]["y"])  # новые грядки встают на сетку имеющихся
+    for spot in build.spots(GROUND, anchor, step=size[2])[:count]:
+        seed = seed_for(extra_cost=ground["buyCoins"])
+        if seed is None:
             break
+        obj = build.place(GROUND, spot)
+        events.append(build.buy_event(obj))
+        plant(obj, seed)
     return events
 
 
-GROUND = "GROUND"
-
-
-def new_plots(
-    state: State,
-    catalog: Catalog,
-    config: Config,
-    layout: Layout | None,
-    plots: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """Места под новые грядки: рядом с имеющимися, на той же сетке, без наложений."""
-    ground = catalog.get(GROUND)
-    count = config.max_plots - len(plots)
-    if layout is None or not config.expand or not plots or count <= 0:
-        return []
-    if state.location != "main" or ground.get("buyCash") or not ground.get("buyCoins"):
-        return []
-    size = layout.size(GROUND)
-    if size is None or size[2] != size[3]:
-        return []
+def plan_quest_decor(build: Build) -> list[Event]:
+    """Купить украшения, которые просят задания. Ставит их подальше от грядок."""
+    state, catalog = build.state, build.catalog
+    events: list[Event] = []
+    plots = [obj for obj in state.objects if catalog.type_of(obj["item"]) in PLOT_TYPES]
+    if not build.config.quest_decor or not plots:
+        return events
     anchor = (plots[0]["x"], plots[0]["y"])
-    spots = layout.free_spots(state, GROUND, anchor, step=size[2])[:count]
-    first = max(obj["id"] for obj in state.objects) + 1
-    return [{"id": first + i, "x": x, "y": y} for i, (x, y) in enumerate(spots)]
+    for task in build.tasks:
+        options = [
+            catalog.get(item)
+            for item in sorted(task.items)
+            if catalog.type_of(item) == "decoration" and coin_priced(catalog.get(item), state)
+        ]
+        if not options:
+            continue
+        item = min(options, key=lambda option: option["buyCoins"])
+        while task.left > 0 and build.budget >= item["buyCoins"]:
+            spots = build.spots(item["id"], anchor, step=1)
+            if not spots:
+                break
+            events.append(build.buy_event(build.place(item["id"], spots[-1])))
+            bought(build.tasks, item["id"])
+    return events
+
+
+def plan_collections(state: State, catalog: Catalog, config: Config) -> list[Event]:
+    """Обменять собранные коллекции на награду."""
+    if not config.exchange_collections:
+        return []
+    events = []
+    for collection in catalog.collections:
+        parts = [state.collection.get(ref(part), 0) for part in collection.get("items", [])]
+        if parts and min(parts) > 0:
+            events.append(item_event("collect", itemId=collection["id"], count=min(parts)))
+    return events
+
+
+def plan_daily_bonus(state: State, config: Config) -> list[Event]:
+    if not config.daily_bonus or state.daily_from is None or state.daily_from > state.now:
+        return []
+    return [{"type": "dailyBonus", "action": "play"}]
 
 
 def plan_workers(state: State, catalog: Catalog) -> list[Event]:
@@ -267,10 +355,14 @@ def plan_visit(
 def plan(
     state: State, catalog: Catalog, config: Config, layout: Layout | None = None
 ) -> list[Event]:
+    build = Build(state, catalog, config, layout)
     return (
         plan_gifts(state, config)
-        + plan_field(state, catalog, config, layout)
+        + plan_daily_bonus(state, config)
+        + plan_field(build)
+        + plan_quest_decor(build)
         + plan_workers(state, catalog)
+        + plan_collections(state, catalog, config)
     )
 
 

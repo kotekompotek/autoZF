@@ -19,6 +19,7 @@ ALLOWED = {
     ("item", "buy"),
     ("item", "sell"),
     ("item", "gain"),
+    ("item", "collect"),
     ("item", "remoteDig"),
     ("item", "remoteNewYear"),
     ("item", "remoteTrickTreating"),

@@ -20,9 +20,12 @@ class Config:
     crop: str | None = None
     keep: dict[str, int] = field(default_factory=dict)
     quest_crops: bool = True
+    quest_decor: bool = True
+    exchange_collections: bool = True
+    daily_bonus: bool = True
     # новые грядки
     expand: bool = True
-    max_plots: int = 40
+    max_plots: int = 100
     # друзья
     add_friends: bool = True
     friends_per_minute: float = 10.0
@@ -31,7 +34,7 @@ class Config:
     # гости
     visit_friends: bool = True
     visits_per_cycle: int = 10
-    neighbours: list[str] = field(default_factory=lambda: ["b1", "b2", "b3", "b4"])
+    neighbours: list[str] = field(default_factory=lambda: [f"b{n}" for n in range(1, 11)])
     digs_per_friend: int = 5
     digs_per_day: int = 100
     open_boxes: bool = True

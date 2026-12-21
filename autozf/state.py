@@ -20,6 +20,7 @@ class Catalog:
     def __init__(self, items: list[Item]) -> None:
         self._items = {item["id"]: item for item in items}
         self.seeds = [item for item in self._items.values() if item.get("type") == "seed"]
+        self.collections = [i for i in self._items.values() if i.get("type") == "collection"]
         self.crops = {ref(s["storageItem"]) for s in self.seeds if s.get("storageItem")}
         # бесплатные наборы для праздничных построек друзей: материал постройки -> набор
         self.free_packs = {
@@ -52,6 +53,8 @@ class State:
     opened_areas: list[str] = field(default_factory=list)
     missions: list[dict[str, Any]] = field(default_factory=list)
     gifted: list[dict[str, Any]] = field(default_factory=list)  # что и кому уже дарили в гостях
+    collection: dict[str, int] = field(default_factory=dict)
+    daily_from: int | None = None  # с какого момента (по часам клиента) доступен ежедневный бонус
 
     @classmethod
     def parse(cls, message: dict[str, Any], now: int) -> State:
@@ -69,4 +72,6 @@ class State:
             opened_areas=event["location"].get("openedAreas", []),
             missions=state.get("allMissions", []),
             gifted=[*state.get("remoteNewYear", []), *state.get("remoteTrickTreating", [])],
+            collection=state.get("collectionItems", {}),
+            daily_from=(state.get("dailyBonus") or {}).get("playFrom"),
         )

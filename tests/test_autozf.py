@@ -25,6 +25,14 @@ ITEMS = [
     {"id": "Q1", "type": "gameMission", "tasks": [
         {"id": "T1", "type": "buy", "item": ["@P_14R"], "count": 2},
         {"id": "T2", "type": "buy", "item": ["@ROCK"], "count": 3}]},
+    {"id": "FLOWER", "type": "decoration", "buyCoins": 50, "level": 1, "objAnim": ["rock"]},
+    {"id": "XMAS", "type": "decoration", "buyCoins": 1, "objAnim": ["rock"],
+     "endSellingDate": "1799960340000"},
+    {"id": "GEM", "type": "decoration", "buyCoins": 1, "buyCash": 9, "objAnim": ["rock"]},
+    {"id": "Q2", "type": "gameMission", "tasks": [
+        {"id": "T1", "type": "buy", "item": ["@XMAS", "@GEM", "@FLOWER"], "count": 3}]},
+    {"id": "C_4", "type": "collection", "items": ["@C_4_1", "@C_4_2"]},
+    {"id": "C_5", "type": "collection", "items": ["@C_5_1", "@C_5_2"]},
     {"id": "A1", "type": "achievement", "tasks": [
         {"id": "A1", "type": "buy", "item": ["@P_09"], "count": 300}]},
     {"id": "P_03R", "type": "seed", "level": 1, "buyCoins": 10, "harvestTime": 3600,
@@ -487,3 +495,35 @@ def test_agent_refuses_paid_gifts():
     ]  # fmt: skip
     agent.serve(make_bot(FakeServer()), io.StringIO("\n".join(map(json.dumps, asks))), out)
     assert [json.loads(line)["ok"] for line in out.getvalue().splitlines()] == [False, True]
+
+
+def test_quest_decor_is_bought_for_coins_and_placed_far_from_plots():
+    seeded = {"id": 7, "item": "@P_03R", "x": 0, "y": 0, "jobFinishTime": 10**9}
+    quest = {"item": "@Q2", "type": "gameMission", "tasks": {"T1": {"count": 1}}}
+    state = make_state([seeded], coins=120, missions=[quest])
+    events = plan(state, CATALOG, Config(expand=False), LAYOUT)
+    assert events == [  # нужно ещё два, оба влезают в 120 монет; платные и сезонные не берём
+        {"type": "item", "action": "buy", "objId": 8, "itemId": "FLOWER", "x": 6, "y": 7},
+        {"type": "item", "action": "buy", "objId": 9, "itemId": "FLOWER", "x": 6, "y": 6},
+    ]
+    poor = make_state([seeded], coins=60, missions=[quest])
+    assert len(plan(poor, CATALOG, Config(expand=False), LAYOUT)) == 1
+    assert plan(state, CATALOG, Config(expand=False, quest_decor=False), LAYOUT) == []
+    assert plan(state, CATALOG, Config(expand=False)) == []  # без карты ничего не ставим
+    # грядки покупаются раньше украшений, и украшение не встаёт на новую грядку
+    both = plan(state, CATALOG, Config(max_plots=2), LAYOUT)
+    assert [(e["itemId"], e["x"], e["y"]) for e in both] == [
+        ("GROUND", 4, 0), ("P_03R", 4, 0), ("FLOWER", 6, 7),
+    ]  # fmt: skip
+
+
+def test_collections_and_daily_bonus():
+    have = {"C_4_1": 2, "C_4_2": 3, "C_5_1": 1}
+    state = make_state([], collection=have, daily_from=900)
+    assert plan(state, CATALOG, Config()) == [
+        {"type": "dailyBonus", "action": "play"},
+        {"type": "item", "action": "collect", "itemId": "C_4", "count": 2},
+    ]
+    later = make_state([], collection=have, daily_from=1001)
+    assert plan(later, CATALOG, Config(exchange_collections=False)) == []
+    assert plan(state, CATALOG, Config(exchange_collections=False, daily_bonus=False)) == []
