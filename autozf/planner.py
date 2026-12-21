@@ -423,6 +423,38 @@ def plan_free_gifts(
     ]
 
 
+def plan_wishlist(state: State, catalog: Catalog, config: Config) -> list[Event]:
+    """Заполнить пустые слоты списка желаний подарками, которые задания просят принять.
+
+    Берёт только постоянные бесплатные подарки: их друзья могут дарить каждый день. Занятые
+    слоты не трогает: их мог поставить владелец.
+    """
+    if not config.wishlist or not state.wishlist:
+        return []
+    free = {
+        ref(entry["item"])
+        for entry in catalog.get(FREE_GIFTS).get("freeGifts", [])
+        if not any(entry.get(key) for key in ("startDate", "endDate", "limit", "mission"))
+    }
+    wanted: list[str] = []
+    for mission in state.missions:
+        if mission.get("finished") or mission.get("disabled"):
+            continue
+        progress = mission.get("tasks", {})
+        for task in catalog.get(mission["item"]).get("tasks", []):
+            done = progress.get(task["id"], {})
+            if task.get("type") != "applyGift" or done.get("finished"):
+                continue
+            for item in map(ref, task.get("item", [])):
+                if item in free and item not in wanted and item not in state.wishlist:
+                    wanted.append(item)
+    empty = [index for index, slot in enumerate(state.wishlist) if not slot]
+    return [
+        {"type": "wishlist", "action": "add", "itemId": item, "index": index}
+        for index, item in zip(empty, wanted, strict=False)
+    ]
+
+
 def plan_collections(state: State, config: Config, needs: Needs) -> list[Event]:
     """Обменять коллекции: только те, что засчитаются открытому заданию или никому не нужны."""
     if not config.exchange_collections:
@@ -581,6 +613,7 @@ def plan(
         + plan_workers(state, catalog)
         + plan_collections(state, config, needs)
         + plan_cleanup(state, catalog, config, needs)
+        + plan_wishlist(state, catalog, config)
     )
 
 

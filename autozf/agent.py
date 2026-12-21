@@ -27,6 +27,7 @@ ALLOWED = {
     ("pickup", "pick"),
     ("gift", "applyGift"),
     ("gifts", "sendFreeGifts"),
+    ("wishlist", "add"),
 }
 
 

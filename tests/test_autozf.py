@@ -23,6 +23,7 @@ from autozf.planner import (
     plan_cleanup,
     plan_free_gifts,
     plan_visit,
+    plan_wishlist,
 )
 from autozf.protocol import ProtocolError, ServerError, decode, encode, md5, salt
 from autozf.state import Catalog, State
@@ -50,6 +51,9 @@ ITEMS = [
     {"id": "IDOL", "type": "decoration", "buyCoins": 50000, "sellCoins": 5000, "objAnim": ["rock"]},
     {"id": "CRYPT", "type": "decoration", "buyCash": 1000, "sellCoins": 0, "objAnim": ["rock"]},
     {"id": "BENCH", "type": "decoration", "buyCoins": 3500, "sellCoins": 350, "objAnim": ["rock"]},
+    {"id": "QPEACE", "type": "gameMission", "tasks": [
+        {"id": "T1", "type": "applyGift", "item": ["@CR_44"], "count": 30},
+        {"id": "T2", "type": "applyGift", "item": ["@CR_31", "@EGG"], "count": 5}]},
     {"id": "ACH_PUMPKIN", "type": "achievementGameMission",
      "achievementPrizes": [{"prizes": [{"item": "@XP", "count": 350}]}],
      "tasks": [{"id": "ACH_PUMPKIN", "type": "pick", "item": ["@S_14"], "count": 100}]},
@@ -771,3 +775,15 @@ def test_achievements_add_experience_to_their_crop():
     state = make_state(field, coins=1000, missions=[done])
     assert achievement_bonus(state, CATALOG) == {}
     assert plan(state, CATALOG, Config(expand=False))[0]["itemId"] == "P_03R"
+
+
+def test_wishlist_gets_free_gifts_that_quests_want_to_receive():
+    quest = {"item": "@QPEACE", "type": "gameMission", "tasks": {}}
+    state = make_state([], missions=[quest], wishlist=[None, "D_OWN", None, None])
+    assert plan_wishlist(state, CATALOG, Config()) == [
+        {"type": "wishlist", "action": "add", "itemId": "CR_44", "index": 0},
+        {"type": "wishlist", "action": "add", "itemId": "CR_31", "index": 2},
+    ]  # праздничное яйцо не ставится, занятый владельцем слот не трогается
+    full = make_state([], missions=[quest], wishlist=["CR_44", "D_OWN", "CR_31", None])
+    assert plan_wishlist(full, CATALOG, Config()) == []
+    assert plan_wishlist(state, CATALOG, Config(wishlist=False)) == []

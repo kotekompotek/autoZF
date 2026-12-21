@@ -302,7 +302,7 @@
     const hire = buy.some((e) => e.itemId === 'D_FLOWER1') ? null : hirePlan(budget, placed, nextId);
     if (hire) buy.push(hire);
     if (buy.length) { await act(buy); await restart(); }
-    let extra = await freeGifts();
+    let extra = await freeGifts() + await wishlist();
     for (const step of L.steps) extra += (await step(ctx)) || 0; // шаги, добавленные снаружи: zfLoop.steps.push(async (ctx) => …)
     return ev.length + sell.length + buy.length + extra;
   }
@@ -326,6 +326,20 @@
     await act(ev);
     await restart();
     say('подарил ' + nm(gift) + ': ' + todo.length);
+    return ev.length;
+  }
+  async function wishlist() { // пустые слоты желаний: бесплатные подарки, которые задания просят принять (plan_wishlist)
+    const free = new Set(((IT.FREE_GIFTS || {}).freeGifts || []).filter((g) => !g.startDate && !g.endDate && !g.limit && !g.mission).map((g) => bare(g.item)));
+    const have = (S.wishlist || []).map((w) => (w ? bare(w) : null)), want = [];
+    for (const q of S.allMissions || []) {
+      if (q.finished || q.disabled) continue;
+      for (const t of (IT[bare(q.item)] || {}).tasks || []) if (t.type === 'applyGift' && !((q.tasks || {})[t.id] || {}).finished) for (const x of (t.item || []).map(bare)) if (free.has(x) && !have.includes(x) && !want.includes(x)) want.push(x);
+    }
+    const ev = have.map((w, i) => [w, i]).filter(([w]) => !w).map(([, i]) => i).slice(0, want.length).map((index, k) => ({ type: 'wishlist', action: 'add', itemId: want[k], index }));
+    if (!ev.length) return 0;
+    await act(ev);
+    await restart();
+    say('в желания: ' + ev.map((e) => nm(e.itemId)).join(', '));
     return ev.length;
   }
   async function visits() { // раз в игровые сутки: сундуки, клады, бесплатные подарки
