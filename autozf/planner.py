@@ -573,6 +573,33 @@ def plan_workers(state: State, catalog: Catalog) -> list[Event]:
 
 
 DIG_TYPES = ("woodTree", "stone", "decoration")
+# Где копать: под постройками и украшениями лежат коллекции (у каждой свои места), секретный
+# клад закапывается под случайный объект. Деревья и камни идут последними.
+DIG_PRIORITY = {"building": 0, "decoration": 1, "woodTree": 2, "stone": 2}
+
+
+def dig_value(stats: dict[str, Any] | None, wanted: set[str]) -> float:
+    """Чего ждать от копки под предметом по прошлым копкам: нужные коллекции и опыт.
+
+    Неизвестный предмет получает средний балл, чтобы бот его тоже пробовал.
+    """
+    if not stats or not stats.get("tries"):
+        return 1.0
+    hits = sum(count for item, count in stats.get("items", {}).items() if item in wanted)
+    return (10 * hits + stats.get("xp", 0) / 5 + len(stats.get("items", {}))) / stats["tries"]
+
+
+def record_dig(stats: dict[str, Any], item: str, pickups: list[dict[str, Any]]) -> None:
+    """Запомнить, что выпало при копке под предметом item."""
+    entry = stats.setdefault(item, {"tries": 0, "coins": 0, "xp": 0, "items": {}})
+    entry["tries"] += 1
+    for pickup in pickups:
+        kind, count = pickup.get("type"), pickup.get("count", 1)
+        if kind in ("coins", "xp"):
+            entry[kind] += count
+        else:
+            name = ref(str(pickup.get("item") or pickup.get("id") or kind))
+            entry["items"][name] = entry["items"].get(name, 0) + count
 
 
 def is_free(item: Item) -> bool:
@@ -588,11 +615,15 @@ def plan_visit(
     me: str = "",
     done: frozenset[str] = frozenset(),
     fertilized: bool = False,
+    dig_stats: dict[str, Any] | None = None,
+    wanted: frozenset[str] = frozenset(),
 ) -> list[Event]:
     """Что сделать в гостях: сундуки, клады, бесплатные подарки, удобрение плодовых деревьев.
 
     done: номера ёлок и наборы, которые этому игроку уже дарили (из своего состояния).
     fertilized: этому игроку сегодня уже удобряли дерево.
+    dig_stats, wanted: что раньше выпадало под предметами и какие предметы коллекций нужны;
+    копать бот идёт под постройки и украшения разных видов, лучшие по прошлым копкам первыми.
     """
     objects = farm.get("gameObjects", [])
     events: list[Event] = []
@@ -603,7 +634,21 @@ def plan_visit(
             if catalog.type_of(obj["item"]) == "pickupBox"
         ]
     if digs > 0 and farm.get("haveTreasure") and not farm.get("isAway"):
-        spots = [obj for obj in objects if catalog.type_of(obj["item"]) in DIG_TYPES]
+        stats = dig_stats or {}
+        candidates = [obj for obj in objects if catalog.type_of(obj["item"]) in DIG_PRIORITY]
+
+        def rank(obj: dict[str, Any]) -> tuple[int, float]:
+            item = ref(obj["item"])
+            return DIG_PRIORITY[catalog.type_of(item)], -dig_value(stats.get(item), set(wanted))
+
+        spots, seen = [], set()
+        for obj in sorted(
+            candidates, key=rank
+        ):  # сначала по одной постройке и украшению каждого вида
+            if DIG_PRIORITY[catalog.type_of(obj["item"])] < 2 and obj["item"] not in seen:
+                seen.add(obj["item"])
+                spots.append(obj)
+        spots += [obj for obj in sorted(candidates, key=rank) if obj not in spots]
         events += [
             item_event("remoteDig", objId=obj["id"], x=obj["x"], y=obj["y"]) for obj in spots[:digs]
         ]

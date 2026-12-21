@@ -127,11 +127,13 @@ class GameClient:
     def send(self, events: list[Event]) -> list[Event]:
         """Отправить действия. Недопустимые сервер молча пропускает: сверяйте snapshot()."""
         replies: list[Event] = []
+        self.sent: dict[int, Event] = {}  # номер события → событие: ответы ссылаются на номер
         for start in range(0, len(events), self.BATCH):
             batch = []
             for event in events[start : start + self.BATCH]:
                 self._event_id += 1
                 batch.append({**event, "id": self._event_id})
+                self.sent[self._event_id] = event
             reply = self._call({"type": "EVT", "events": batch, "time": self.now_ms()})
             replies += [e for e in reply.get("events", []) if set(e) - {"id"}]
         return replies

@@ -14,9 +14,9 @@ from .friends import Friends
 from .layout import Layout
 from .memory import Memory
 from .needs import Needs
-from .planner import next_wakeup, plan, plan_bury, plan_free_gifts, plan_visit
+from .planner import next_wakeup, plan, plan_bury, plan_free_gifts, plan_visit, record_dig
 from .protocol import ProtocolError
-from .state import Catalog, State
+from .state import Catalog, State, ref
 
 log = logging.getLogger("autozf")
 Event = dict[str, Any]
@@ -134,9 +134,21 @@ class Bot:
                     if gift.get("user") == user
                 )
                 fed = user in state.fertilized
-                events = plan_visit(farm, self.catalog, config, digs, self.client.user, done, fed)
+                stats = self.memory.data.setdefault("dig_stats", {})
+                wanted = frozenset(self.needs.wanted_collection_items(state))
+                events = plan_visit(
+                    farm, self.catalog, config, digs, self.client.user, done, fed, stats, wanted
+                )
                 if events:
-                    total += self.collect(self.client.send(events))
+                    replies = self.client.send(events)
+                    sent = getattr(self.client, "sent", {})
+                    objects = {obj["id"]: obj for obj in farm.get("gameObjects", [])}
+                    for reply in replies:
+                        event = sent.get(reply.get("id"), {})
+                        if event.get("action") == "remoteDig" and reply.get("type") == "pickup":
+                            item = ref(objects.get(event["objId"], {}).get("item", "?"))
+                            record_dig(stats, item, reply.get("pickups", []))
+                    total += self.collect(replies)
                     today["digs"] += sum(e["action"] == "remoteDig" for e in events)
             self.memory.save()
         if todo:

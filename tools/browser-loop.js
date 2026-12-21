@@ -6,7 +6,9 @@
 (() => {
   if (window.zfLoop && window.zfLoop.running) return 'уже работает';
   document.querySelectorAll('[data-zfloop]').forEach((e) => e.remove()); // плашка от прошлого запуска
-  const L = (window.zfLoop = { running: true, log: [], cycles: 0, strikes: 0, started: Date.now(), digs: 0 });
+  const L = (window.zfLoop = { running: true, log: [], cycles: 0, strikes: 0, started: Date.now(), digs: 0, sent: new Map() });
+  // что выпадало при копке под каждым предметом (record_dig в planner.py); хранится в браузере
+  try { L.digStats = JSON.parse(localStorage.getItem('zfDigStats') || '{}'); } catch (e) { L.digStats = {}; }
   const box = document.createElement('div');
   box.dataset.zfloop = '1';
   box.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:99999;background:#222;color:#fff;padding:8px 12px;border-radius:8px;font:13px sans-serif;max-width:460px';
@@ -74,7 +76,7 @@
   async function act(evs) {
     const out = [];
     for (let i = 0; i < evs.length; i += 20) {
-      const r = await go({ type: 'EVT', events: evs.slice(i, i + 20).map((e) => ({ ...e, id: ++evId })), time: now() });
+      const r = await go({ type: 'EVT', events: evs.slice(i, i + 20).map((e) => { if (e.action === 'remoteDig') L.sent.set(evId + 1, e); return { ...e, id: ++evId }; }), time: now() });
       out.push(...(r.events || []));
     }
     return out;
@@ -112,6 +114,11 @@
   function later() { // всё, что упомянуто в незавершённых заданиях (кроме «купить») и расходуется вне заданий
     const n = needs(), done = new Set((S.allMissions || []).filter((q) => q.finished).map((q) => bare(q.item))), out = new Set(n.fixed);
     for (const [id, set] of Object.entries(n.byMission)) if (!done.has(id)) for (const x of set) out.add(x);
+    return out;
+  }
+  function wantedItems() { // предметы коллекций, которые попросят незавершённые задания (wanted_collection_items)
+    const done = new Set((S.allMissions || []).filter((q) => q.finished).map((q) => bare(q.item))), out = new Set();
+    for (const [id, m] of Object.entries(needs().missions)) if (!done.has(id)) for (const t of m.tasks) if (t.type === 'collect') for (const c of t.item || []) for (const x of (IT[bare(c)] || {}).items || []) out.add(bare(x));
     return out;
   }
   function collectionPlan() { // сколько раз какую коллекцию можно обменять без потерь для заданий
@@ -367,7 +374,12 @@
       if (!v) continue;
       const o = v.gameObjects, ev = o.filter((x) => T(x) === 'pickupBox').map((x) => item('pick', { objId: x.id }));
       if (v.haveTreasure && !v.isAway && L.digs < 100) {
-        const spots = o.filter((x) => ['woodTree', 'stone', 'decoration'].includes(T(x))).slice(0, Math.min(5, 100 - L.digs));
+        // сначала постройки, потом украшения (по одному каждого вида, лучшие по прошлым копкам), деревья и камни последними
+        const pri = { building: 0, decoration: 1, woodTree: 2, stone: 2 }, want = wantedItems();
+        const value = (x) => { const st = L.digStats[bare(x.item)]; if (!st || !st.tries) return 1; const hits = Object.entries(st.items).filter(([k]) => want.has(k)).reduce((a, [, n]) => a + n, 0); return (10 * hits + st.xp / 5 + Object.keys(st.items).length) / st.tries; };
+        const cand = o.filter((x) => T(x) in pri).sort((a, b) => pri[T(a)] - pri[T(b)] || value(b) - value(a)), seen = new Set(), first = [];
+        for (const x of cand) if (pri[T(x)] < 2 && !seen.has(x.item)) { seen.add(x.item); first.push(x); }
+        const spots = [...first, ...cand.filter((x) => !first.includes(x))].slice(0, Math.min(5, 100 - L.digs));
         L.digs += spots.length;
         for (const x of spots) ev.push(item('remoteDig', { objId: x.id, x: x.x, y: x.y }));
       }
@@ -381,7 +393,19 @@
       }
       // удобрить плодовое дерево друга (раз в день у каждого; дерево сервер выбирает сам)
       if (o.some((x) => x.fertilized === false) && !(S.remoteFertilizeFruitTree || []).some((e) => e.user === u)) ev.push({ type: 'item', action: 'remoteFertilizeFruitTree' });
-      if (ev.length) await take(await act(ev));
+      if (ev.length) {
+        const rep = await act(ev), byId = new Map(o.map((x) => [x.id, x]));
+        for (const e of rep) {
+          const sent = L.sent.get(e.id);
+          if (!sent || sent.action !== 'remoteDig' || e.type !== 'pickup') continue;
+          const it = bare((byId.get(sent.objId) || {}).item || '?'), st = (L.digStats[it] = L.digStats[it] || { tries: 0, coins: 0, xp: 0, items: {} });
+          st.tries++;
+          for (const p of e.pickups || []) if (p.type === 'coins' || p.type === 'xp') st[p.type] += p.count || 1; else { const k = bare(p.item || p.id || p.type); st.items[k] = (st.items[k] || 0) + (p.count || 1); }
+        }
+        try { localStorage.setItem('zfDigStats', JSON.stringify(L.digStats)); } catch (e) { /* нет хранилища: статистика живёт до перезагрузки */ }
+        L.sent.clear();
+        await take(rep);
+      }
     }
     await act([{ type: 'gameState', action: 'gameState', locationId: 'main', user, objId: null, travelId: null }]); // домой
     say('обошёл гостей: ' + users.length + ', копок ' + L.digs);
@@ -426,6 +450,7 @@
     if (section === 'quests') return page((S.allMissions || []).filter((q) => q.type === 'gameMission' && !q.finished && !q.disabled).map((q) => { const d = IT[bare(q.item)] || {}; return { id: bare(q.item), name: d.name, tasks: (d.tasks || []).map((k) => k.type + ' ' + (k.item || []).map(nm).join('/') + ' ' + (((q.tasks || {})[k.id] || {}).count || 0) + '/' + k.count), prizes: (d.prizes || []).map((z) => z.count + ' ' + nm(z.item)).join(', ') }; }), { limit: 4, ...o });
     if (section === 'needs') return { reserve: reserve(), collections: collectionPlan(), keptDecor: [...new Set(G.filter((x) => T(x) === 'decoration' && later().has(bare(x.item))).map((x) => nm(x.item)))] };
     if (section === 'state') { if (!o || !o.key) return Object.keys(S); const v = JSON.stringify(o.key.split('.').reduce((a, k) => (a == null ? a : a[k]), S)) || 'null', from = o.from || 0; return { length: v.length, text: v.slice(from, from + 900) }; }
+    if (section === 'digs') return page(Object.entries(L.digStats).map(([k, v]) => ({ item: k, name: nm(k), ...v, items: Object.entries(v.items).map(([i, n]) => nm(i) + ' ×' + n).join(', ') })).sort((a, b) => b.tries - a.tries), o);
     if (section === 'junk') return page(junk().map((x) => ({ id: x.id, name: nm(x.item), sell: IT[bare(x.item)].sellCoins, x: x.x, y: x.y })), o);
     const sown = G.filter((x) => T(x) === 'seed'), groups = {};
     for (const x of sown) { const k = nm(x.item); groups[k] = groups[k] || { n: 0, min: 1e9 }; groups[k].n++; groups[k].min = Math.min(groups[k].min, mins(x.jobFinishTime)); }
@@ -436,7 +461,7 @@
       junk: { count: junk().length, coins: junk().reduce((a, x) => a + IT[bare(x.item)].sellCoins, 0) },
       brains: brains(), gifts: (S.gifts || []).length, storageKinds: S.storageItems.length,
       loop: { running: L.running, cycles: L.cycles, last: L.log.at(-1) || null },
-      sections: ['objects', 'storage', 'quests', 'junk', 'needs', 'state'],
+      sections: ['objects', 'storage', 'quests', 'junk', 'needs', 'state', 'digs'],
     };
   });
   L.dev = (f) => exclusive(() => f(ctx));

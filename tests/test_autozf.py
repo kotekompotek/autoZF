@@ -24,6 +24,7 @@ from autozf.planner import (
     plan_free_gifts,
     plan_visit,
     plan_wishlist,
+    record_dig,
 )
 from autozf.protocol import ProtocolError, ServerError, decode, encode, md5, salt
 from autozf.state import Catalog, State
@@ -812,3 +813,26 @@ def test_upgrade_one_building_when_materials_are_spare():
     # следующий уровень просит зомбаксы: не улучшаем
     assert ups(make_state([crypt | {"level": 1}], coins=600, storage={"S_19": 9})) == []
     assert ups(make_state([crypt | {"level": 2}], coins=600, storage={"S_19": 9})) == []
+
+
+def test_digs_go_under_buildings_and_learn_what_lies_there():
+    farm = {"haveTreasure": True, "gameObjects": [
+        {"id": 1, "item": "@TREE", "x": 0, "y": 0},
+        {"id": 2, "item": "@LAMP", "x": 1, "y": 0},
+        {"id": 3, "item": "@LAMP", "x": 2, "y": 0},
+        {"id": 4, "item": "@BARN", "x": 3, "y": 0},
+        {"id": 5, "item": "@BENCH", "x": 4, "y": 0}]}  # fmt: skip
+    quiet = Config(open_boxes=False, new_year_gifts=False, fertilize_trees=False)
+
+    def dug(**extra):
+        return [e["objId"] for e in plan_visit(farm, CATALOG, quiet, digs=4, **extra)]
+
+    # постройка первой, потом по одному украшению каждого вида, дерево последним
+    assert dug() == [4, 2, 5, 3]
+    stats: dict = {}
+    record_dig(stats, "BENCH", [{"type": "coins", "count": 40}, {"type": "xp", "count": 2},
+                                {"type": "collection", "item": "@C_5_1", "count": 1}])  # fmt: skip
+    record_dig(stats, "LAMP", [{"type": "coins", "count": 40}])
+    assert stats["BENCH"] == {"tries": 1, "coins": 40, "xp": 2, "items": {"C_5_1": 1}}
+    # под скамейкой нашлась нужная коллекция, под фонарём ничего: скамейка вперёд
+    assert dug(dig_stats=stats, wanted=frozenset({"C_5_1"})) == [4, 5, 2, 3]
