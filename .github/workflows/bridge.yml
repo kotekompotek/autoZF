@@ -1,0 +1,15 @@
+name: Bridge
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node --check bridge/zf-bridge.js
+      # Не `node --test bridge/test`: Node 22 каталог аргументом не принимает.
+      - run: node --test bridge/test/*.test.js
