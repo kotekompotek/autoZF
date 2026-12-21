@@ -112,7 +112,4 @@
 
 ## Найдено в клиенте, но не проверено
 
-`remoteTrickTreating` (праздничные башни друзей, нужен материал башни).
-
-
 `cook`, `craft`, `start`, `stop`, `fertilize`, `speedup`, `chop`, `upgrade`, `placeFromStorage`, `moveToStorage`, `skipTask`, `digOut`, `gameState` (переход между островами), `getMissions`.
