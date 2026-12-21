@@ -397,6 +397,12 @@ def test_plan_visit():
     quiet = Config(open_boxes=False, new_year_gifts=False)
     assert plan_visit({**farm, "haveTreasure": False}, CATALOG, quiet, digs=5) == []
     assert plan_visit({**farm, "isAway": True}, CATALOG, quiet, digs=5) == []
+    orchard = {"gameObjects": [{"id": 7, "item": "@TREE", "x": 0, "y": 0, "fertilized": False}]}
+    feed = {"type": "item", "action": "remoteFertilizeFruitTree"}
+    assert plan_visit(orchard, CATALOG, quiet, digs=0) == [feed]
+    assert plan_visit(orchard, CATALOG, quiet, digs=0, fertilized=True) == []
+    fed = {"gameObjects": [{"id": 7, "item": "@TREE", "x": 0, "y": 0, "fertilized": True}]}
+    assert plan_visit(fed, CATALOG, quiet, digs=0) == []
 
 
 def test_bot_visits_each_friend_once_a_day(tmp_path):

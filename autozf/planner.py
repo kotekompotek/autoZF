@@ -587,10 +587,12 @@ def plan_visit(
     digs: int,
     me: str = "",
     done: frozenset[str] = frozenset(),
+    fertilized: bool = False,
 ) -> list[Event]:
-    """Что сделать в гостях: сундуки, клады, бесплатные подарки под ёлки и в праздничные постройки.
+    """Что сделать в гостях: сундуки, клады, бесплатные подарки, удобрение плодовых деревьев.
 
     done: номера ёлок и наборы, которые этому игроку уже дарили (из своего состояния).
+    fertilized: этому игроку сегодня уже удобряли дерево.
     """
     objects = farm.get("gameObjects", [])
     events: list[Event] = []
@@ -619,6 +621,13 @@ def plan_visit(
             if pack and pack not in used:  # один бесплатный набор каждого вида на игрока
                 used.add(pack)
                 events.append(item_event("remoteTrickTreating", objId=obj["id"], itemId=pack))
+    # удобрить одно неудобренное плодовое дерево: дерево сервер выбирает сам
+    if (
+        config.fertilize_trees
+        and not fertilized
+        and any(o.get("fertilized") is False for o in objects)
+    ):
+        events.append({"type": "item", "action": "remoteFertilizeFruitTree"})
     return events
 
 

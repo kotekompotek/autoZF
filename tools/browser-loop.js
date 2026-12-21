@@ -379,6 +379,8 @@
         const pack = it.type === 'halloweenTower' && freePack[it.material];
         if (pack && !used.has(pack)) { used.add(pack); ev.push(item('remoteTrickTreating', { objId: x.id, itemId: pack })); }
       }
+      // удобрить плодовое дерево друга (раз в день у каждого; дерево сервер выбирает сам)
+      if (o.some((x) => x.fertilized === false) && !(S.remoteFertilizeFruitTree || []).some((e) => e.user === u)) ev.push({ type: 'item', action: 'remoteFertilizeFruitTree' });
       if (ev.length) await take(await act(ev));
     }
     await act([{ type: 'gameState', action: 'gameState', locationId: 'main', user, objId: null, travelId: null }]); // домой

@@ -133,7 +133,8 @@ class Bot:
                     for gift in state.gifted
                     if gift.get("user") == user
                 )
-                events = plan_visit(farm, self.catalog, config, digs, self.client.user, done)
+                fed = user in state.fertilized
+                events = plan_visit(farm, self.catalog, config, digs, self.client.user, done, fed)
                 if events:
                     total += self.collect(self.client.send(events))
                     today["digs"] += sum(e["action"] == "remoteDig" for e in events)

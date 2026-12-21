@@ -53,6 +53,7 @@ class Config:
     open_boxes: bool = True
     new_year_gifts: bool = True
     knock_towers: bool = True
+    fertilize_trees: bool = True  # удобрять плодовое дерево друга (раз в день у каждого)
 
     def __post_init__(self) -> None:
         if not 0 < self.max_rps <= RPS_LIMIT:
