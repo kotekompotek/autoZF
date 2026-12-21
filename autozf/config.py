@@ -24,8 +24,8 @@ class Config:
     exchange_collections: bool = True
     daily_bonus: bool = True
     bury_neighbours: bool = True
-    # мусор: дешёвые украшения на поле продаются
-    sell_junk: bool = True
+    # мусор: дешёвые украшения на поле продаются; продажа необратима, поэтому выключено
+    sell_junk: bool = False
     junk_max_price: int = 1500
     keep_objects: list[str] = field(default_factory=list)
     # новые грядки

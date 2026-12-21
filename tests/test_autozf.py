@@ -566,22 +566,28 @@ def test_cleanup_sells_only_cheap_decorations():
             plot(6, "WG"), plot(7, "P_03R", jobFinishTime=10**9), plot(8, "FLOWER"), plot(9, "TREE")]  # fmt: skip
     quest = {"item": "@Q2", "type": "gameMission", "tasks": {}}  # задание упоминает FLOWER
     state = make_state(farm, missions=[quest])
-    sold = [e["objId"] for e in plan_cleanup(state, CATALOG, Config())]
+    sold = [e["objId"] for e in plan_cleanup(state, CATALOG, Config(sell_junk=True))]
     assert sold == [1, 2]  # машина и фонарь; идол дорогой, склеп бесплатный, остальное не украшения
     assert all(
         e == {"type": "item", "action": "sell", "objId": e["objId"]}
-        for e in plan_cleanup(state, CATALOG, Config())
+        for e in plan_cleanup(state, CATALOG, Config(sell_junk=True))
     )
-    assert [e["objId"] for e in plan_cleanup(state, CATALOG, Config(junk_max_price=5000))] == [
+    assert [
+        e["objId"]
+        for e in plan_cleanup(state, CATALOG, Config(sell_junk=True, junk_max_price=5000))
+    ] == [
         1,
         2,
         3,
     ]
-    assert [e["objId"] for e in plan_cleanup(state, CATALOG, Config(keep_objects=["CAR"]))] == [2]
-    assert plan_cleanup(state, CATALOG, Config(sell_junk=False)) == []
+    assert [
+        e["objId"]
+        for e in plan_cleanup(state, CATALOG, Config(sell_junk=True, keep_objects=["CAR"]))
+    ] == [2]
+    assert plan_cleanup(state, CATALOG, Config()) == []
     done = make_state(farm, missions=[{**quest, "finished": True}])
     assert 8 not in [
-        e["objId"] for e in plan_cleanup(done, CATALOG, Config())
+        e["objId"] for e in plan_cleanup(done, CATALOG, Config(sell_junk=True))
     ]  # у FLOWER нет цены продажи
 
 

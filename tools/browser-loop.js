@@ -231,6 +231,7 @@
     }
     L.timer = setTimeout(cycle, delay);
   }
+  L.api = { act, restart, take, state: () => ({ S, G, IT, user }) }; // для ручных действий в той же сессии
   setup().then(cycle, (e) => stop('не запустился: ' + e.message));
   return 'запущен';
 })();
