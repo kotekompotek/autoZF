@@ -31,6 +31,8 @@ ITEMS = [
     {"id": "GEM", "type": "decoration", "buyCoins": 1, "buyCash": 9, "objAnim": ["rock"]},
     {"id": "Q2", "type": "gameMission", "tasks": [
         {"id": "T1", "type": "buy", "item": ["@XMAS", "@GEM", "@FLOWER"], "count": 3}]},
+    {"id": "Q3", "type": "gameMission", "tasks": [
+        {"id": "T1", "type": "pick", "item": ["@S_14"], "count": 3}]},
     {"id": "C_4", "type": "collection", "items": ["@C_4_1", "@C_4_2"]},
     {"id": "C_5", "type": "collection", "items": ["@C_5_1", "@C_5_2"]},
     {"id": "A1", "type": "achievement", "tasks": [
@@ -542,3 +544,13 @@ def test_bury_only_neighbour_bots_into_free_slots():
         {"type": "bury", "action": "bury", "user": "1.103.b2", "slot": 1}
     ]  # b1 уже закопан, слот 2 закрыт, на слот 3 соседей не осталось
     assert plan_bury(state, Config(bury_neighbours=False), "1.103") == []
+
+
+def test_harvest_quests_plant_the_right_crop_once():
+    quest = {"item": "@Q3", "type": "gameMission", "tasks": {"T1": {"count": 1}}}
+    growing = plot(9, "P_14R", jobFinishTime=10**9)
+    state = make_state(
+        [growing, *(plot(i, "GROUND") for i in (1, 2, 3))], coins=500, missions=[quest]
+    )
+    # нужно собрать ещё две тыквы, одна уже растёт: сажаем одну, остальное — самое выгодное
+    assert [e["itemId"] for e in plan(state, CATALOG, Config())] == ["P_14R", "P_03R", "P_03R"]

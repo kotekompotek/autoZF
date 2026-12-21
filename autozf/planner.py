@@ -31,14 +31,14 @@ def profit_per_hour(seed: Item, catalog: Catalog) -> float:
 
 @dataclass
 class QuestTask:
-    """Задание вида «купить»: подходит любой из предметов, осталось купить left штук."""
+    """Что нужно купить или посадить по заданию: подходит любой из предметов, осталось left."""
 
     items: set[str]
     left: int
 
 
 def quest_tasks(state: State, catalog: Catalog) -> list[QuestTask]:
-    """Что осталось купить по открытым заданиям (достижения не в счёт)."""
+    """Что осталось купить или посадить по открытым заданиям (достижения не в счёт)."""
     tasks = []
     for mission in state.missions:
         if mission.get("type") != "gameMission" or mission.get("finished"):
@@ -49,8 +49,20 @@ def quest_tasks(state: State, catalog: Catalog) -> list[QuestTask]:
         for task in catalog.get(mission["item"]).get("tasks", []):
             done = progress.get(task["id"], {})
             left = task.get("count", 0) - done.get("count", 0)
-            if task.get("type") == "buy" and not done.get("finished") and left > 0:
-                tasks.append(QuestTask({ref(item) for item in task.get("item", [])}, left))
+            wanted_items = {ref(item) for item in task.get("item", [])}
+            if done.get("finished") or left <= 0:
+                continue
+            if task.get("type") == "buy":
+                tasks.append(QuestTask(wanted_items, left))
+            elif task.get("type") == "pick":  # «собери урожай»: сажаем то, что его даёт
+                seeds = {
+                    seed["id"]
+                    for seed in catalog.seeds
+                    if ref(seed.get("storageItem", "")) in wanted_items
+                }
+                growing = sum(ref(obj["item"]) in seeds for obj in state.objects)
+                if seeds and left > growing:
+                    tasks.append(QuestTask(seeds, left - growing))
     return tasks
 
 
