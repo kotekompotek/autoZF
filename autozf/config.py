@@ -18,6 +18,7 @@ class Config:
     sell_materials: bool = False
     coin_reserve: int = 0
     crop: str | None = None
+    crop_goal: str = "xp"  # что растить, когда заданиям ничего не нужно: "xp" или "coins"
     keep: dict[str, int] = field(default_factory=dict)
     quest_crops: bool = True
     quest_decor: bool = True
@@ -25,10 +26,12 @@ class Config:
     exchange_collections: bool = True
     daily_bonus: bool = True
     bury_neighbours: bool = True
+    hire_workers: bool = True  # нанимать дровосеков и камнетёсов, пока есть свободные мозги
     # мусор: дешёвые украшения на поле продаются; продажа необратима, поэтому выключено
     sell_junk: bool = False
     junk_max_price: int = 1500
     keep_objects: list[str] = field(default_factory=list)
+    keep_unbuyable: bool = True  # не продавать то, что на текущем уровне не купить обратно
     # новые грядки
     expand: bool = True
     max_plots: int = 100
@@ -54,6 +57,8 @@ class Config:
             raise ValueError(
                 f"friends_per_minute должен быть больше 0 и не больше {FRIENDS_PER_MINUTE_LIMIT:g}"
             )
+        if self.crop_goal not in ("xp", "coins"):
+            raise ValueError('crop_goal: "xp" или "coins"')
         if not 0 < self.min_sleep <= self.max_sleep:
             raise ValueError("нужно 0 < min_sleep <= max_sleep")
 

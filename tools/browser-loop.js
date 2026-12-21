@@ -139,6 +139,28 @@
     for (const id of next) if (needs().missions[id]) scan(needs().missions[id], {}, false);
     return keep;
   }
+  const profit = (i) => (((IT[bare(i.storageItem)] || {}).sellCoins || 0) - i.buyCoins) * 3600 / i.harvestTime;
+  const seeds = () => [...new Map(items.filter((i) => i.type === 'seed').map((i) => [i.id, i])).values()];
+  function pickTasks() {
+    const out = [];
+    for (const q of activeMissions()) for (const t of needs().missions[bare(q.item)].tasks) {
+      const d = (q.tasks || {})[t.id] || {}, left = (t.count || 0) - (d.count || 0), want = new Set((t.item || []).map(bare));
+      if (t.type !== 'pick' || d.finished || left <= 0) continue;
+      const ids = new Set(seeds().filter((i) => want.has(bare(i.storageItem))).map((i) => i.id));
+      const growing = G.filter((o) => ids.has(bare(o.item))).length;
+      if (ids.size && left > growing) out.push({ seeds: ids, left: left - growing });
+    }
+    return out;
+  }
+  function chooseSeed(budget, tasks) {
+    const ok = seeds().filter((i) => !i.buyCash && !i.buyReal && i.buyCoins > 0 && i.buyCoins <= budget && (i.level || 0) <= S.level && i.harvestTime > 0 && (!i.locations || i.locations.includes('main')));
+    const wanted = new Set(tasks.filter((t) => t.left > 0).flatMap((t) => [...t.seeds]));
+    const best = (list, key) => list.reduce((a, b) => { if (!a) return b; const x = key(b), y = key(a); return x[0] > y[0] || (x[0] === y[0] && x[1] > y[1]) ? b : a; }, null);
+    const quest = ok.filter((i) => wanted.has(i.id));
+    if (quest.length) return best(quest, (i) => [profit(i), 0]);
+    // заданиям ничего не нужно: опыт в час, при равном опыте то, что быстрее окупается
+    return best(ok.filter((i) => profit(i) > 0), (i) => [(i.xp || 0) * 3600 / i.harvestTime, profit(i) / i.buyCoins]);
+  }
   const rectOf = (o) => { const it = IT[o.item.slice(1)], c = it && it.objAnim && SOC[it.objAnim[o.rotate || 0] || it.objAnim[0]]; return c && c[2] > 0 ? [o.x + c[0], o.y + c[1], c[2], c[3]] : null; };
   function farSpot() { // свободная клетка 1×1 на основном участке, самая дальняя от грядок
     if (G.some((o) => !rectOf(o))) return null;
@@ -152,6 +174,38 @@
       if (!best || d > best[2]) best = [x, y, d];
     }
     return best;
+  }
+
+  function nearSpot(itemId, ax, ay) { // ближайшее к точке место, куда предмет встаёт целиком
+    const c = SOC[((IT[itemId] || {}).objAnim || [])[0]];
+    if (!c || !(c[2] > 0) || G.some((o) => !rectOf(o))) return null;
+    const occ = new Set();
+    for (const o of G) { const r = rectOf(o); for (let x = r[0]; x < r[0] + r[2]; x++) for (let y = r[1]; y < r[1] + r[3]; y++) occ.add(x + ',' + y); }
+    let best = null;
+    for (let x = 0; x < 128; x++) for (let y = 0; y < 128; y++) {
+      const d = Math.abs(x - ax) + Math.abs(y - ay);
+      if (best && d >= best[2]) continue;
+      let fits = true;
+      for (let i = x + c[0]; fits && i < x + c[0] + c[2]; i++) for (let j = y + c[1]; j < y + c[1] + c[3]; j++) if ((MAP[j >> 1] || [])[i >> 1] !== 1 || occ.has(i + ',' + j)) { fits = false; break; }
+      if (fits) best = [x, y, d];
+    }
+    return best;
+  }
+  const brainCost = (o) => { const it = IT[bare(o.item)] || {}; return !/Grave/.test(it.type || '') || it.haveBrains ? 0 : /Double$/.test(it.type) ? 2 : 1; };
+  const brains = () => ({ have: (S.brainsCount || 0) + (S.buyedBrains || []).filter((b) => b.endTime > now()).reduce((a, b) => a + (b.count || 1), 0) + (S.burySlots || []).filter((b) => b.user).length, used: G.reduce((a, o) => a + brainCost(o), 0) });
+  function hirePlan(budget) { // один работник за цикл: свободный мозг, монеты и цель без работника
+    const b = brains(), taken = new Set(G.map((o) => o.target && o.target.id).filter(Boolean)), options = [];
+    if (b.have - b.used < 1) return null;
+    for (const [w, k] of [['woodGrave', 'woodTree'], ['stoneGrave', 'stone']]) {
+      const offer = items.filter((i) => i.type === w && !i.buyCash && !i.buyReal && i.buyCoins > 0 && (i.level || 0) <= S.level).sort((x, y) => x.buyCoins - y.buyCoins)[0];
+      const team = G.filter((o) => T(o) === w), targets = G.filter((o) => T(o) === k && o.materialCount > 0 && !taken.has(o.id));
+      if (offer && targets.length > team.filter((o) => !(o.target && o.target.id)).length) options.push([team.length, offer, targets[0]]);
+    }
+    for (const [, offer, target] of options.sort((x, y) => x[0] - y[0])) {
+      const spot = budget >= offer.buyCoins && nearSpot(offer.id, target.x, target.y);
+      if (spot) return item('buy', { objId: Math.max(...G.map((o) => o.id)) + 1, itemId: offer.id, x: spot[0], y: spot[1] });
+    }
+    return null;
   }
 
   async function setup() {
@@ -201,14 +255,14 @@
       .map((s) => item('sell', { itemId: bare(s.item), count: s.count - (keep[bare(s.item)] || 0) }));
     if (sell.length) { await act(sell); await restart(); }
 
-    let budget = S.gameMoney, pumpkins = G.filter((o) => o.item === '@P_14R').length + ((S.storageItems.find((s) => s.item === '@S_14') || {}).count || 0);
-    const buy = [];
+    let budget = S.gameMoney;
+    const tasks = pickTasks(), buy = [];
     for (const o of G.filter((x) => x.item === '@GROUND')) {
-      const seed = pumpkins < 10 && budget >= 40 ? 'P_14R' : budget >= 10 ? 'P_03R' : null;
+      const seed = chooseSeed(budget, tasks);
       if (!seed) break;
-      if (seed === 'P_14R') pumpkins++;
-      budget -= IT[seed].buyCoins;
-      buy.push(item('buy', { itemId: seed, objId: o.id, x: o.x, y: o.y }));
+      for (const t of tasks) if (t.seeds.has(seed.id)) t.left--;
+      budget -= seed.buyCoins;
+      buy.push(item('buy', { itemId: seed.id, objId: o.id, x: o.x, y: o.y }));
     }
     const quest = (S.allMissions || []).find((q) => q.item === '@Q1_1' && !q.finished);
     const flowers = quest ? 3 - (((quest.tasks || {}).Q1_1_T3 || {}).count || 0) : 0;
@@ -216,6 +270,8 @@
       const spot = farSpot();
       if (spot) buy.push(item('buy', { objId: Math.max(...G.map((o) => o.id)) + 1, itemId: 'D_FLOWER1', x: spot[0], y: spot[1] }));
     }
+    const hire = buy.some((e) => e.itemId === 'D_FLOWER1') ? null : hirePlan(budget);
+    if (hire) buy.push(hire);
     if (buy.length) { await act(buy); await restart(); }
     return ev.length + sell.length + buy.length;
   }
@@ -288,7 +344,7 @@
   const nm = (id) => (IT[bare(id)] || {}).name || bare(id);
   const mins = (t) => Math.max(0, Math.round((t - now()) / 60e3));
   const page = (list, o) => { const off = (o && o.offset) || 0, lim = Math.min((o && o.limit) || 12, 40); return { total: list.length, offset: off, items: list.slice(off, off + lim) }; };
-  const junk = () => { const keep = later(); return G.filter((o) => { const it = IT[bare(o.item)] || {}; return it.type === 'decoration' && it.sellCoins > 0 && it.sellCoins <= 1500 && !keep.has(it.id); }); };
+  const junk = () => { const keep = later(); return G.filter((o) => { const it = IT[bare(o.item)] || {}; return it.type === 'decoration' && it.sellCoins > 0 && it.sellCoins <= 1500 && !keep.has(it.id) && it.buyCoins > 0 && !it.buyCash && (it.level || 0) <= S.level; }); };
   async function exclusive(f) { if (L.busy) throw new Error('занято: идёт другой цикл'); L.busy = true; try { return await f(); } finally { L.busy = false; } }
   L.view = (section, o) => exclusive(async () => {
     if (!S || (o && o.fresh)) await restart();
@@ -297,17 +353,18 @@
     if (section === 'storage') return page(S.storageItems.map((x) => ({ item: bare(x.item), name: nm(x.item), count: x.count, sell: (IT[bare(x.item)] || {}).sellCoins || 0 })), o);
     if (section === 'quests') return page((S.allMissions || []).filter((q) => q.type === 'gameMission' && !q.finished && !q.disabled).map((q) => { const d = IT[bare(q.item)] || {}; return { id: bare(q.item), name: d.name, tasks: (d.tasks || []).map((k) => k.type + ' ' + (k.item || []).map(nm).join('/') + ' ' + (((q.tasks || {})[k.id] || {}).count || 0) + '/' + k.count), prizes: (d.prizes || []).map((z) => z.count + ' ' + nm(z.item)).join(', ') }; }), { limit: 4, ...o });
     if (section === 'needs') return { reserve: reserve(), collections: collectionPlan(), keptDecor: [...new Set(G.filter((x) => T(x) === 'decoration' && later().has(bare(x.item))).map((x) => nm(x.item)))] };
+    if (section === 'state') { if (!o || !o.key) return Object.keys(S); const v = JSON.stringify(o.key.split('.').reduce((a, k) => (a == null ? a : a[k]), S)) || 'null', from = o.from || 0; return { length: v.length, text: v.slice(from, from + 900) }; }
     if (section === 'junk') return page(junk().map((x) => ({ id: x.id, name: nm(x.item), sell: IT[bare(x.item)].sellCoins, x: x.x, y: x.y })), o);
-    const seeds = G.filter((x) => T(x) === 'seed'), groups = {};
-    for (const x of seeds) { const k = nm(x.item); groups[k] = groups[k] || { n: 0, min: 1e9 }; groups[k].n++; groups[k].min = Math.min(groups[k].min, mins(x.jobFinishTime)); }
+    const sown = G.filter((x) => T(x) === 'seed'), groups = {};
+    for (const x of sown) { const k = nm(x.item); groups[k] = groups[k] || { n: 0, min: 1e9 }; groups[k].n++; groups[k].min = Math.min(groups[k].min, mins(x.jobFinishTime)); }
     return {
       me: { level: S.level, xp: S.experience, coins: S.gameMoney, cash: S.cashMoney },
-      plots: { total: G.filter((x) => ['seed', 'slag', 'ground'].includes(T(x))).length, ready: seeds.filter((x) => x.jobFinishTime <= t).length, empty: G.filter((x) => x.item === '@GROUND').length, growing: Object.entries(groups).map(([k, v]) => k + ' ×' + v.n + ', первый через ' + v.min + ' мин') },
+      plots: { total: G.filter((x) => ['seed', 'slag', 'ground'].includes(T(x))).length, ready: sown.filter((x) => x.jobFinishTime <= t).length, empty: G.filter((x) => x.item === '@GROUND').length, growing: Object.entries(groups).map(([k, v]) => k + ' ×' + v.n + ', первый через ' + v.min + ' мин') },
       workers: G.filter((x) => /Grave$/.test(T(x) || '')).map((x) => ({ id: x.id, name: nm(x.item), state: x.jobEndTime > t ? 'работает, ещё ' + mins(x.jobEndTime) + ' мин' : 'свободен', materials: (x.materials || []).length })),
       junk: { count: junk().length, coins: junk().reduce((a, x) => a + IT[bare(x.item)].sellCoins, 0) },
-      gifts: (S.gifts || []).length, storageKinds: S.storageItems.length,
+      brains: brains(), gifts: (S.gifts || []).length, storageKinds: S.storageItems.length,
       loop: { running: L.running, cycles: L.cycles, last: L.log.at(-1) || null },
-      sections: ['objects', 'storage', 'quests', 'junk', 'needs'],
+      sections: ['objects', 'storage', 'quests', 'junk', 'needs', 'state'],
     };
   });
   L.do = (name, a) => exclusive(async () => {
@@ -323,7 +380,8 @@
       if (!ids.length || bad.length) throw new Error('не мусор или нет такого объекта: ' + bad.join(','));
       await act(ids.map((id) => item('sell', { objId: id })));
       done = ids.length;
-    } else throw new Error('действия: cycle, visits, sellStorage {item,count}, sellObjects {ids}');
+    } else if (name === 'hire') { const e = hirePlan(S.gameMoney); if (!e) throw new Error('нанять некого: нет свободного мозга, монет, цели или места'); await act([e]); done = e; }
+    else throw new Error('действия: cycle, visits, hire, sellStorage {item,count}, sellObjects {ids}');
     await restart();
     return { ok: true, done, coins: S.gameMoney, coinsDelta: S.gameMoney - before[0], xpDelta: S.experience - before[1] };
   });

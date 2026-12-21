@@ -84,7 +84,7 @@ def choose_seed(
     budget: int,
     tasks: list[QuestTask] | None = None,
 ) -> Item | None:
-    """Культура для посадки: заданная в настройках, нужная по заданию или самая выгодная."""
+    """Культура для посадки: заданная в настройках, нужная по заданию или лучшая по crop_goal."""
 
     def allowed(seed: Item) -> bool:
         places = seed.get("locations")
@@ -100,6 +100,10 @@ def choose_seed(
     def profit(seed: Item) -> float:
         return profit_per_hour(seed, catalog)
 
+    def growth(seed: Item) -> tuple[float, float]:
+        # опыт в час с грядки; при равном опыте то, что быстрее окупается: монеты не лежат в семенах
+        return seed.get("xp", 0) * 3600 / seed["harvestTime"], profit(seed) / seed["buyCoins"]
+
     options = [seed for seed in catalog.seeds if allowed(seed)]
     if config.crop:
         return next((seed for seed in options if seed["id"] == config.crop), None)
@@ -107,7 +111,8 @@ def choose_seed(
     for_quest = [seed for seed in options if seed["id"] in needed]
     if for_quest:
         return max(for_quest, key=profit)
-    return max((seed for seed in options if profit(seed) > 0), key=profit, default=None)
+    paying = [seed for seed in options if profit(seed) > 0]
+    return max(paying, key=growth if config.crop_goal == "xp" else profit, default=None)
 
 
 def plan_gifts(state: State, config: Config) -> list[Event]:
@@ -280,6 +285,53 @@ def plan_quest_decor(build: Build) -> list[Event]:
     return events
 
 
+def brain_cost(item: Item) -> int:
+    """Сколько мозгов занимает работник: пара занимает два, работник со своими мозгами ни одного."""
+    kind = item.get("type", "")
+    if "Grave" not in kind or item.get("haveBrains"):
+        return 0
+    return 2 if kind.endswith("Double") else 1
+
+
+def plan_hire(build: Build) -> list[Event]:
+    """Нанять одного работника за цикл, если есть свободный мозг, монеты и что добывать.
+
+    Берёт самого дешёвого дровосека или камнетёса за монеты: того, кого на ферме меньше.
+    Ставит рядом с деревом или камнем, у которого ещё нет работника.
+    """
+    state, catalog = build.state, build.catalog
+    if not build.config.hire_workers:
+        return []
+    used = sum(brain_cost(catalog.get(obj["item"])) for obj in state.objects)
+    if state.brains - used < 1:
+        return []
+    taken = {obj["target"]["id"] for obj in state.objects if (obj.get("target") or {}).get("id")}
+    options = []
+    for worker_type, target_type in WORKERS.items():
+        offers = [
+            item
+            for item in catalog.all()
+            if item.get("type") == worker_type and coin_priced(item, state)
+        ]
+        team = [obj for obj in state.objects if catalog.type_of(obj["item"]) == worker_type]
+        targets = [
+            obj
+            for obj in state.objects
+            if catalog.type_of(obj["item"]) == target_type
+            and obj.get("materialCount", 0) > 0
+            and obj["id"] not in taken
+        ]
+        if offers and len(targets) > sum(not (obj.get("target") or {}).get("id") for obj in team):
+            options.append((len(team), min(offers, key=lambda item: item["buyCoins"]), targets[0]))
+    for _, item, target in sorted(options, key=lambda option: option[0]):
+        if build.budget < item["buyCoins"]:
+            continue
+        spots = build.spots(item["id"], (target["x"], target["y"]), step=1)
+        if spots:
+            return [build.buy_event(build.place(item["id"], spots[0]))]
+    return []
+
+
 def plan_collections(state: State, config: Config, needs: Needs) -> list[Event]:
     """Обменять коллекции: только те, что засчитаются открытому заданию или никому не нужны."""
     if not config.exchange_collections:
@@ -312,6 +364,8 @@ def plan_cleanup(state: State, catalog: Catalog, config: Config, needs: Needs) -
     Трогает только украшения с ценой продажи от 1 до junk_max_price монет. Не продаёт
     постройки, работников, грядки, всё из keep_objects и всё, что пригодится в заданиях:
     см. Needs.later. Задания «купить» не в счёт: им нужна покупка, а не предмет на поле.
+    С keep_unbuyable не продаёт и то, что сейчас нельзя купить обратно за монеты: продажа
+    возвращает десятую часть цены магазина, а часть украшений открывается на высоких уровнях.
     """
     if not config.sell_junk:
         return []
@@ -322,6 +376,8 @@ def plan_cleanup(state: State, catalog: Catalog, config: Config, needs: Needs) -
         price = item.get("sellCoins") or 0
         if item.get("type") != "decoration" or item["id"] in protected:
             continue
+        if config.keep_unbuyable and not coin_priced(item, state):
+            continue  # обратно не купить: не продаётся за монеты или уровень ещё не тот
         if 0 < price <= config.junk_max_price:
             events.append(item_event("sell", objId=obj["id"]))
     return events
@@ -430,6 +486,7 @@ def plan(
         + plan_daily_bonus(state, config)
         + plan_field(build)
         + plan_quest_decor(build)
+        + plan_hire(build)
         + plan_workers(state, catalog)
         + plan_collections(state, config, needs)
         + plan_cleanup(state, catalog, config, needs)

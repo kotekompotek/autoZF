@@ -39,6 +39,10 @@ ITEMS = [
     {"id": "IDOL", "type": "decoration", "buyCoins": 50000, "sellCoins": 5000, "objAnim": ["rock"]},
     {"id": "CRYPT", "type": "decoration", "buyCash": 1000, "sellCoins": 0, "objAnim": ["rock"]},
     {"id": "BENCH", "type": "decoration", "buyCoins": 3500, "sellCoins": 350, "objAnim": ["rock"]},
+    {"id": "SG", "type": "stoneGrave", "buyCoins": 1000, "level": 1, "objAnim": ["rock"]},
+    {"id": "SG2", "type": "stoneGraveDouble", "buyCoins": 20000, "level": 11, "objAnim": ["rock"]},
+    {"id": "FERN", "type": "decoration", "level": 38, "buyCoins": 12000, "sellCoins": 1200,
+     "objAnim": ["rock"]},
     {"id": "QB", "type": "gameMission", "tasks": [
         {"id": "T1", "type": "buy", "item": ["@BENCH", "@LAMP"], "count": 50}]},
     {"id": "BARN", "type": "building", "buyCoins": 1000, "sellCoins": 100, "objAnim": ["rock"]},
@@ -67,6 +71,10 @@ ITEMS = [
      "storageItem": "@S_14"},
     {"id": "P_09", "type": "seed", "level": 2, "buyCoins": 65, "harvestTime": 3600,
      "storageItem": "@S_09"},
+    {"id": "P_01", "type": "seed", "level": 9, "buyCoins": 25, "harvestTime": 14400, "xp": 2,
+     "storageItem": "@S_14"},
+    {"id": "P_47", "type": "seed", "level": 9, "buyCoins": 55, "harvestTime": 14400, "xp": 2,
+     "storageItem": "@S_14"},
     {"id": "P_45", "type": "seed", "level": 1, "buyCoins": 1, "harvestTime": 60,
      "storageItem": "@S_09", "locations": ["un_01"]},
     {"id": "P_C", "type": "seed", "level": 1, "buyCoins": 1, "buyCash": 1, "harvestTime": 60,
@@ -587,12 +595,29 @@ def test_cleanup_sells_only_cheap_decorations_nobody_needs():
     # скамейку просят только «купить», а это покупка, не предмет на поле
     assert sold(state) == [8]
     moved = make_state(farm, missions=[{"item": "@MOVE", "type": "gameMission", "finished": True}])
-    assert sold(moved) == [1, 8]
-    assert sold(moved, Config(sell_junk=True, junk_max_price=5000)) == [1, 3, 8]
-    assert sold(moved, Config(sell_junk=True, keep_objects=["CAR"])) == [8]
+    assert sold(moved) == [8]  # машина стоит зомбаксов: за монеты её обратно не купить
+    loose = {"sell_junk": True, "keep_unbuyable": False}
+    assert sold(moved, Config(**loose)) == [1, 8]
+    assert sold(moved, Config(**loose, junk_max_price=5000)) == [1, 3, 8]
+    assert sold(moved, Config(**loose, keep_objects=["CAR"])) == [8]
     assert sold(moved, Config()) == []
-    events = plan_cleanup(moved, CATALOG, on, needs)
+    events = plan_cleanup(moved, CATALOG, Config(**loose), needs)
     assert events[0] == {"type": "item", "action": "sell", "objId": 1}
+    # папоротник открывается на 38-м уровне: до него бот его не продаёт
+    fern = [plot(1, "FERN")]
+    assert sold(make_state(fern, level=5)) == []
+    assert sold(make_state(fern, level=38)) == [1]
+    assert sold(make_state(fern, level=5), Config(**loose)) == [1]
+
+
+def test_crop_goal_prefers_experience_then_quick_payback():
+    field = [plot(1, "GROUND")]
+    grown = make_state(field, coins=1000, level=9)
+    # опыт в час у черники и дракона одинаковый, черника окупается быстрее
+    assert plan(grown, CATALOG, Config())[0]["itemId"] == "P_01"
+    assert plan(grown, CATALOG, Config(crop_goal="coins"))[0]["itemId"] == "P_09"
+    with pytest.raises(ValueError):
+        Config(crop_goal="fun")
 
 
 def test_agent_cannot_sell_objects_from_the_field():
@@ -639,3 +664,38 @@ def test_daily_bonus_waits_for_its_time():
     ]
     assert plan(make_state([], daily_from=1001), CATALOG, Config()) == []
     assert plan(make_state([], daily_from=900), CATALOG, Config(daily_bonus=False)) == []
+
+
+def test_hire_one_worker_per_cycle_when_a_brain_is_free():
+    seeded = {"id": 1, "item": "@P_03R", "x": 0, "y": 0, "jobFinishTime": 10**9}
+    stones = [{"id": 2, "item": "@ROCK", "x": 5, "y": 4, "materialCount": 9},
+              {"id": 3, "item": "@ROCK", "x": 5, "y": 6, "materialCount": 9}]  # fmt: skip
+    farm = make_state([seeded, *stones], coins=5000, brains=1)
+
+    def hired(state, config=None):
+        events = plan(state, CATALOG, config or Config(expand=False), LAYOUT)
+        return [(e["itemId"], e["x"], e["y"]) for e in events if e["action"] == "buy"]
+
+    assert hired(farm) == [("SG", 5, 3)]  # ближайшее свободное место к камню без работника
+    assert hired(make_state([seeded, *stones], coins=5000)) == []  # мозгов нет
+    assert hired(make_state([seeded, *stones], coins=999, brains=1)) == []
+    assert hired(farm, Config(expand=False, hire_workers=False)) == []
+    assert hired(make_state([seeded, stones[0] | {"materialCount": 0}], coins=5000, brains=1)) == []
+    # один камнетёс уже занял мозг; второго не нанимаем, пока первый стоит без дела
+    idle = {"id": 4, "item": "@SG", "x": 6, "y": 0}
+    assert hired(make_state([seeded, stones[0], idle], coins=5000, brains=2)) == []
+    busy = idle | {"target": {"id": 2}, "jobEndTime": 10**9}
+    assert hired(make_state([seeded, *stones, busy], coins=5000, brains=1)) == []
+    assert len(hired(make_state([seeded, *stones, busy], coins=5000, brains=2))) == 1
+    pair = {"id": 4, "item": "@SG2", "x": 6, "y": 0, "target": {"id": 2}, "jobEndTime": 10**9}
+    assert hired(make_state([seeded, *stones, pair], coins=5000, brains=2)) == []
+
+
+def test_brains_count_own_bought_and_buried():
+    message = {
+        "state": {"gameMoney": 1, "cashMoney": 0, "experience": 0, "level": 1, "storageItems": [],
+                  "brainsCount": 3, "burySlots": [{"user": "1.103.b1"}, {"enabled": True}],
+                  "buyedBrains": [{"count": 2, "endTime": 5000}, {"count": 1, "endTime": 10}]},
+        "params": {"event": {"location": {"id": "main"}, "gameObjects": []}},
+    }  # fmt: skip
+    assert State.parse(message, now=1000).brains == 3 + 2 + 1
