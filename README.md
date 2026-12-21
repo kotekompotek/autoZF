@@ -63,7 +63,7 @@ pip install -e ".[dev]"
 ruff check . && ruff format --check . && pytest
 ```
 
-Описание API: [docs/protocol.md](docs/protocol.md).
+Описание API: [docs/protocol.md](docs/protocol.md), все события из кода клиента: [docs/client.md](docs/client.md), откуда берётся опыт: [docs/experience.md](docs/experience.md).
 
 ## Планы
 
