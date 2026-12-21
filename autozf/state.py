@@ -58,7 +58,8 @@ class State:
     gifted: list[dict[str, Any]] = field(default_factory=list)  # что и кому уже дарили в гостях
     collection: dict[str, int] = field(default_factory=dict)
     bury_slots: list[dict[str, Any]] = field(default_factory=list)
-    brains: int = 0  # сколько работников можно держать: свои мозги, купленные на время, закопанные
+    brains: int = 0  # постоянные мозги для работников: свои и от закопанных соседей
+    brains_temporary: int = 0  # купленные на время, скоро кончатся
     daily_from: int | None = None  # с какого момента (по часам клиента) доступен ежедневный бонус
 
     @classmethod
@@ -80,7 +81,9 @@ class State:
             collection=state.get("collectionItems", {}),
             bury_slots=state.get("burySlots", []),
             brains=state.get("brainsCount", 0)
-            + sum(b.get("count", 1) for b in state.get("buyedBrains", []) if b["endTime"] > now)
             + sum(bool(slot.get("user")) for slot in state.get("burySlots", [])),
+            brains_temporary=sum(
+                b.get("count", 1) for b in state.get("buyedBrains", []) if b["endTime"] > now
+            ),
             daily_from=(state.get("dailyBonus") or {}).get("playFrom"),
         )

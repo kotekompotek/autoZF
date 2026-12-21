@@ -32,6 +32,8 @@ ITEMS = [
     {"id": "GEM", "type": "decoration", "buyCoins": 1, "buyCash": 9, "objAnim": ["rock"]},
     {"id": "Q2", "type": "gameMission", "tasks": [
         {"id": "T1", "type": "buy", "item": ["@XMAS", "@GEM", "@FLOWER"], "count": 3}]},
+    {"id": "QLONG", "type": "gameMission", "tasks": [
+        {"id": "T1", "type": "pick", "item": ["@S_09"], "count": 100}]},
     {"id": "Q3", "type": "gameMission", "tasks": [
         {"id": "T1", "type": "pick", "item": ["@S_14"], "count": 3}]},
     {"id": "CAR", "type": "decoration", "buyCash": 15, "sellCoins": 750, "objAnim": ["rock"]},
@@ -41,6 +43,7 @@ ITEMS = [
     {"id": "BENCH", "type": "decoration", "buyCoins": 3500, "sellCoins": 350, "objAnim": ["rock"]},
     {"id": "SG", "type": "stoneGrave", "buyCoins": 1000, "level": 1, "objAnim": ["rock"]},
     {"id": "SG2", "type": "stoneGraveDouble", "buyCoins": 20000, "level": 11, "objAnim": ["rock"]},
+    {"id": "COOKS", "type": "cookGrave", "brainsCount": 2, "buyCoins": 50000, "objAnim": ["rock"]},
     {"id": "FERN", "type": "decoration", "level": 38, "buyCoins": 12000, "sellCoins": 1200,
      "objAnim": ["rock"]},
     {"id": "QB", "type": "gameMission", "tasks": [
@@ -71,9 +74,9 @@ ITEMS = [
      "storageItem": "@S_14"},
     {"id": "P_09", "type": "seed", "level": 2, "buyCoins": 65, "harvestTime": 3600,
      "storageItem": "@S_09"},
-    {"id": "P_01", "type": "seed", "level": 9, "buyCoins": 25, "harvestTime": 14400, "xp": 2,
+    {"id": "P_01", "type": "seed", "level": 9, "buyCoins": 25, "harvestTime": 14400, "xp": 9,
      "storageItem": "@S_14"},
-    {"id": "P_47", "type": "seed", "level": 9, "buyCoins": 55, "harvestTime": 14400, "xp": 2,
+    {"id": "P_47", "type": "seed", "level": 9, "buyCoins": 55, "harvestTime": 14400, "xp": 9,
      "storageItem": "@S_14"},
     {"id": "P_45", "type": "seed", "level": 1, "buyCoins": 1, "harvestTime": 60,
      "storageItem": "@S_09", "locations": ["un_01"]},
@@ -610,12 +613,24 @@ def test_cleanup_sells_only_cheap_decorations_nobody_needs():
     assert sold(make_state(fern, level=5), Config(**loose)) == [1]
 
 
+def test_shortest_harvest_quest_is_planted_first():
+    missions = [{"item": "@Q3", "type": "gameMission"}, {"item": "@QLONG", "type": "gameMission"}]
+    field = [plot(i, "GROUND") for i in range(1, 6)]
+    state = make_state(field, coins=1000, level=2, missions=missions)
+    bought = [e["itemId"] for e in plan(state, CATALOG, Config(expand=False))]
+    # тыкв просят три, гипносолнухов сто: сначала тыквы, хотя гипносолнух выгоднее
+    assert bought == ["P_14R"] * 3 + ["P_09"] * 2
+
+
 def test_crop_goal_prefers_experience_then_quick_payback():
     field = [plot(1, "GROUND")]
     grown = make_state(field, coins=1000, level=9)
     # опыт в час у черники и дракона одинаковый, черника окупается быстрее
     assert plan(grown, CATALOG, Config())[0]["itemId"] == "P_01"
     assert plan(grown, CATALOG, Config(crop_goal="coins"))[0]["itemId"] == "P_09"
+    # сам сбор тоже даёт опыт, поэтому без «опытных» культур побеждает часовая, а не двухчасовая
+    assert plan(make_state(field, coins=1000, level=8), CATALOG, Config())[0]["itemId"] == "P_09"
+    assert plan(make_state(field, coins=1000), CATALOG, Config())[0]["itemId"] == "P_03R"
     with pytest.raises(ValueError):
         Config(crop_goal="fun")
 
@@ -689,13 +704,19 @@ def test_hire_one_worker_per_cycle_when_a_brain_is_free():
     assert len(hired(make_state([seeded, *stones, busy], coins=5000, brains=2))) == 1
     pair = {"id": 4, "item": "@SG2", "x": 6, "y": 0, "target": {"id": 2}, "jobEndTime": 10**9}
     assert hired(make_state([seeded, *stones, pair], coins=5000, brains=2)) == []
+    cooks = {"id": 4, "item": "@COOKS", "x": 6, "y": 0}  # повара занимают два мозга, даже без дела
+    assert hired(make_state([seeded, *stones, cooks], coins=5000, brains=2)) == []
+    assert len(hired(make_state([seeded, *stones, cooks], coins=5000, brains=3))) == 1
+    # мозги, купленные на время, под постоянного работника не считаются
+    assert hired(make_state([seeded, *stones], coins=5000, brains_temporary=5)) == []
 
 
-def test_brains_count_own_bought_and_buried():
+def test_brains_split_into_lasting_and_temporary():
     message = {
         "state": {"gameMoney": 1, "cashMoney": 0, "experience": 0, "level": 1, "storageItems": [],
                   "brainsCount": 3, "burySlots": [{"user": "1.103.b1"}, {"enabled": True}],
                   "buyedBrains": [{"count": 2, "endTime": 5000}, {"count": 1, "endTime": 10}]},
         "params": {"event": {"location": {"id": "main"}, "gameObjects": []}},
     }  # fmt: skip
-    assert State.parse(message, now=1000).brains == 3 + 2 + 1
+    parsed = State.parse(message, now=1000)
+    assert (parsed.brains, parsed.brains_temporary) == (3 + 1, 2)

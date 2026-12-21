@@ -14,6 +14,9 @@ from .state import Catalog, Item, State, ref
 Event = dict[str, Any]
 
 WORKERS = {"woodGrave": "woodTree", "stoneGrave": "stone"}
+# Сбор и вскапывание грядки дают опыт, даже когда у культуры xp = 0: 59 клеверов дали +59,
+# 16 дали +16. Как делится опыт между xp культуры и самим сбором, ещё не измерено.
+HARVEST_XP = 1
 
 
 def item_event(action: str, **fields: Any) -> Event:
@@ -101,8 +104,10 @@ def choose_seed(
         return profit_per_hour(seed, catalog)
 
     def growth(seed: Item) -> tuple[float, float]:
-        # опыт в час с грядки; при равном опыте то, что быстрее окупается: монеты не лежат в семенах
-        return seed.get("xp", 0) * 3600 / seed["harvestTime"], profit(seed) / seed["buyCoins"]
+        # опыт в час с грядки: xp культуры и HARVEST_XP за сам сбор; при равном опыте то, что
+        # быстрее окупается, чтобы монеты не лежали в семенах
+        gained = seed.get("xp", 0) + HARVEST_XP
+        return gained * 3600 / seed["harvestTime"], profit(seed) / seed["buyCoins"]
 
     options = [seed for seed in catalog.seeds if allowed(seed)]
     if config.crop:
@@ -110,7 +115,12 @@ def choose_seed(
     needed = wanted(tasks or [])
     for_quest = [seed for seed in options if seed["id"] in needed]
     if for_quest:
-        return max(for_quest, key=profit)
+        # сначала задание, которому осталось меньше всего: короткие закрываются и открывают следующие
+
+        def left(seed: Item) -> int:
+            return min(t.left for t in tasks or [] if t.left > 0 and seed["id"] in t.items)
+
+        return min(for_quest, key=lambda seed: (left(seed), -profit(seed)))
     paying = [seed for seed in options if profit(seed) > 0]
     return max(paying, key=growth if config.crop_goal == "xp" else profit, default=None)
 
@@ -286,15 +296,17 @@ def plan_quest_decor(build: Build) -> list[Event]:
 
 
 def brain_cost(item: Item) -> int:
-    """Сколько мозгов занимает работник: пара занимает два, работник со своими мозгами ни одного."""
+    """Сколько мозгов занимает работник: у поваров и пар это brainsCount, у остальных один."""
     kind = item.get("type", "")
     if "Grave" not in kind or item.get("haveBrains"):
         return 0
-    return 2 if kind.endswith("Double") else 1
+    return item.get("brainsCount") or (2 if kind.endswith("Double") else 1)
 
 
 def plan_hire(build: Build) -> list[Event]:
     """Нанять одного работника за цикл, если есть свободный мозг, монеты и что добывать.
+
+    Мозги, купленные на время, в счёт не идут: они кончатся, а работник останется.
 
     Берёт самого дешёвого дровосека или камнетёса за монеты: того, кого на ферме меньше.
     Ставит рядом с деревом или камнем, у которого ещё нет работника.

@@ -34,7 +34,7 @@ class Config:
     keep_unbuyable: bool = True  # не продавать то, что на текущем уровне не купить обратно
     # новые грядки
     expand: bool = True
-    max_plots: int = 100
+    max_plots: int = 200
     # друзья
     add_friends: bool = True
     friends_per_minute: float = 10.0

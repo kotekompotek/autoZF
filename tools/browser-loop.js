@@ -53,6 +53,7 @@
   const salt = (s) => s.length + md5(s + 'stufff...');
   const now = () => Math.round(performance.now());
 
+  const MAX_PLOTS = 200;
   let FV, user, key = null, reqId = 1, evId = 5000, last = 0, items, IT, SOC = {}, MAP = [], S, G;
   async function go(o) {
     const w = last + 500 - Date.now();
@@ -157,9 +158,11 @@
     const wanted = new Set(tasks.filter((t) => t.left > 0).flatMap((t) => [...t.seeds]));
     const best = (list, key) => list.reduce((a, b) => { if (!a) return b; const x = key(b), y = key(a); return x[0] > y[0] || (x[0] === y[0] && x[1] > y[1]) ? b : a; }, null);
     const quest = ok.filter((i) => wanted.has(i.id));
-    if (quest.length) return best(quest, (i) => [profit(i), 0]);
+    // сначала задание, которому осталось меньше всего: короткие закрываются и открывают следующие
+    const left = (i) => Math.min(...tasks.filter((t) => t.left > 0 && t.seeds.has(i.id)).map((t) => t.left));
+    if (quest.length) return best(quest, (i) => [-left(i), profit(i)]);
     // заданиям ничего не нужно: опыт в час, при равном опыте то, что быстрее окупается
-    return best(ok.filter((i) => profit(i) > 0), (i) => [(i.xp || 0) * 3600 / i.harvestTime, profit(i) / i.buyCoins]);
+    return best(ok.filter((i) => profit(i) > 0), (i) => [((i.xp || 0) + 1) * 3600 / i.harvestTime, profit(i) / i.buyCoins]); // +1: опыт за сам сбор, см. HARVEST_XP в planner.py
   }
   const rectOf = (o) => { const it = IT[o.item.slice(1)], c = it && it.objAnim && SOC[it.objAnim[o.rotate || 0] || it.objAnim[0]]; return c && c[2] > 0 ? [o.x + c[0], o.y + c[1], c[2], c[3]] : null; };
   function farSpot() { // свободная клетка 1×1 на основном участке, самая дальняя от грядок
@@ -176,13 +179,13 @@
     return best;
   }
 
-  function nearSpot(itemId, ax, ay) { // ближайшее к точке место, куда предмет встаёт целиком
+  function nearSpot(itemId, ax, ay, placed = [], step = 1) { // ближайшее к точке место, куда предмет встаёт целиком
     const c = SOC[((IT[itemId] || {}).objAnim || [])[0]];
     if (!c || !(c[2] > 0) || G.some((o) => !rectOf(o))) return null;
     const occ = new Set();
-    for (const o of G) { const r = rectOf(o); for (let x = r[0]; x < r[0] + r[2]; x++) for (let y = r[1]; y < r[1] + r[3]; y++) occ.add(x + ',' + y); }
+    for (const o of [...G, ...placed]) { const r = rectOf(o); for (let x = r[0]; x < r[0] + r[2]; x++) for (let y = r[1]; y < r[1] + r[3]; y++) occ.add(x + ',' + y); }
     let best = null;
-    for (let x = 0; x < 128; x++) for (let y = 0; y < 128; y++) {
+    for (let x = ((ax % step) + step) % step; x < 128; x += step) for (let y = ((ay % step) + step) % step; y < 128; y += step) {
       const d = Math.abs(x - ax) + Math.abs(y - ay);
       if (best && d >= best[2]) continue;
       let fits = true;
@@ -191,9 +194,10 @@
     }
     return best;
   }
-  const brainCost = (o) => { const it = IT[bare(o.item)] || {}; return !/Grave/.test(it.type || '') || it.haveBrains ? 0 : /Double$/.test(it.type) ? 2 : 1; };
-  const brains = () => ({ have: (S.brainsCount || 0) + (S.buyedBrains || []).filter((b) => b.endTime > now()).reduce((a, b) => a + (b.count || 1), 0) + (S.burySlots || []).filter((b) => b.user).length, used: G.reduce((a, o) => a + brainCost(o), 0) });
-  function hirePlan(budget) { // один работник за цикл: свободный мозг, монеты и цель без работника
+  const brainCost = (o) => { const it = IT[bare(o.item)] || {}; return !/Grave/.test(it.type || '') || it.haveBrains ? 0 : it.brainsCount || (/Double$/.test(it.type) ? 2 : 1); };
+  // have: постоянные мозги (свои и закопанные соседи); temporary: купленные на время, под наём не считаются
+  const brains = () => ({ have: (S.brainsCount || 0) + (S.burySlots || []).filter((b) => b.user).length, temporary: (S.buyedBrains || []).filter((b) => b.endTime > now()).reduce((a, b) => a + (b.count || 1), 0), used: G.reduce((a, o) => a + brainCost(o), 0) });
+  function hirePlan(budget, placed = [], objId = Math.max(...G.map((o) => o.id)) + 1) { // один работник за цикл: свободный мозг, монеты и цель без работника
     const b = brains(), taken = new Set(G.map((o) => o.target && o.target.id).filter(Boolean)), options = [];
     if (b.have - b.used < 1) return null;
     for (const [w, k] of [['woodGrave', 'woodTree'], ['stoneGrave', 'stone']]) {
@@ -202,8 +206,8 @@
       if (offer && targets.length > team.filter((o) => !(o.target && o.target.id)).length) options.push([team.length, offer, targets[0]]);
     }
     for (const [, offer, target] of options.sort((x, y) => x[0] - y[0])) {
-      const spot = budget >= offer.buyCoins && nearSpot(offer.id, target.x, target.y);
-      if (spot) return item('buy', { objId: Math.max(...G.map((o) => o.id)) + 1, itemId: offer.id, x: spot[0], y: spot[1] });
+      const spot = budget >= offer.buyCoins && nearSpot(offer.id, target.x, target.y, placed);
+      if (spot) return item('buy', { objId, itemId: offer.id, x: spot[0], y: spot[1] });
     }
     return null;
   }
@@ -270,10 +274,23 @@
       const spot = farSpot();
       if (spot) buy.push(item('buy', { objId: Math.max(...G.map((o) => o.id)) + 1, itemId: 'D_FLOWER1', x: spot[0], y: spot[1] }));
     }
-    const hire = buy.some((e) => e.itemId === 'D_FLOWER1') ? null : hirePlan(budget);
+    let nextId = Math.max(...G.map((o) => o.id)) + 1 + buy.filter((e) => e.itemId === 'D_FLOWER1').length;
+    const placed = [], plots = G.filter((o) => ['seed', 'slag', 'ground'].includes(T(o))), size = SOC[IT.GROUND.objAnim[0]];
+    // новые грядки на сетке имеющихся, ближайшие первыми; не больше 20 за цикл и MAX_PLOTS всего
+    for (let n = Math.min(MAX_PLOTS - plots.length, 20); n > 0 && plots.length && !buy.some((e) => e.itemId === 'D_FLOWER1'); n--) {
+      const seed = chooseSeed(budget - IT.GROUND.buyCoins, tasks), spot = seed && nearSpot('GROUND', plots[0].x, plots[0].y, placed, size[2]);
+      if (!spot) break;
+      for (const t of tasks) if (t.seeds.has(seed.id)) t.left--;
+      budget -= IT.GROUND.buyCoins + seed.buyCoins;
+      placed.push({ item: '@GROUND', x: spot[0], y: spot[1] });
+      buy.push(item('buy', { objId: nextId, itemId: 'GROUND', x: spot[0], y: spot[1] }), item('buy', { itemId: seed.id, objId: nextId++, x: spot[0], y: spot[1] }));
+    }
+    const hire = buy.some((e) => e.itemId === 'D_FLOWER1') ? null : hirePlan(budget, placed, nextId);
     if (hire) buy.push(hire);
     if (buy.length) { await act(buy); await restart(); }
-    return ev.length + sell.length + buy.length;
+    let extra = 0;
+    for (const step of L.steps) extra += (await step(ctx)) || 0; // шаги, добавленные снаружи: zfLoop.steps.push(async (ctx) => …)
+    return ev.length + sell.length + buy.length + extra;
   }
 
   async function friendIds() { // друзья со страницы «Игроки»: у них форма «Удалить»
@@ -345,6 +362,9 @@
   const mins = (t) => Math.max(0, Math.round((t - now()) / 60e3));
   const page = (list, o) => { const off = (o && o.offset) || 0, lim = Math.min((o && o.limit) || 12, 40); return { total: list.length, offset: off, items: list.slice(off, off + lim) }; };
   const junk = () => { const keep = later(); return G.filter((o) => { const it = IT[bare(o.item)] || {}; return it.type === 'decoration' && it.sellCoins > 0 && it.sellCoins <= 1500 && !keep.has(it.id) && it.buyCoins > 0 && !it.buyCash && (it.level || 0) <= S.level; }); };
+  // для отладки и добавленных шагов: состояние и действия цикла
+  const ctx = { get S() { return S; }, get G() { return G; }, get IT() { return IT; }, get items() { return items; }, SOC, MAP, act, restart, take, item, now, T, bare, reserve, say };
+  L.steps = [];
   async function exclusive(f) { if (L.busy) throw new Error('занято: идёт другой цикл'); L.busy = true; try { return await f(); } finally { L.busy = false; } }
   L.view = (section, o) => exclusive(async () => {
     if (!S || (o && o.fresh)) await restart();
@@ -367,6 +387,7 @@
       sections: ['objects', 'storage', 'quests', 'junk', 'needs', 'state'],
     };
   });
+  L.dev = (f) => exclusive(() => f(ctx));
   L.do = (name, a) => exclusive(async () => {
     await restart();
     const before = [S.gameMoney, S.experience];
