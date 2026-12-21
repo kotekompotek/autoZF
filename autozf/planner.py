@@ -291,6 +291,36 @@ def plan_bury(state: State, config: Config, prefix: str) -> list[Event]:
     return events
 
 
+def quest_items(state: State, catalog: Catalog) -> set[str]:
+    """Все предметы, упомянутые в незавершённых заданиях: их бот не продаёт."""
+    items: set[str] = set()
+    for mission in state.missions:
+        if mission.get("type") == "gameMission" and not mission.get("finished"):
+            for task in catalog.get(mission["item"]).get("tasks", []):
+                items.update(ref(item) for item in task.get("item", []))
+    return items
+
+
+def plan_cleanup(state: State, catalog: Catalog, config: Config) -> list[Event]:
+    """Продать мусор с поля: дешёвые украшения. Удаление в игре и есть продажа, денег не стоит.
+
+    Трогает только украшения с ценой продажи от 1 до junk_max_price монет. Постройки,
+    работников, грядки, предметы из заданий и всё из keep_objects не продаёт никогда.
+    """
+    if not config.sell_junk:
+        return []
+    protected = quest_items(state, catalog) | set(config.keep_objects)
+    events = []
+    for obj in state.objects:
+        item = catalog.get(obj["item"])
+        price = item.get("sellCoins") or 0
+        if item.get("type") != "decoration" or item["id"] in protected:
+            continue
+        if 0 < price <= config.junk_max_price:
+            events.append(item_event("sell", objId=obj["id"]))
+    return events
+
+
 def plan_daily_bonus(state: State, config: Config) -> list[Event]:
     if not config.daily_bonus or state.daily_from is None or state.daily_from > state.now:
         return []
@@ -391,6 +421,7 @@ def plan(
         + plan_quest_decor(build)
         + plan_workers(state, catalog)
         + plan_collections(state, catalog, config)
+        + plan_cleanup(state, catalog, config)
     )
 
 

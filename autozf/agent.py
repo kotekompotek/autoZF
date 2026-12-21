@@ -36,6 +36,8 @@ def check(event: dict[str, Any], bot: Bot) -> None:
     gift = event.get("action") in ("remoteNewYear", "remoteTrickTreating")
     if gift and not is_free(bot.catalog.get(str(event.get("itemId", "")))):
         raise ValueError("дарить можно только бесплатные наборы")
+    if key == ("item", "sell") and "objId" in event:
+        raise ValueError("объекты с поля продаёт только сам бот по своим правилам")
     if key == ("item", "buy"):
         item = bot.catalog.get(str(event.get("itemId", "")))
         if not item.get("buyCoins") or item.get("buyCash") or item.get("buyReal"):

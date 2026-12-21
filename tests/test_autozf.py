@@ -13,7 +13,7 @@ from autozf.config import Config
 from autozf.friends import Friends, parse_players
 from autozf.layout import Layout, LayoutError, parse_compositions, parse_world
 from autozf.memory import Memory
-from autozf.planner import next_wakeup, plan, plan_bury, plan_visit
+from autozf.planner import next_wakeup, plan, plan_bury, plan_cleanup, plan_visit
 from autozf.protocol import ProtocolError, ServerError, decode, encode, md5, salt
 from autozf.state import Catalog, State
 
@@ -33,6 +33,11 @@ ITEMS = [
         {"id": "T1", "type": "buy", "item": ["@XMAS", "@GEM", "@FLOWER"], "count": 3}]},
     {"id": "Q3", "type": "gameMission", "tasks": [
         {"id": "T1", "type": "pick", "item": ["@S_14"], "count": 3}]},
+    {"id": "CAR", "type": "decoration", "buyCash": 15, "sellCoins": 750, "objAnim": ["rock"]},
+    {"id": "LAMP", "type": "decoration", "buyCoins": 15000, "sellCoins": 1500, "objAnim": ["rock"]},
+    {"id": "IDOL", "type": "decoration", "buyCoins": 50000, "sellCoins": 5000, "objAnim": ["rock"]},
+    {"id": "CRYPT", "type": "decoration", "buyCash": 1000, "sellCoins": 0, "objAnim": ["rock"]},
+    {"id": "BARN", "type": "building", "buyCoins": 1000, "sellCoins": 100, "objAnim": ["rock"]},
     {"id": "C_4", "type": "collection", "items": ["@C_4_1", "@C_4_2"]},
     {"id": "C_5", "type": "collection", "items": ["@C_5_1", "@C_5_2"]},
     {"id": "A1", "type": "achievement", "tasks": [
@@ -554,3 +559,40 @@ def test_harvest_quests_plant_the_right_crop_once():
     )
     # нужно собрать ещё две тыквы, одна уже растёт: сажаем одну, остальное — самое выгодное
     assert [e["itemId"] for e in plan(state, CATALOG, Config())] == ["P_14R", "P_03R", "P_03R"]
+
+
+def test_cleanup_sells_only_cheap_decorations():
+    farm = [plot(1, "CAR"), plot(2, "LAMP"), plot(3, "IDOL"), plot(4, "CRYPT"), plot(5, "BARN"),
+            plot(6, "WG"), plot(7, "P_03R", jobFinishTime=10**9), plot(8, "FLOWER"), plot(9, "TREE")]  # fmt: skip
+    quest = {"item": "@Q2", "type": "gameMission", "tasks": {}}  # задание упоминает FLOWER
+    state = make_state(farm, missions=[quest])
+    sold = [e["objId"] for e in plan_cleanup(state, CATALOG, Config())]
+    assert sold == [1, 2]  # машина и фонарь; идол дорогой, склеп бесплатный, остальное не украшения
+    assert all(
+        e == {"type": "item", "action": "sell", "objId": e["objId"]}
+        for e in plan_cleanup(state, CATALOG, Config())
+    )
+    assert [e["objId"] for e in plan_cleanup(state, CATALOG, Config(junk_max_price=5000))] == [
+        1,
+        2,
+        3,
+    ]
+    assert [e["objId"] for e in plan_cleanup(state, CATALOG, Config(keep_objects=["CAR"]))] == [2]
+    assert plan_cleanup(state, CATALOG, Config(sell_junk=False)) == []
+    done = make_state(farm, missions=[{**quest, "finished": True}])
+    assert 8 not in [
+        e["objId"] for e in plan_cleanup(done, CATALOG, Config())
+    ]  # у FLOWER нет цены продажи
+
+
+def test_agent_cannot_sell_objects_from_the_field():
+    out = io.StringIO()
+    asks = [
+        {"cmd": "act", "events": [{"type": "item", "action": "sell", "objId": 5}]},
+        {
+            "cmd": "act",
+            "events": [{"type": "item", "action": "sell", "itemId": "S_03", "count": 1}],
+        },
+    ]
+    agent.serve(make_bot(FakeServer()), io.StringIO("\n".join(map(json.dumps, asks))), out)
+    assert [json.loads(line)["ok"] for line in out.getvalue().splitlines()] == [False, True]
