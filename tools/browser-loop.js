@@ -1,0 +1,236 @@
+// autoZF: временный цикл игры прямо во вкладке браузера (пока Python-бот нигде не запущен).
+// Вставляется на любой странице zombiefarm.top, КРОМЕ /play: клиент игры он не трогает,
+// ходит в тот же API, что и Python-бот. Виден на странице (плашка слева внизу) и
+// останавливается кнопкой, обновлением или закрытием вкладки. Зомбаксы не тратит.
+// Если игру открыть в другом окне, сервер отзовёт сессию, и цикл остановится сам.
+(() => {
+  if (window.zfLoop && window.zfLoop.running) return 'уже работает';
+  const L = (window.zfLoop = { running: true, log: [], cycles: 0, strikes: 0, started: Date.now(), digs: 0 });
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:99999;background:#222;color:#fff;padding:8px 12px;border-radius:8px;font:13px sans-serif;max-width:460px';
+  const text = document.createElement('div');
+  const btn = document.createElement('button');
+  btn.textContent = 'Остановить';
+  btn.style.marginTop = '6px';
+  btn.onclick = () => stop('остановлен кнопкой');
+  box.append(text, btn);
+  document.body.append(box);
+  const draw = () => (text.textContent = 'autoZF: ' + (L.running ? 'работает' : 'остановлен') + ' · циклов ' + L.cycles + ' · ' + (L.log.at(-1) || 'запуск'));
+  const say = (m) => { L.log.push(new Date().toTimeString().slice(0, 8) + ' ' + m); if (L.log.length > 80) L.log.shift(); draw(); };
+  function stop(why) { L.running = false; clearTimeout(L.timer); say(why); }
+  L.stop = stop;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const mskDay = () => new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 10);
+  L.day = mskDay(); // сегодня гости уже обойдены вручную; обход начнётся с новых игровых суток
+
+  function md5(str) {
+    const m = new TextEncoder().encode(str), l = m.length, n = (((l + 8) >> 6) + 1) * 64, b = new Uint8Array(n);
+    b.set(m); b[l] = 128;
+    const dv = new DataView(b.buffer); dv.setUint32(n - 8, (l * 8) >>> 0, true);
+    const s = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+    const K = Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) | 0);
+    let a0 = 0x67452301, b0 = 0xefcdab89 | 0, c0 = 0x98badcfe | 0, d0 = 0x10325476;
+    for (let o = 0; o < n; o += 64) {
+      let A = a0, B = b0, C = c0, D = d0;
+      for (let i = 0; i < 64; i++) {
+        let F, g;
+        if (i < 16) { F = (B & C) | (~B & D); g = i; }
+        else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
+        else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
+        else { F = C ^ (B | ~D); g = (7 * i) % 16; }
+        F = (F + A + K[i] + dv.getUint32(o + g * 4, true)) | 0;
+        A = D; D = C; C = B;
+        const r = s[(i >> 4) * 4 + (i % 4)];
+        B = (B + ((F << r) | (F >>> (32 - r)))) | 0;
+      }
+      a0 = (a0 + A) | 0; b0 = (b0 + B) | 0; c0 = (c0 + C) | 0; d0 = (d0 + D) | 0;
+    }
+    return [a0, b0, c0, d0].map((x) => [0, 8, 16, 24].map((k) => ((x >>> k) & 255).toString(16).padStart(2, '0')).join('')).join('');
+  }
+  const inflate = async (buf) => new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
+  const salt = (s) => s.length + md5(s + 'stufff...');
+  const now = () => Math.round(performance.now());
+
+  let FV, user, key = null, reqId = 1, evId = 5000, last = 0, items, IT, SOC = {}, MAP = [], S, G;
+  async function go(o) {
+    const w = last + 500 - Date.now();
+    if (w > 0) await sleep(w);
+    last = Date.now();
+    const id = reqId++, d = { ...o, id, user };
+    if (key !== null) d.sig = md5(key + id + FV.auth + 'local');
+    else { const a = id + FV.auth; d.auth = md5(a + salt(a)); }
+    const data = JSON.stringify(d);
+    const r = await fetch('/zombiesp/go', { method: 'POST', body: new URLSearchParams({ data, crc: md5(data + salt(data)), gz: 'y' }) });
+    const buf = await r.arrayBuffer(), u = new Uint8Array(buf);
+    const tx = new TextDecoder().decode(u[0] === 0x78 ? await inflate(buf) : u), k = tx.indexOf('$');
+    const js = JSON.parse(k >= 0 && k < 48 ? tx.slice(k + 1) : tx);
+    if (js.cmd === 'ERR') throw new Error('сервер: ' + js.msg);
+    if (js.key != null) key = js.key;
+    return js;
+  }
+  async function act(evs) {
+    const out = [];
+    for (let i = 0; i < evs.length; i += 20) {
+      const r = await go({ type: 'EVT', events: evs.slice(i, i + 20).map((e) => ({ ...e, id: ++evId })), time: now() });
+      out.push(...(r.events || []));
+    }
+    return out;
+  }
+  async function restart() {
+    const r = await go({ type: 'START', clientTime: now(), serverTime: Date.now(), lang: 'ru' });
+    if (!r.state) throw new Error('нет состояния игры');
+    S = r.state; G = r.params.event.gameObjects;
+  }
+  async function take(replies) { // подобрать выпавшую добычу
+    const p = replies.filter((e) => e.type === 'pickup' && e.action === 'add').flatMap((e) => e.pickups);
+    if (p.length) await act([{ type: 'pickup', action: 'pick', pickups: p }]);
+  }
+  const T = (o) => (IT[o.item.slice(1)] || {}).type;
+  const item = (action, f) => ({ type: 'item', action, ...f });
+  const rectOf = (o) => { const it = IT[o.item.slice(1)], c = it && it.objAnim && SOC[it.objAnim[o.rotate || 0] || it.objAnim[0]]; return c && c[2] > 0 ? [o.x + c[0], o.y + c[1], c[2], c[3]] : null; };
+  function farSpot() { // свободная клетка 1×1 на основном участке, самая дальняя от грядок
+    if (G.some((o) => !rectOf(o))) return null;
+    const occ = new Set();
+    for (const o of G) { const r = rectOf(o); for (let x = r[0]; x < r[0] + r[2]; x++) for (let y = r[1]; y < r[1] + r[3]; y++) occ.add(x + ',' + y); }
+    const plot = G.find((o) => ['seed', 'slag', 'ground'].includes(T(o)));
+    let best = null;
+    for (let x = 0; x < 128; x++) for (let y = 0; y < 128; y++) {
+      if ((MAP[y >> 1] || [])[x >> 1] !== 1 || occ.has(x + ',' + y)) continue;
+      const d = Math.abs(x - plot.x) + Math.abs(y - plot.y);
+      if (!best || d > best[2]) best = [x, y, d];
+    }
+    return best;
+  }
+
+  async function setup() {
+    const html = await (await fetch('/play')).text();
+    const m = html.match(/\bflashvars\s*=\s*\{([\s\S]*?)\}\s*;/);
+    if (!m) throw new Error('нет параметров игры: вход не выполнен?');
+    FV = Object.fromEntries([...m[1].matchAll(/(\w+)\s*:\s*("(?:[^"\\]|\\.)*")/g)].map((x) => [x[1], JSON.parse(x[2])]));
+    user = FV.channelid + '.' + FV.siteid + '.' + FV.UID;
+    items = await (await fetch('/zombiesp/items', { method: 'POST' })).json();
+    IT = Object.fromEntries(items.map((i) => [i.id, i]));
+    const R = '/zf/res-sp/', dg = await (await fetch(R + FV.digestVer + 'digests.txt')).text();
+    const DG = Object.fromEntries(dg.split('\n').filter((l) => l && l[0] !== '!').map((l) => l.split('=')));
+    const res = async (p) => { const i = p.lastIndexOf('/') + 1; return (await fetch(R + p.slice(0, i) + DG[p] + p.slice(i))).arrayBuffer(); };
+    const soc = await inflate(await res('res/compositions.soc')), dv = new DataView(soc.buffer);
+    let p = 0;
+    const ri = () => { const v = dv.getInt32(p); p += 4; return v; };
+    for (let i = 0, n = ri(); i < n; i++) { let l = ri(), s = ''; while (l-- > 0) s += String.fromCharCode(soc[p++]); p++; const rect = [ri(), ri(), ri(), ri()]; const k = ri(); p += 12 * k; SOC[s] = rect; }
+    const w8 = await inflate(await res('world.bin')), wd = new DataView(w8.buffer), cols = wd.getInt32(0), rows = wd.getInt32(4);
+    for (let y = 0, q = 8; y < rows; y++) { const row = []; for (let x = 0; x < cols; x++, q += 4) row.push(wd.getInt32(q)); MAP.push(row); }
+    const t = await go({ type: 'TIME', clientVersion: 1464934649 });
+    reqId = t.time;
+  }
+
+  async function field() {
+    await restart();
+    const t = now(), ev = [];
+    for (const g of S.gifts || []) ev.push({ type: 'gift', action: 'applyGift', gift: { id: g.id } });
+    for (const o of G) {
+      if (T(o) === 'seed' && o.jobFinishTime <= t) ev.push(item('pick', { objId: o.id }), item('dig', { objId: o.id }));
+      else if (T(o) === 'slag') ev.push(item('dig', { objId: o.id }));
+    }
+    const busy = new Set(G.map((o) => o.target && o.target.id).filter(Boolean));
+    for (const g of G.filter((o) => ['woodGrave', 'stoneGrave'].includes(T(o)))) {
+      for (const mat of g.materials || []) ev.push(item('pick', { objId: g.id, itemId: mat.slice(1) }));
+      if (g.jobEndTime > t) continue;
+      const kind = T(g) === 'woodGrave' ? 'woodTree' : 'stone', own = g.target && g.target.id;
+      const c = G.filter((o) => T(o) === kind && o.materialCount > 0 && (o.id === own || !busy.has(o.id)))
+        .sort((a, b) => (a.id !== own) - (b.id !== own) || Math.hypot(a.x - g.x, a.y - g.y) - Math.hypot(b.x - g.x, b.y - g.y))[0];
+      if (c) { busy.add(c.id); ev.push(item('gain', { objId: g.id, extraId: c.id })); }
+    }
+    for (const c of items.filter((i) => i.type === 'collection')) {
+      const n = Math.min(...(c.items || [0]).map((x) => S.collectionItems[String(x).slice(1)] || 0));
+      if (n > 0) ev.push(item('collect', { itemId: c.id, count: n }));
+    }
+    if (ev.length) { await take(await act(ev)); await restart(); }
+
+    const crops = new Set(items.filter((i) => i.type === 'seed' && i.storageItem).map((i) => i.storageItem));
+    const keep = { '@S_14': 10, '@S_03': 20 }; // запас на блюда повара
+    const sell = S.storageItems.filter((s) => crops.has(s.item) && s.count > (keep[s.item] || 0))
+      .map((s) => item('sell', { itemId: s.item.slice(1), count: s.count - (keep[s.item] || 0) }));
+    if (sell.length) { await act(sell); await restart(); }
+
+    let budget = S.gameMoney, pumpkins = G.filter((o) => o.item === '@P_14R').length + ((S.storageItems.find((s) => s.item === '@S_14') || {}).count || 0);
+    const buy = [];
+    for (const o of G.filter((x) => x.item === '@GROUND')) {
+      const seed = pumpkins < 10 && budget >= 40 ? 'P_14R' : budget >= 10 ? 'P_03R' : null;
+      if (!seed) break;
+      if (seed === 'P_14R') pumpkins++;
+      budget -= IT[seed].buyCoins;
+      buy.push(item('buy', { itemId: seed, objId: o.id, x: o.x, y: o.y }));
+    }
+    const quest = (S.allMissions || []).find((q) => q.item === '@Q1_1' && !q.finished);
+    const flowers = quest ? 3 - (((quest.tasks || {}).Q1_1_T3 || {}).count || 0) : 0;
+    if (flowers > 0 && budget >= IT.D_FLOWER1.buyCoins + 300 && S.level >= IT.D_FLOWER1.level) { // по одному цветку за цикл
+      const spot = farSpot();
+      if (spot) buy.push(item('buy', { objId: Math.max(...G.map((o) => o.id)) + 1, itemId: 'D_FLOWER1', x: spot[0], y: spot[1] }));
+    }
+    if (buy.length) { await act(buy); await restart(); }
+    return ev.length + sell.length + buy.length;
+  }
+
+  async function friendIds() { // друзья со страницы «Игроки»: у них форма «Удалить»
+    const ids = [];
+    let url = '/players?sort=id';
+    for (let page = 0; page < 8 && url; page++) {
+      const d = new DOMParser().parseFromString(await (await fetch(url)).text(), 'text/html');
+      for (const f of d.querySelectorAll('form[action^="/profile/friends/remove"] input[name=id]')) ids.push(f.value);
+      const next = [...d.querySelectorAll('a')].find((a) => a.textContent.trim().startsWith('Дальше'));
+      url = next && next.getAttribute('href');
+      await sleep(500);
+    }
+    return ids;
+  }
+  async function visits() { // раз в игровые сутки: сундуки, клады, бесплатные подарки
+    const freePack = {};
+    for (const i of items) if (i.type === 'bellBox' && i.item && !i.buyCash && !i.buyCoins && !i.disabled) freePack[i.item] = i.id;
+    const prefix = FV.channelid + '.' + FV.siteid + '.';
+    const users = [...Array.from({ length: 10 }, (_, i) => 'b' + (i + 1)), ...(await friendIds())].map((u) => prefix + u);
+    L.digs = 0;
+    for (const u of users) {
+      if (!L.running) return;
+      const v = (await act([{ type: 'gameState', action: 'gameState', locationId: 'main', user: u, objId: null, travelId: null }])).find((e) => e.type === 'gameState');
+      if (!v) continue;
+      const o = v.gameObjects, ev = o.filter((x) => T(x) === 'pickupBox').map((x) => item('pick', { objId: x.id }));
+      if (v.haveTreasure && !v.isAway && L.digs < 100) {
+        const spots = o.filter((x) => ['woodTree', 'stone', 'decoration'].includes(T(x))).slice(0, Math.min(5, 100 - L.digs));
+        L.digs += spots.length;
+        for (const x of spots) ev.push(item('remoteDig', { objId: x.id, x: x.x, y: x.y }));
+      }
+      const used = new Set((S.remoteTrickTreating || []).filter((e) => e.user === u).map((e) => e.item.slice(1)));
+      const trees = new Set((S.remoteNewYear || []).filter((e) => e.user === u).map((e) => String(e.treeId)));
+      for (const x of o) {
+        const it = IT[x.item.slice(1)] || {}, guests = (x.users || []).map((q) => q.id);
+        if (it.type === 'newYearTree' && guests.length < (it.placesCount || 99) && !guests.includes(user) && !trees.has(String(x.id))) ev.push(item('remoteNewYear', { objId: x.id, itemId: 'CAKE_PACK_FREE1' }));
+        const pack = it.type === 'halloweenTower' && freePack[it.material];
+        if (pack && !used.has(pack)) { used.add(pack); ev.push(item('remoteTrickTreating', { objId: x.id, itemId: pack })); }
+      }
+      if (ev.length) await take(await act(ev));
+    }
+    await act([{ type: 'gameState', action: 'gameState', locationId: 'main', user, objId: null, travelId: null }]); // домой
+    say('обошёл гостей: ' + users.length + ', копок ' + L.digs);
+  }
+
+  async function cycle() {
+    if (!L.running) return;
+    let delay = 5 * 60e3;
+    try {
+      if (Date.now() - L.started > 16 * 3600e3) return stop('прошло 16 часов, останавливаюсь');
+      const before = S ? [S.gameMoney, S.experience] : null;
+      if (mskDay() !== L.day) { await restart(); await visits(); L.day = mskDay(); }
+      const acts = await field();
+      L.cycles++; L.strikes = 0;
+      const t = now(), times = G.map((o) => o.jobFinishTime || o.jobEndTime).filter((x) => x > t);
+      delay = Math.min(Math.max((times.length ? Math.min(...times) - t : 15 * 60e3) + 5e3, 60e3), 15 * 60e3);
+      say('действий ' + acts + ', монет ' + S.gameMoney + (before ? ' (' + (S.gameMoney - before[0] >= 0 ? '+' : '') + (S.gameMoney - before[0]) + ')' : '') + ', опыт ' + S.experience + ', ур. ' + S.level + ', дальше через ' + Math.round(delay / 60e3) + ' мин');
+    } catch (e) {
+      if (++L.strikes >= 3) return stop('три ошибки подряд, остановлен: ' + e.message);
+      say('ошибка (' + L.strikes + '/3): ' + e.message);
+    }
+    L.timer = setTimeout(cycle, delay);
+  }
+  setup().then(cycle, (e) => stop('не запустился: ' + e.message));
+  return 'запущен';
+})();
