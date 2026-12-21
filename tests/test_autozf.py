@@ -15,6 +15,7 @@ from autozf.layout import Layout, LayoutError, parse_compositions, parse_world
 from autozf.memory import Memory
 from autozf.needs import Needs
 from autozf.planner import (
+    achievement_bonus,
     free_gift_item,
     next_wakeup,
     plan,
@@ -49,6 +50,12 @@ ITEMS = [
     {"id": "IDOL", "type": "decoration", "buyCoins": 50000, "sellCoins": 5000, "objAnim": ["rock"]},
     {"id": "CRYPT", "type": "decoration", "buyCash": 1000, "sellCoins": 0, "objAnim": ["rock"]},
     {"id": "BENCH", "type": "decoration", "buyCoins": 3500, "sellCoins": 350, "objAnim": ["rock"]},
+    {"id": "ACH_PUMPKIN", "type": "achievementGameMission",
+     "achievementPrizes": [{"prizes": [{"item": "@XP", "count": 350}]}],
+     "tasks": [{"id": "ACH_PUMPKIN", "type": "pick", "item": ["@S_14"], "count": 100}]},
+    {"id": "ACH_COINS", "type": "achievementGameMission",
+     "achievementPrizes": [{"prizes": [{"item": "@COINS", "count": 9000}]}],
+     "tasks": [{"id": "ACH_COINS", "type": "buy", "item": ["@P_03R"], "count": 10}]},
     {"id": "FREE_GIFTS", "type": "freeGifts", "freeGifts": [
         {"item": "@EGG", "level": 0, "endDate": "1776027540000"},
         {"item": "@CR_31", "level": 0},
@@ -750,3 +757,17 @@ def test_free_gifts_once_a_day_to_everyone_in_batches():
     # праздничные, ограниченные и не по уровню не выбираются; без нужного берётся первый постоянный
     assert free_gift_item(state, CATALOG, "EGG") == "CR_31"
     assert free_gift_item(state, CATALOG, "CR_99") == "CR_31"
+
+
+def test_achievements_add_experience_to_their_crop():
+    open_ = {"item": "@ACH_PUMPKIN", "type": "achievementGameMission", "tasks": {}}
+    paid = {"item": "@ACH_COINS", "type": "achievementGameMission"}
+    field = [plot(1, "GROUND")]
+    state = make_state(field, coins=1000, missions=[open_, paid])
+    # монетная награда опыт не добавляет; тыквам 350 опыта на 100 сборов
+    assert achievement_bonus(state, CATALOG) == {"P_14R": 3.5, "P_01": 3.5, "P_47": 3.5}
+    assert plan(state, CATALOG, Config(expand=False))[0]["itemId"] == "P_14R"
+    done = open_ | {"tasks": {"ACH_PUMPKIN": {"count": 100, "finished": True}}}
+    state = make_state(field, coins=1000, missions=[done])
+    assert achievement_bonus(state, CATALOG) == {}
+    assert plan(state, CATALOG, Config(expand=False))[0]["itemId"] == "P_03R"

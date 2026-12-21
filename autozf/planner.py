@@ -80,6 +80,32 @@ def bought(tasks: list[QuestTask], item_id: str) -> None:
             task.left -= 1
 
 
+def achievement_bonus(state: State, catalog: Catalog) -> dict[str, float]:
+    """Опыт из достижений на одну посадку семени: «посадить N» и «собрать N урожая».
+
+    Награда достижения делится на число нужных действий, пока оно не выполнено. Так «Мак ×300
+    за 600 опыта» добавляет маку 2 опыта за посадку, а «Тыквахелл ×100 за 350» тыкве 3,5.
+    """
+    bonus: dict[str, float] = {}
+    for mission in state.missions:
+        if mission.get("type") != "achievementGameMission" or mission.get("finished"):
+            continue
+        info = catalog.get(mission["item"])
+        prizes = [p for block in info.get("achievementPrizes", []) for p in block.get("prizes", [])]
+        xp = sum(p.get("count", 0) for p in prizes if ref(p.get("item", "")) == "XP")
+        for task in info.get("tasks", []):
+            done = mission.get("tasks", {}).get(task["id"], {})
+            if done.get("finished") or not xp or done.get("count", 0) >= task.get("count", 0):
+                continue
+            items = {ref(item) for item in task.get("item", [])}
+            for seed in catalog.seeds:
+                if (task.get("type") == "buy" and seed["id"] in items) or (
+                    task.get("type") == "pick" and ref(seed.get("storageItem", "")) in items
+                ):
+                    bonus[seed["id"]] = bonus.get(seed["id"], 0) + xp / task["count"]
+    return bonus
+
+
 def choose_seed(
     state: State,
     catalog: Catalog,
@@ -103,10 +129,12 @@ def choose_seed(
     def profit(seed: Item) -> float:
         return profit_per_hour(seed, catalog)
 
+    bonus = achievement_bonus(state, catalog)
+
     def growth(seed: Item) -> tuple[float, float]:
-        # опыт в час с грядки: xp культуры и HARVEST_XP за сам сбор; при равном опыте то, что
-        # быстрее окупается, чтобы монеты не лежали в семенах
-        gained = seed.get("xp", 0) + HARVEST_XP
+        # опыт в час с грядки: xp культуры, HARVEST_XP за сам сбор и доля награды достижений;
+        # при равном опыте то, что быстрее окупается, чтобы монеты не лежали в семенах
+        gained = seed.get("xp", 0) + HARVEST_XP + bonus.get(seed["id"], 0)
         return gained * 3600 / seed["harvestTime"], profit(seed) / seed["buyCoins"]
 
     options = [seed for seed in catalog.seeds if allowed(seed)]

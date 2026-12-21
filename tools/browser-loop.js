@@ -153,6 +153,19 @@
     }
     return out;
   }
+  function achBonus() { // опыт из незакрытых достижений «посадить N» и «собрать N» на одну посадку (achievement_bonus в planner.py)
+    const out = {};
+    for (const q of S.allMissions || []) {
+      if (q.type !== 'achievementGameMission' || q.finished) continue;
+      const a = IT[bare(q.item)] || {}, xp = (a.achievementPrizes || []).flatMap((b) => b.prizes || []).filter((p) => bare(p.item) === 'XP').reduce((s, p) => s + p.count, 0);
+      for (const t of a.tasks || []) {
+        const d = (q.tasks || {})[t.id] || {}, list = new Set((t.item || []).map(bare));
+        if (!xp || d.finished || (d.count || 0) >= t.count) continue;
+        for (const i of seeds()) if ((t.type === 'buy' && list.has(i.id)) || (t.type === 'pick' && list.has(bare(i.storageItem)))) out[i.id] = (out[i.id] || 0) + xp / t.count;
+      }
+    }
+    return out;
+  }
   function chooseSeed(budget, tasks) {
     const ok = seeds().filter((i) => !i.buyCash && !i.buyReal && i.buyCoins > 0 && i.buyCoins <= budget && (i.level || 0) <= S.level && i.harvestTime > 0 && (!i.locations || i.locations.includes('main')));
     const wanted = new Set(tasks.filter((t) => t.left > 0).flatMap((t) => [...t.seeds]));
@@ -162,7 +175,8 @@
     const left = (i) => Math.min(...tasks.filter((t) => t.left > 0 && t.seeds.has(i.id)).map((t) => t.left));
     if (quest.length) return best(quest, (i) => [-left(i), profit(i)]);
     // заданиям ничего не нужно: опыт в час, при равном опыте то, что быстрее окупается
-    return best(ok.filter((i) => profit(i) > 0), (i) => [((i.xp || 0) + 1) * 3600 / i.harvestTime, profit(i) / i.buyCoins]); // +1: опыт за сам сбор, см. HARVEST_XP в planner.py
+    const bonus = achBonus();
+    return best(ok.filter((i) => profit(i) > 0), (i) => [((i.xp || 0) + 1 + (bonus[i.id] || 0)) * 3600 / i.harvestTime, profit(i) / i.buyCoins]); // +1: опыт за сам сбор, см. HARVEST_XP в planner.py
   }
   const rectOf = (o) => { const it = IT[o.item.slice(1)], c = it && it.objAnim && SOC[it.objAnim[o.rotate || 0] || it.objAnim[0]]; return c && c[2] > 0 ? [o.x + c[0], o.y + c[1], c[2], c[3]] : null; };
   function farSpot() { // свободная клетка 1×1 на основном участке, самая дальняя от грядок
