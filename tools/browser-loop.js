@@ -301,6 +301,19 @@
     }
     const hire = buy.some((e) => e.itemId === 'D_FLOWER1') ? null : hirePlan(budget, placed, nextId);
     if (hire) buy.push(hire);
+    // одно улучшение постройки за цикл, если всё есть на складе и запас под задания цел (plan_upgrade)
+    const have = Object.fromEntries(S.storageItems.map((x) => [bare(x.item), x.count]));
+    for (const o of G.filter((x) => T(x) === 'building')) {
+      const ups = (IT[bare(o.item)] || {}).upgrades || [], next = ups[o.level || 0];
+      if (!next) continue;
+      const need = Object.fromEntries((next.materials || []).map((m) => [bare(m.item), m.count])), coins = need.COINS || 0;
+      delete need.COINS;
+      if (need.CASH || coins > budget || !Object.entries(need).every(([i, n]) => (have[i] || 0) - (keep[i] || 0) >= n)) continue;
+      budget -= coins;
+      buy.push(item('upgrade', { objId: o.id }));
+      say('улучшаю ' + nm(o.item) + ' до ' + ((o.level || 0) + 1) + '-го уровня');
+      break;
+    }
     if (buy.length) { await act(buy); await restart(); }
     let extra = await freeGifts() + await wishlist();
     for (const step of L.steps) extra += (await step(ctx)) || 0; // шаги, добавленные снаружи: zfLoop.steps.push(async (ctx) => …)

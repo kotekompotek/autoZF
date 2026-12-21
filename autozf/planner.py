@@ -423,6 +423,32 @@ def plan_free_gifts(
     ]
 
 
+def plan_upgrade(build: Build) -> list[Event]:
+    """Улучшить одну постройку за цикл, если для следующего уровня всё есть.
+
+    Материалы берутся со склада, монеты из общего бюджета цикла. Не тратит запас под задания
+    (Needs.reserve) и не берёт ничего за зомбаксы.
+    """
+    state, catalog, config = build.state, build.catalog, build.config
+    if not config.upgrade_buildings:
+        return []
+    keep = build.needs.reserve(state) if config.quest_reserve else {}
+    for obj in state.objects:
+        item = catalog.get(obj["item"])
+        upgrades = item.get("upgrades") or []
+        level = obj.get("level", 0)
+        if item.get("type") != "building" or level >= len(upgrades):
+            continue
+        need = {ref(m["item"]): m["count"] for m in upgrades[level].get("materials", [])}
+        coins = need.pop("COINS", 0)
+        if "CASH" in need or coins > build.budget:
+            continue
+        if all(state.storage.get(i, 0) - keep.get(i, 0) >= n for i, n in need.items()):
+            build.budget -= coins
+            return [item_event("upgrade", objId=obj["id"])]
+    return []
+
+
 def plan_wishlist(state: State, catalog: Catalog, config: Config) -> list[Event]:
     """Заполнить пустые слоты списка желаний подарками, которые задания просят принять.
 
@@ -610,6 +636,7 @@ def plan(
         + plan_field(build)
         + plan_quest_decor(build)
         + plan_hire(build)
+        + plan_upgrade(build)
         + plan_workers(state, catalog)
         + plan_collections(state, config, needs)
         + plan_cleanup(state, catalog, config, needs)

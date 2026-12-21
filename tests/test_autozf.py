@@ -51,6 +51,9 @@ ITEMS = [
     {"id": "IDOL", "type": "decoration", "buyCoins": 50000, "sellCoins": 5000, "objAnim": ["rock"]},
     {"id": "CRYPT", "type": "decoration", "buyCash": 1000, "sellCoins": 0, "objAnim": ["rock"]},
     {"id": "BENCH", "type": "decoration", "buyCoins": 3500, "sellCoins": 350, "objAnim": ["rock"]},
+    {"id": "CRYPTB", "type": "building", "objAnim": ["rock"], "upgrades": [
+        {"xp": 10, "materials": [{"item": "@S_19", "count": 5}, {"item": "@COINS", "count": 500}]},
+        {"xp": 20, "materials": [{"item": "@S_19", "count": 5}, {"item": "@CASH", "count": 1}]}]},
     {"id": "QPEACE", "type": "gameMission", "tasks": [
         {"id": "T1", "type": "applyGift", "item": ["@CR_44"], "count": 30},
         {"id": "T2", "type": "applyGift", "item": ["@CR_31", "@EGG"], "count": 5}]},
@@ -787,3 +790,19 @@ def test_wishlist_gets_free_gifts_that_quests_want_to_receive():
     full = make_state([], missions=[quest], wishlist=["CR_44", "D_OWN", "CR_31", None])
     assert plan_wishlist(full, CATALOG, Config()) == []
     assert plan_wishlist(state, CATALOG, Config(wishlist=False)) == []
+
+
+def test_upgrade_one_building_when_materials_are_spare():
+    crypt = plot(1, "CRYPTB")
+    rich = make_state([crypt], coins=600, storage={"S_19": 5})
+
+    def ups(state, config=None):
+        return [e for e in plan(state, CATALOG, config or Config()) if e["action"] == "upgrade"]
+
+    assert ups(rich) == [{"type": "item", "action": "upgrade", "objId": 1}]
+    assert ups(make_state([crypt], coins=499, storage={"S_19": 5})) == []
+    assert ups(make_state([crypt], coins=600, storage={"S_19": 4})) == []
+    assert ups(rich, Config(upgrade_buildings=False)) == []
+    # следующий уровень просит зомбаксы: не улучшаем
+    assert ups(make_state([crypt | {"level": 1}], coins=600, storage={"S_19": 9})) == []
+    assert ups(make_state([crypt | {"level": 2}], coins=600, storage={"S_19": 9})) == []
