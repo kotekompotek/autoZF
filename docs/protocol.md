@@ -58,6 +58,10 @@
 
 Подарок: `{"type":"gift","action":"applyGift","gift":{"id":1}}`.
 
+## Закопать соседа
+
+`{"type":"bury","action":"bury","user":"1.103.b1","slot":0}`: слоты в `state.burySlots`. Проверено: в ответе событие `buried`, сосед появился в слоте.
+
 ## Коллекции
 
 `{"type":"item","action":"collect","itemId":"C_4","count":1}`: обменять собранную коллекцию (все пять предметов из `state.collectionItems`) на награду из `prizes`. Проверено: +100 опыта и предмет на склад.

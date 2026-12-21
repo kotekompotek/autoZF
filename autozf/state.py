@@ -54,6 +54,7 @@ class State:
     missions: list[dict[str, Any]] = field(default_factory=list)
     gifted: list[dict[str, Any]] = field(default_factory=list)  # что и кому уже дарили в гостях
     collection: dict[str, int] = field(default_factory=dict)
+    bury_slots: list[dict[str, Any]] = field(default_factory=list)
     daily_from: int | None = None  # с какого момента (по часам клиента) доступен ежедневный бонус
 
     @classmethod
@@ -73,5 +74,6 @@ class State:
             missions=state.get("allMissions", []),
             gifted=[*state.get("remoteNewYear", []), *state.get("remoteTrickTreating", [])],
             collection=state.get("collectionItems", {}),
+            bury_slots=state.get("burySlots", []),
             daily_from=(state.get("dailyBonus") or {}).get("playFrom"),
         )

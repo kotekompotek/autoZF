@@ -13,7 +13,7 @@ from autozf.config import Config
 from autozf.friends import Friends, parse_players
 from autozf.layout import Layout, LayoutError, parse_compositions, parse_world
 from autozf.memory import Memory
-from autozf.planner import next_wakeup, plan, plan_visit
+from autozf.planner import next_wakeup, plan, plan_bury, plan_visit
 from autozf.protocol import ProtocolError, ServerError, decode, encode, md5, salt
 from autozf.state import Catalog, State
 
@@ -527,3 +527,18 @@ def test_collections_and_daily_bonus():
     later = make_state([], collection=have, daily_from=1001)
     assert plan(later, CATALOG, Config(exchange_collections=False)) == []
     assert plan(state, CATALOG, Config(exchange_collections=False, daily_bonus=False)) == []
+
+
+def test_bury_only_neighbour_bots_into_free_slots():
+    slots = [
+        {"enabled": True, "user": "1.103.b1"},
+        {"enabled": True, "user": None},
+        {"enabled": False, "user": None},
+        {"enabled": True, "user": None},
+    ]
+    state = make_state([], bury_slots=slots)
+    config = Config(neighbours=["b1", "b2"])
+    assert plan_bury(state, config, "1.103") == [
+        {"type": "bury", "action": "bury", "user": "1.103.b2", "slot": 1}
+    ]  # b1 уже закопан, слот 2 закрыт, на слот 3 соседей не осталось
+    assert plan_bury(state, Config(bury_neighbours=False), "1.103") == []

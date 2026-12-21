@@ -263,6 +263,22 @@ def plan_collections(state: State, catalog: Catalog, config: Config) -> list[Eve
     return events
 
 
+def plan_bury(state: State, config: Config, prefix: str) -> list[Event]:
+    """Закопать соседей-ботов в свободные слоты: каждый закопанный даёт мозг для работника.
+
+    Настоящих игроков бот не закапывает.
+    """
+    if not config.bury_neighbours or not prefix:
+        return []
+    buried = {slot.get("user") for slot in state.bury_slots}
+    free = [f"{prefix}.{name}" for name in config.neighbours if f"{prefix}.{name}" not in buried]
+    events = []
+    for index, slot in enumerate(state.bury_slots):
+        if slot.get("enabled") and not slot.get("user") and free:
+            events.append({"type": "bury", "action": "bury", "user": free.pop(0), "slot": index})
+    return events
+
+
 def plan_daily_bonus(state: State, config: Config) -> list[Event]:
     if not config.daily_bonus or state.daily_from is None or state.daily_from > state.now:
         return []

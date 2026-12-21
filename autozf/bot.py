@@ -13,7 +13,7 @@ from .config import Config
 from .friends import Friends
 from .layout import Layout
 from .memory import Memory
-from .planner import next_wakeup, plan, plan_visit
+from .planner import next_wakeup, plan, plan_bury, plan_visit
 from .protocol import ProtocolError
 from .state import Catalog, State
 
@@ -40,7 +40,9 @@ class Bot:
             unknown = self.layout.unknown(state)
             if unknown:
                 log.warning("грядки не докупаю: неизвестен размер %s", ", ".join(unknown[:5]))
-        return plan(state, self.catalog, self.config, self.layout)
+        prefix = self.client.user.rsplit(".", 1)[0]
+        events = plan(state, self.catalog, self.config, self.layout)
+        return events + plan_bury(state, self.config, prefix)
 
     def read(self) -> State:
         message = self.client.snapshot()

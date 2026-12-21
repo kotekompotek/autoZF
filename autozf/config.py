@@ -23,6 +23,7 @@ class Config:
     quest_decor: bool = True
     exchange_collections: bool = True
     daily_bonus: bool = True
+    bury_neighbours: bool = True
     # новые грядки
     expand: bool = True
     max_plots: int = 100
