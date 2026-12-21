@@ -216,6 +216,8 @@
   async function cycle() {
     if (!L.running) return;
     let delay = 5 * 60e3;
+    if (L.busy) { L.timer = setTimeout(cycle, 20e3); return; } // агент сейчас что-то делает вручную
+    L.busy = true;
     try {
       if (Date.now() - L.started > 16 * 3600e3) return stop('прошло 16 часов, останавливаюсь');
       const before = S ? [S.gameMoney, S.experience] : null;
@@ -228,10 +230,55 @@
     } catch (e) {
       if (++L.strikes >= 3) return stop('три ошибки подряд, остановлен: ' + e.message);
       say('ошибка (' + L.strikes + '/3): ' + e.message);
+    } finally {
+      L.busy = false;
     }
     L.timer = setTimeout(cycle, delay);
   }
-  L.api = { act, restart, take, state: () => ({ S, G, IT, user }) }; // для ручных действий в той же сессии
+  // Разметка игры для агента: вместо скриншота — JSON, вместо клика по координатам — действие над объектом по его id.
+  const bare = (id) => String(id).replace(/^@/, '');
+  const nm = (id) => (IT[bare(id)] || {}).name || bare(id);
+  const mins = (t) => Math.max(0, Math.round((t - now()) / 60e3));
+  const page = (list, o) => { const off = (o && o.offset) || 0, lim = Math.min((o && o.limit) || 12, 40); return { total: list.length, offset: off, items: list.slice(off, off + lim) }; };
+  const questItems = () => { const set = new Set(); for (const q of S.allMissions || []) if (q.type === 'gameMission' && !q.finished) for (const t of (IT[bare(q.item)] || {}).tasks || []) for (const i of t.item || []) set.add(bare(i)); return set; };
+  const junk = () => { const keep = questItems(); return G.filter((o) => { const it = IT[bare(o.item)] || {}; return it.type === 'decoration' && it.sellCoins > 0 && it.sellCoins <= 1500 && !keep.has(it.id); }); };
+  async function exclusive(f) { if (L.busy) throw new Error('занято: идёт другой цикл'); L.busy = true; try { return await f(); } finally { L.busy = false; } }
+  L.view = (section, o) => exclusive(async () => {
+    if (!S || (o && o.fresh)) await restart();
+    const t = now();
+    if (section === 'objects') return page(G.filter((x) => !o || !o.type || T(x) === o.type).map((x) => ({ id: x.id, item: bare(x.item), name: nm(x.item), type: T(x), x: x.x, y: x.y, min: x.jobFinishTime || x.jobEndTime ? mins(x.jobFinishTime || x.jobEndTime) : null })), o);
+    if (section === 'storage') return page(S.storageItems.map((x) => ({ item: bare(x.item), name: nm(x.item), count: x.count, sell: (IT[bare(x.item)] || {}).sellCoins || 0 })), o);
+    if (section === 'quests') return page((S.allMissions || []).filter((q) => q.type === 'gameMission' && !q.finished && !q.disabled).map((q) => { const d = IT[bare(q.item)] || {}; return { id: bare(q.item), name: d.name, tasks: (d.tasks || []).map((k) => k.type + ' ' + (k.item || []).map(nm).join('/') + ' ' + (((q.tasks || {})[k.id] || {}).count || 0) + '/' + k.count), prizes: (d.prizes || []).map((z) => z.count + ' ' + nm(z.item)).join(', ') }; }), { limit: 4, ...o });
+    if (section === 'junk') return page(junk().map((x) => ({ id: x.id, name: nm(x.item), sell: IT[bare(x.item)].sellCoins, x: x.x, y: x.y })), o);
+    const seeds = G.filter((x) => T(x) === 'seed'), groups = {};
+    for (const x of seeds) { const k = nm(x.item); groups[k] = groups[k] || { n: 0, min: 1e9 }; groups[k].n++; groups[k].min = Math.min(groups[k].min, mins(x.jobFinishTime)); }
+    return {
+      me: { level: S.level, xp: S.experience, coins: S.gameMoney, cash: S.cashMoney },
+      plots: { total: G.filter((x) => ['seed', 'slag', 'ground'].includes(T(x))).length, ready: seeds.filter((x) => x.jobFinishTime <= t).length, empty: G.filter((x) => x.item === '@GROUND').length, growing: Object.entries(groups).map(([k, v]) => k + ' ×' + v.n + ', первый через ' + v.min + ' мин') },
+      workers: G.filter((x) => /Grave$/.test(T(x) || '')).map((x) => ({ id: x.id, name: nm(x.item), state: x.jobEndTime > t ? 'работает, ещё ' + mins(x.jobEndTime) + ' мин' : 'свободен', materials: (x.materials || []).length })),
+      junk: { count: junk().length, coins: junk().reduce((a, x) => a + IT[bare(x.item)].sellCoins, 0) },
+      gifts: (S.gifts || []).length, storageKinds: S.storageItems.length,
+      loop: { running: L.running, cycles: L.cycles, last: L.log.at(-1) || null },
+      sections: ['objects', 'storage', 'quests', 'junk'],
+    };
+  });
+  L.do = (name, a) => exclusive(async () => {
+    await restart();
+    const before = [S.gameMoney, S.experience];
+    let done;
+    if (name === 'cycle') done = await field();
+    else if (name === 'visits') { await visits(); done = L.digs; }
+    else if (name === 'sellStorage') { const have = S.storageItems.find((x) => bare(x.item) === bare(a.item)); if (!have || !(a.count > 0) || a.count > have.count) throw new Error('на складе нет столько'); await act([item('sell', { itemId: bare(a.item), count: a.count })]); done = a.count; }
+    else if (name === 'sellObjects') { // только мусор: дешёвые украшения, не из заданий, и только названные по id
+      const allowed = new Map(junk().map((x) => [x.id, x])), ids = (a && a.ids) || [];
+      const bad = ids.filter((id) => !allowed.has(id));
+      if (!ids.length || bad.length) throw new Error('не мусор или нет такого объекта: ' + bad.join(','));
+      await act(ids.map((id) => item('sell', { objId: id })));
+      done = ids.length;
+    } else throw new Error('действия: cycle, visits, sellStorage {item,count}, sellObjects {ids}');
+    await restart();
+    return { ok: true, done, coins: S.gameMoney, coinsDelta: S.gameMoney - before[0], xpDelta: S.experience - before[1] };
+  });
   setup().then(cycle, (e) => stop('не запустился: ' + e.message));
   return 'запущен';
 })();
