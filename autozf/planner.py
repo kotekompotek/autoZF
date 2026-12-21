@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from importlib import resources
 from math import hypot
 from typing import Any
 
@@ -578,6 +581,29 @@ DIG_TYPES = ("woodTree", "stone", "decoration")
 DIG_PRIORITY = {"building": 0, "decoration": 1, "woodTree": 2, "stone": 2}
 
 
+DIG_SPOTS: dict[str, list[str]] = json.loads(
+    resources.files("autozf").joinpath("data/dig_spots.json").read_text(encoding="utf-8")
+)
+GENERIC_SPOTS = {"деревья": "woodTree", "камни": "stone", "грядки": "seed"}
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.lower().replace("ё", "е").replace("коллекция", "").split())
+
+
+def dig_tips(catalog: Catalog, collections: Iterable[str]) -> tuple[list[str], set[str]]:
+    """Подсказки игроков, где копать нужные коллекции: начала названий объектов и типы."""
+    names: list[str] = []
+    kinds: set[str] = set()
+    for collection in collections:
+        for spot in DIG_SPOTS.get(_norm(catalog.get(collection).get("name", "")), []):
+            if spot in GENERIC_SPOTS:
+                kinds.add(GENERIC_SPOTS[spot])
+            else:
+                names.append(_norm(spot))
+    return names, kinds
+
+
 def dig_value(stats: dict[str, Any] | None, wanted: set[str]) -> float:
     """Чего ждать от копки под предметом по прошлым копкам: нужные коллекции и опыт.
 
@@ -617,6 +643,7 @@ def plan_visit(
     fertilized: bool = False,
     dig_stats: dict[str, Any] | None = None,
     wanted: frozenset[str] = frozenset(),
+    collections: frozenset[str] = frozenset(),
 ) -> list[Event]:
     """Что сделать в гостях: сундуки, клады, бесплатные подарки, удобрение плодовых деревьев.
 
@@ -624,6 +651,8 @@ def plan_visit(
     fertilized: этому игроку сегодня уже удобряли дерево.
     dig_stats, wanted: что раньше выпадало под предметами и какие предметы коллекций нужны;
     копать бот идёт под постройки и украшения разных видов, лучшие по прошлым копкам первыми.
+    collections: нужные заданиям коллекции; объекты, под которыми их по опыту игроков
+    находят (data/dig_spots.json), идут самыми первыми.
     """
     objects = farm.get("gameObjects", [])
     events: list[Event] = []
@@ -637,9 +666,14 @@ def plan_visit(
         stats = dig_stats or {}
         candidates = [obj for obj in objects if catalog.type_of(obj["item"]) in DIG_PRIORITY]
 
-        def rank(obj: dict[str, Any]) -> tuple[int, float]:
+        names, kinds = dig_tips(catalog, collections)
+
+        def rank(obj: dict[str, Any]) -> tuple[int, int, float]:
             item = ref(obj["item"])
-            return DIG_PRIORITY[catalog.type_of(item)], -dig_value(stats.get(item), set(wanted))
+            kind = catalog.type_of(item)
+            tipped = any(_norm(catalog.get(item).get("name", "")).startswith(n) for n in names)
+            value = dig_value(stats.get(item), set(wanted)) + (0.5 if kind in kinds else 0)
+            return (0 if tipped else 1), DIG_PRIORITY[kind], -value
 
         spots, seen = [], set()
         for obj in sorted(

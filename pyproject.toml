@@ -19,6 +19,9 @@ autozf = "autozf.cli:main"
 [tool.setuptools]
 packages = ["autozf"]
 
+[tool.setuptools.package-data]
+autozf = ["data/*.json"]
+
 [tool.ruff]
 line-length = 100
 

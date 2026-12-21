@@ -55,6 +55,9 @@ ITEMS = [
     {"id": "CRYPTB", "type": "building", "objAnim": ["rock"], "upgrades": [
         {"xp": 10, "materials": [{"item": "@S_19", "count": 5}, {"item": "@COINS", "count": 500}]},
         {"xp": 20, "materials": [{"item": "@S_19", "count": 5}, {"item": "@CASH", "count": 1}]}]},
+    {"id": "C_SIGNS", "type": "collection", "name": "Коллекция знаков", "items": ["@C_SIGNS_1"]},
+    {"id": "CLOWN", "type": "decoration", "name": "Клоун", "objAnim": ["rock"]},
+    {"id": "SAND", "type": "decoration", "name": "Песок жёлтый", "objAnim": ["rock"]},
     {"id": "QPEACE", "type": "gameMission", "tasks": [
         {"id": "T1", "type": "applyGift", "item": ["@CR_44"], "count": 30},
         {"id": "T2", "type": "applyGift", "item": ["@CR_31", "@EGG"], "count": 5}]},
@@ -836,3 +839,17 @@ def test_digs_go_under_buildings_and_learn_what_lies_there():
     assert stats["BENCH"] == {"tries": 1, "coins": 40, "xp": 2, "items": {"C_5_1": 1}}
     # под скамейкой нашлась нужная коллекция, под фонарём ничего: скамейка вперёд
     assert dug(dig_stats=stats, wanted=frozenset({"C_5_1"})) == [4, 5, 2, 3]
+
+
+def test_digs_follow_players_tips_for_needed_collections():
+    farm = {"haveTreasure": True, "gameObjects": [
+        {"id": 1, "item": "@BARN", "x": 0, "y": 0},
+        {"id": 2, "item": "@CLOWN", "x": 1, "y": 0},
+        {"id": 3, "item": "@SAND", "x": 2, "y": 0},
+        {"id": 4, "item": "@TREE", "x": 3, "y": 0}]}  # fmt: skip
+    quiet = Config(open_boxes=False, new_year_gifts=False, fertilize_trees=False)
+    signs = frozenset({"C_SIGNS"})
+    # «знаков» по таблице игроков копают под песком: песок первым, дальше обычный порядок
+    dug = plan_visit(farm, CATALOG, quiet, digs=4, collections=signs)
+    assert [e["objId"] for e in dug] == [3, 1, 2, 4]
+    assert [e["objId"] for e in plan_visit(farm, CATALOG, quiet, digs=4)] == [1, 2, 3, 4]

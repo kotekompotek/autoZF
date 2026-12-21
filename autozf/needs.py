@@ -100,19 +100,25 @@ class Needs:
                 found |= items
         return found
 
+    def wanted_collections(self, state: State) -> set[str]:
+        """Коллекции, которые попросят обменять незавершённые задания."""
+        finished = self._finished(state)
+        return {
+            ref(collection)
+            for mission_id, mission in self.missions.items()
+            if mission_id not in finished
+            for task in mission["tasks"]
+            if task.get("type") == "collect"
+            for collection in task.get("item", [])
+        }
+
     def wanted_collection_items(self, state: State) -> set[str]:
         """Предметы коллекций, которые понадобятся незавершённым заданиям: их и ищем лопатой."""
-        finished = self._finished(state)
-        found: set[str] = set()
-        for mission_id, mission in self.missions.items():
-            if mission_id in finished:
-                continue
-            for task in mission["tasks"]:
-                if task.get("type") != "collect":
-                    continue
-                for collection in task.get("item", []):
-                    found |= {ref(i) for i in self.catalog.get(collection).get("items", [])}
-        return found
+        return {
+            ref(item)
+            for collection in self.wanted_collections(state)
+            for item in self.catalog.get(collection).get("items", [])
+        }
 
     def collection_plan(self, state: State) -> dict[str, int]:
         """Какие коллекции и сколько раз можно обменять сейчас без потерь для заданий.

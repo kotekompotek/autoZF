@@ -136,8 +136,18 @@ class Bot:
                 fed = user in state.fertilized
                 stats = self.memory.data.setdefault("dig_stats", {})
                 wanted = frozenset(self.needs.wanted_collection_items(state))
+                collections = frozenset(self.needs.wanted_collections(state))
                 events = plan_visit(
-                    farm, self.catalog, config, digs, self.client.user, done, fed, stats, wanted
+                    farm,
+                    self.catalog,
+                    config,
+                    digs,
+                    self.client.user,
+                    done,
+                    fed,
+                    stats,
+                    wanted,
+                    collections,
                 )
                 if events:
                     replies = self.client.send(events)
