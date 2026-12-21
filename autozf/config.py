@@ -21,6 +21,7 @@ class Config:
     keep: dict[str, int] = field(default_factory=dict)
     quest_crops: bool = True
     quest_decor: bool = True
+    quest_reserve: bool = True  # не продавать то, что нужно открытым и следующим заданиям
     exchange_collections: bool = True
     daily_bonus: bool = True
     bury_neighbours: bool = True

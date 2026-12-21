@@ -87,6 +87,56 @@
   }
   const T = (o) => (IT[o.item.slice(1)] || {}).type;
   const item = (action, f) => ({ type: 'item', action, ...f });
+  // Что пригодится в заданиях (то же, что autozf/needs.py): «купить» считает покупки, а не предмет
+  // на поле; все остальные задания считают действие, только пока открыты.
+  const bare = (id) => String(id).replace(/^@/, '');
+  const INPUT_KEYS = new Set(['materials', 'ingridients', 'buyItem', 'playCost', 'required', 'requirements', 'source']);
+  const refs = (v, out) => { if (typeof v === 'string') { if (v[0] === '@') out.add(v.slice(1)); } else if (Array.isArray(v)) v.forEach((x) => refs(x, out)); else if (v && typeof v === 'object') Object.values(v).forEach((x) => refs(x, out)); return out; };
+  const inputs = (v, out) => { if (Array.isArray(v)) v.forEach((x) => inputs(x, out)); else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) (INPUT_KEYS.has(k) ? refs : inputs)(x, out); return out; };
+  let N = null;
+  function needs() {
+    if (!N) {
+      N = { missions: {}, byMission: {}, fixed: new Set(), recipe: {} };
+      for (const i of items) {
+        if (Array.isArray(i.tasks)) { N.missions[i.id] = i; N.byMission[i.id] = refs(i.tasks.filter((t) => t.type !== 'buy'), new Set()); }
+        else inputs(i, N.fixed);
+        if (i.type === 'recipe' && i.result) N.recipe[bare(i.result)] = i;
+      }
+    }
+    return N;
+  }
+  const activeMissions = () => (S.allMissions || []).filter((q) => q.type === 'gameMission' && !q.finished && !q.disabled && needs().missions[bare(q.item)]);
+  function later() { // всё, что упомянуто в незавершённых заданиях (кроме «купить») и расходуется вне заданий
+    const n = needs(), done = new Set((S.allMissions || []).filter((q) => q.finished).map((q) => bare(q.item))), out = new Set(n.fixed);
+    for (const [id, set] of Object.entries(n.byMission)) if (!done.has(id)) for (const x of set) out.add(x);
+    return out;
+  }
+  function collectionPlan() { // сколько раз какую коллекцию можно обменять без потерь для заданий
+    const cols = items.filter((i) => i.type === 'collection'), have = {}, plan = {};
+    for (const c of cols) have[c.id] = Math.min(...(c.items || [0]).map((x) => S.collectionItems[bare(x)] || 0));
+    for (const q of activeMissions()) for (const t of needs().missions[bare(q.item)].tasks) {
+      const d = (q.tasks || {})[t.id] || {};
+      let left = (t.count || 0) - (d.count || 0);
+      if (t.type !== 'collect' || d.finished) continue;
+      for (const x of t.item || []) { const id = bare(x), n = Math.min(left, (have[id] || 0) - (plan[id] || 0)); if (n > 0) { plan[id] = (plan[id] || 0) + n; left -= n; } }
+    }
+    const keep = later();
+    for (const c of cols) if (have[c.id] > 0 && !keep.has(c.id) && !(c.items || []).some((x) => keep.has(bare(x)))) plan[c.id] = have[c.id];
+    return plan;
+  }
+  function reserve() { // сколько чего держать на складе для открытых заданий и тех, что откроются следом
+    const keep = {}, hold = (x, n) => { keep[bare(x)] = Math.max(keep[bare(x)] || 0, n); }, next = new Set();
+    const scan = (m, prog, open) => { for (const t of m.tasks) {
+      const d = prog[t.id] || {}, left = (t.count || 0) - (d.count || 0), list = t.item || [];
+      if (d.finished || left <= 0 || !list.length) continue;
+      if (t.type === 'cook') for (const g of (needs().recipe[bare(list[0])] || {}).ingridients || []) hold(g.item, (g.count || 1) * left);
+      else if (['giveItems', 'sendGift', 'removeStorageItems'].includes(t.type) && list.length === 1) hold(list[0], left);
+      else if (t.type === 'sell' && !open && list.length <= 5) for (const x of list) hold(x, left);
+    } };
+    for (const q of activeMissions()) { const m = needs().missions[bare(q.item)]; scan(m, q.tasks || {}, true); for (const id of m.open || []) next.add(id); }
+    for (const id of next) if (needs().missions[id]) scan(needs().missions[id], {}, false);
+    return keep;
+  }
   const rectOf = (o) => { const it = IT[o.item.slice(1)], c = it && it.objAnim && SOC[it.objAnim[o.rotate || 0] || it.objAnim[0]]; return c && c[2] > 0 ? [o.x + c[0], o.y + c[1], c[2], c[3]] : null; };
   function farSpot() { // свободная клетка 1×1 на основном участке, самая дальняя от грядок
     if (G.some((o) => !rectOf(o))) return null;
@@ -140,16 +190,13 @@
         .sort((a, b) => (a.id !== own) - (b.id !== own) || Math.hypot(a.x - g.x, a.y - g.y) - Math.hypot(b.x - g.x, b.y - g.y))[0];
       if (c) { busy.add(c.id); ev.push(item('gain', { objId: g.id, extraId: c.id })); }
     }
-    for (const c of items.filter((i) => i.type === 'collection')) {
-      const n = Math.min(...(c.items || [0]).map((x) => S.collectionItems[String(x).slice(1)] || 0));
-      if (n > 0) ev.push(item('collect', { itemId: c.id, count: n }));
-    }
+    for (const [id, n] of Object.entries(collectionPlan())) ev.push(item('collect', { itemId: id, count: n }));
     if (ev.length) { await take(await act(ev)); await restart(); }
 
     const crops = new Set(items.filter((i) => i.type === 'seed' && i.storageItem).map((i) => i.storageItem));
-    const keep = { '@S_14': 10, '@S_03': 20 }; // запас на блюда повара
-    const sell = S.storageItems.filter((s) => crops.has(s.item) && s.count > (keep[s.item] || 0))
-      .map((s) => item('sell', { itemId: s.item.slice(1), count: s.count - (keep[s.item] || 0) }));
+    const keep = reserve(); // запас под задания: продукты для блюд, то, что попросят отдать или продать
+    const sell = S.storageItems.filter((s) => crops.has(s.item) && s.count > (keep[bare(s.item)] || 0))
+      .map((s) => item('sell', { itemId: bare(s.item), count: s.count - (keep[bare(s.item)] || 0) }));
     if (sell.length) { await act(sell); await restart(); }
 
     let budget = S.gameMoney, pumpkins = G.filter((o) => o.item === '@P_14R').length + ((S.storageItems.find((s) => s.item === '@S_14') || {}).count || 0);
@@ -236,12 +283,10 @@
     L.timer = setTimeout(cycle, delay);
   }
   // Разметка игры для агента: вместо скриншота — JSON, вместо клика по координатам — действие над объектом по его id.
-  const bare = (id) => String(id).replace(/^@/, '');
   const nm = (id) => (IT[bare(id)] || {}).name || bare(id);
   const mins = (t) => Math.max(0, Math.round((t - now()) / 60e3));
   const page = (list, o) => { const off = (o && o.offset) || 0, lim = Math.min((o && o.limit) || 12, 40); return { total: list.length, offset: off, items: list.slice(off, off + lim) }; };
-  const questItems = () => { const set = new Set(); for (const q of S.allMissions || []) if (q.type === 'gameMission' && !q.finished) for (const t of (IT[bare(q.item)] || {}).tasks || []) for (const i of t.item || []) set.add(bare(i)); return set; };
-  const junk = () => { const keep = questItems(); return G.filter((o) => { const it = IT[bare(o.item)] || {}; return it.type === 'decoration' && it.sellCoins > 0 && it.sellCoins <= 1500 && !keep.has(it.id); }); };
+  const junk = () => { const keep = later(); return G.filter((o) => { const it = IT[bare(o.item)] || {}; return it.type === 'decoration' && it.sellCoins > 0 && it.sellCoins <= 1500 && !keep.has(it.id); }); };
   async function exclusive(f) { if (L.busy) throw new Error('занято: идёт другой цикл'); L.busy = true; try { return await f(); } finally { L.busy = false; } }
   L.view = (section, o) => exclusive(async () => {
     if (!S || (o && o.fresh)) await restart();
@@ -249,6 +294,7 @@
     if (section === 'objects') return page(G.filter((x) => !o || !o.type || T(x) === o.type).map((x) => ({ id: x.id, item: bare(x.item), name: nm(x.item), type: T(x), x: x.x, y: x.y, min: x.jobFinishTime || x.jobEndTime ? mins(x.jobFinishTime || x.jobEndTime) : null })), o);
     if (section === 'storage') return page(S.storageItems.map((x) => ({ item: bare(x.item), name: nm(x.item), count: x.count, sell: (IT[bare(x.item)] || {}).sellCoins || 0 })), o);
     if (section === 'quests') return page((S.allMissions || []).filter((q) => q.type === 'gameMission' && !q.finished && !q.disabled).map((q) => { const d = IT[bare(q.item)] || {}; return { id: bare(q.item), name: d.name, tasks: (d.tasks || []).map((k) => k.type + ' ' + (k.item || []).map(nm).join('/') + ' ' + (((q.tasks || {})[k.id] || {}).count || 0) + '/' + k.count), prizes: (d.prizes || []).map((z) => z.count + ' ' + nm(z.item)).join(', ') }; }), { limit: 4, ...o });
+    if (section === 'needs') return { reserve: reserve(), collections: collectionPlan(), keptDecor: [...new Set(G.filter((x) => T(x) === 'decoration' && later().has(bare(x.item))).map((x) => nm(x.item)))] };
     if (section === 'junk') return page(junk().map((x) => ({ id: x.id, name: nm(x.item), sell: IT[bare(x.item)].sellCoins, x: x.x, y: x.y })), o);
     const seeds = G.filter((x) => T(x) === 'seed'), groups = {};
     for (const x of seeds) { const k = nm(x.item); groups[k] = groups[k] || { n: 0, min: 1e9 }; groups[k].n++; groups[k].min = Math.min(groups[k].min, mins(x.jobFinishTime)); }
@@ -259,7 +305,7 @@
       junk: { count: junk().length, coins: junk().reduce((a, x) => a + IT[bare(x.item)].sellCoins, 0) },
       gifts: (S.gifts || []).length, storageKinds: S.storageItems.length,
       loop: { running: L.running, cycles: L.cycles, last: L.log.at(-1) || null },
-      sections: ['objects', 'storage', 'quests', 'junk'],
+      sections: ['objects', 'storage', 'quests', 'junk', 'needs'],
     };
   });
   L.do = (name, a) => exclusive(async () => {

@@ -29,6 +29,9 @@ class Catalog:
             if item.get("type") == "bellBox" and item.get("item") and _costs_nothing(item)
         }
 
+    def all(self) -> list[Item]:
+        return list(self._items.values())
+
     def get(self, item_id: str) -> Item:
         return self._items.get(ref(item_id), {})
 

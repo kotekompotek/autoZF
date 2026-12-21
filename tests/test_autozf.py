@@ -13,6 +13,7 @@ from autozf.config import Config
 from autozf.friends import Friends, parse_players
 from autozf.layout import Layout, LayoutError, parse_compositions, parse_world
 from autozf.memory import Memory
+from autozf.needs import Needs
 from autozf.planner import next_wakeup, plan, plan_bury, plan_cleanup, plan_visit
 from autozf.protocol import ProtocolError, ServerError, decode, encode, md5, salt
 from autozf.state import Catalog, State
@@ -37,7 +38,25 @@ ITEMS = [
     {"id": "LAMP", "type": "decoration", "buyCoins": 15000, "sellCoins": 1500, "objAnim": ["rock"]},
     {"id": "IDOL", "type": "decoration", "buyCoins": 50000, "sellCoins": 5000, "objAnim": ["rock"]},
     {"id": "CRYPT", "type": "decoration", "buyCash": 1000, "sellCoins": 0, "objAnim": ["rock"]},
+    {"id": "BENCH", "type": "decoration", "buyCoins": 3500, "sellCoins": 350, "objAnim": ["rock"]},
+    {"id": "QB", "type": "gameMission", "tasks": [
+        {"id": "T1", "type": "buy", "item": ["@BENCH", "@LAMP"], "count": 50}]},
     {"id": "BARN", "type": "building", "buyCoins": 1000, "sellCoins": 100, "objAnim": ["rock"]},
+    {"id": "MOVE", "type": "gameMission", "tasks": [
+        {"id": "T1", "type": "moveGameObjectToLocation", "composition": "@CAR", "location": "@isle"}]},
+    {"id": "QC", "type": "gameMission", "open": ["QC2"], "tasks": [
+        {"id": "T1", "type": "collect", "item": ["@C_5", "@C_6"], "count": 3},
+        {"id": "T2", "type": "cook", "item": ["@R_02"], "count": 2},
+        {"id": "T3", "type": "sell", "item": ["@S_09"], "count": 9}]},
+    {"id": "QC2", "type": "gameMission", "tasks": [
+        {"id": "T1", "type": "collect", "item": ["@C_7"], "count": 8},
+        {"id": "T2", "type": "sell", "item": ["@S_03", "@S_14"], "count": 30},
+        {"id": "T3", "type": "giveItems", "item": ["@S_09"], "count": 4}]},
+    {"id": "RECIPE_02", "type": "recipe", "result": "@R_02",
+     "ingridients": [{"item": "@S_14", "count": 1}, {"item": "@S_03", "count": 2}]},
+    {"id": "HUT", "type": "building", "upgrades": [{"materials": [{"item": "@LAMP", "count": 1}]}]},
+    {"id": "C_6", "type": "collection", "items": ["@C_6_1"]},
+    {"id": "C_7", "type": "collection", "items": ["@C_7_1"]},
     {"id": "C_4", "type": "collection", "items": ["@C_4_1", "@C_4_2"]},
     {"id": "C_5", "type": "collection", "items": ["@C_5_1", "@C_5_2"]},
     {"id": "A1", "type": "achievement", "tasks": [
@@ -524,16 +543,69 @@ def test_quest_decor_is_bought_for_coins_and_placed_far_from_plots():
     ]  # fmt: skip
 
 
-def test_collections_and_daily_bonus():
-    have = {"C_4_1": 2, "C_4_2": 3, "C_5_1": 1}
-    state = make_state([], collection=have, daily_from=900)
-    assert plan(state, CATALOG, Config()) == [
+def test_collections_wait_for_their_quest():
+    have = {"C_4_1": 2, "C_4_2": 3, "C_5_1": 4, "C_5_2": 4, "C_6_1": 9, "C_7_1": 5}
+    idle = make_state([], collection=have, daily_from=900)
+    # без открытых заданий меняем только C_4: она не нужна ни одному заданию
+    assert plan(idle, CATALOG, Config()) == [
         {"type": "dailyBonus", "action": "play"},
         {"type": "item", "action": "collect", "itemId": "C_4", "count": 2},
     ]
+    quest = {"item": "@QC", "type": "gameMission", "tasks": {"T1": {"count": 1}}}
+    busy = make_state([], collection=have, missions=[quest])
+    plan_now = Needs(CATALOG).collection_plan(busy)
+    # заданию осталось 2 обмена: берём их из C_5; C_6 и C_7 ждут своих заданий
+    assert plan_now == {"C_5": 2, "C_4": 2}
+    finished = make_state([], collection=have, missions=[{**quest, "finished": True}])
+    assert Needs(CATALOG).collection_plan(finished) == {"C_4": 2, "C_5": 4, "C_6": 9}
     later = make_state([], collection=have, daily_from=1001)
     assert plan(later, CATALOG, Config(exchange_collections=False)) == []
-    assert plan(state, CATALOG, Config(exchange_collections=False, daily_bonus=False)) == []
+
+
+def test_sales_keep_what_quests_will_need():
+    quest = {"item": "@QC", "type": "gameMission", "tasks": {"T2": {"count": 1}}}
+    state = make_state([], storage={"S_03": 40, "S_14": 40, "S_09": 10}, missions=[quest])
+    needs = Needs(CATALOG)
+    # сварить осталось 1 раз: 1 тыква и 2 клевера; следующее задание попросит продать по 30
+    # клевера или тыквы и отдать 4 гипносолнуха; а продавать гипносолнух уже просят сейчас
+    assert needs.reserve(state) == {"S_14": 30, "S_03": 30, "S_09": 4}
+    sold = {e["itemId"]: e["count"] for e in plan(state, CATALOG, Config())}
+    assert sold == {"S_03": 10, "S_14": 10, "S_09": 6}
+    assert plan(state, CATALOG, Config(quest_reserve=False))[0]["count"] == 40
+
+
+def test_cleanup_sells_only_cheap_decorations_nobody_needs():
+    farm = [plot(1, "CAR"), plot(2, "LAMP"), plot(3, "IDOL"), plot(4, "CRYPT"), plot(5, "BARN"),
+            plot(6, "WG"), plot(7, "P_03R", jobFinishTime=10**9), plot(8, "BENCH"), plot(9, "TREE")]  # fmt: skip
+    needs, on = Needs(CATALOG), Config(sell_junk=True)
+
+    def sold(state, config=on):
+        return [e["objId"] for e in plan_cleanup(state, CATALOG, config, needs)]
+
+    state = make_state(farm)
+    # машину попросят перенести на остров, фонарь нужен для улучшения постройки;
+    # скамейку просят только «купить», а это покупка, не предмет на поле
+    assert sold(state) == [8]
+    moved = make_state(farm, missions=[{"item": "@MOVE", "type": "gameMission", "finished": True}])
+    assert sold(moved) == [1, 8]
+    assert sold(moved, Config(sell_junk=True, junk_max_price=5000)) == [1, 3, 8]
+    assert sold(moved, Config(sell_junk=True, keep_objects=["CAR"])) == [8]
+    assert sold(moved, Config()) == []
+    events = plan_cleanup(moved, CATALOG, on, needs)
+    assert events[0] == {"type": "item", "action": "sell", "objId": 1}
+
+
+def test_agent_cannot_sell_objects_from_the_field():
+    out = io.StringIO()
+    asks = [
+        {"cmd": "act", "events": [{"type": "item", "action": "sell", "objId": 5}]},
+        {
+            "cmd": "act",
+            "events": [{"type": "item", "action": "sell", "itemId": "S_03", "count": 1}],
+        },
+    ]
+    agent.serve(make_bot(FakeServer()), io.StringIO("\n".join(map(json.dumps, asks))), out)
+    assert [json.loads(line)["ok"] for line in out.getvalue().splitlines()] == [False, True]
 
 
 def test_bury_only_neighbour_bots_into_free_slots():
@@ -561,44 +633,9 @@ def test_harvest_quests_plant_the_right_crop_once():
     assert [e["itemId"] for e in plan(state, CATALOG, Config())] == ["P_14R", "P_03R", "P_03R"]
 
 
-def test_cleanup_sells_only_cheap_decorations():
-    farm = [plot(1, "CAR"), plot(2, "LAMP"), plot(3, "IDOL"), plot(4, "CRYPT"), plot(5, "BARN"),
-            plot(6, "WG"), plot(7, "P_03R", jobFinishTime=10**9), plot(8, "FLOWER"), plot(9, "TREE")]  # fmt: skip
-    quest = {"item": "@Q2", "type": "gameMission", "tasks": {}}  # задание упоминает FLOWER
-    state = make_state(farm, missions=[quest])
-    sold = [e["objId"] for e in plan_cleanup(state, CATALOG, Config(sell_junk=True))]
-    assert sold == [1, 2]  # машина и фонарь; идол дорогой, склеп бесплатный, остальное не украшения
-    assert all(
-        e == {"type": "item", "action": "sell", "objId": e["objId"]}
-        for e in plan_cleanup(state, CATALOG, Config(sell_junk=True))
-    )
-    assert [
-        e["objId"]
-        for e in plan_cleanup(state, CATALOG, Config(sell_junk=True, junk_max_price=5000))
-    ] == [
-        1,
-        2,
-        3,
+def test_daily_bonus_waits_for_its_time():
+    assert plan(make_state([], daily_from=900), CATALOG, Config()) == [
+        {"type": "dailyBonus", "action": "play"}
     ]
-    assert [
-        e["objId"]
-        for e in plan_cleanup(state, CATALOG, Config(sell_junk=True, keep_objects=["CAR"]))
-    ] == [2]
-    assert plan_cleanup(state, CATALOG, Config()) == []
-    done = make_state(farm, missions=[{**quest, "finished": True}])
-    assert 8 not in [
-        e["objId"] for e in plan_cleanup(done, CATALOG, Config(sell_junk=True))
-    ]  # у FLOWER нет цены продажи
-
-
-def test_agent_cannot_sell_objects_from_the_field():
-    out = io.StringIO()
-    asks = [
-        {"cmd": "act", "events": [{"type": "item", "action": "sell", "objId": 5}]},
-        {
-            "cmd": "act",
-            "events": [{"type": "item", "action": "sell", "itemId": "S_03", "count": 1}],
-        },
-    ]
-    agent.serve(make_bot(FakeServer()), io.StringIO("\n".join(map(json.dumps, asks))), out)
-    assert [json.loads(line)["ok"] for line in out.getvalue().splitlines()] == [False, True]
+    assert plan(make_state([], daily_from=1001), CATALOG, Config()) == []
+    assert plan(make_state([], daily_from=900), CATALOG, Config(daily_bonus=False)) == []

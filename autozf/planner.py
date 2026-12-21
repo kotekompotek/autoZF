@@ -8,6 +8,7 @@ from typing import Any
 
 from .config import Config
 from .layout import Layout
+from .needs import Needs
 from .state import Catalog, Item, State, ref
 
 Event = dict[str, Any]
@@ -118,14 +119,21 @@ def plan_gifts(state: State, config: Config) -> list[Event]:
 
 
 def plan_sales(
-    storage: dict[str, int], catalog: Catalog, config: Config
+    storage: dict[str, int],
+    catalog: Catalog,
+    config: Config,
+    reserve: dict[str, int] | None = None,
 ) -> tuple[list[Event], int]:
-    """Продать урожай (и материалы, если разрешено). Возвращает действия и выручку."""
+    """Продать урожай (и материалы, если разрешено). Возвращает действия и выручку.
+
+    reserve: сколько чего нужно придержать для заданий.
+    """
     events, income = [], 0
+    reserve = reserve or {}
     for item_id, count in storage.items():
         is_crop = config.sell_crops and item_id in catalog.crops
         is_material = config.sell_materials and catalog.type_of(item_id) == "storageMaterial"
-        extra = count - config.keep.get(item_id, 0)
+        extra = count - max(config.keep.get(item_id, 0), reserve.get(item_id, 0))
         price = catalog.price(item_id)
         if (is_crop or is_material) and extra > 0 and price > 0:
             events.append(item_event("sell", itemId=item_id, count=extra))
@@ -140,8 +148,16 @@ GROUND = "GROUND"
 class Build:
     """Общий счёт одного цикла: монеты, номера новых объектов и уже занятые ими места."""
 
-    def __init__(self, state: State, catalog: Catalog, config: Config, layout: Layout | None):
+    def __init__(
+        self,
+        state: State,
+        catalog: Catalog,
+        config: Config,
+        layout: Layout | None,
+        needs: Needs | None = None,
+    ):
         self.state, self.catalog, self.config, self.layout = state, catalog, config, layout
+        self.needs = needs or Needs(catalog)
         self.budget = state.coins - config.coin_reserve
         self.tasks = quest_tasks(state, catalog) if config.quest_crops or config.quest_decor else []
         self._next_id = max((obj["id"] for obj in state.objects), default=0) + 1
@@ -200,7 +216,8 @@ def plan_field(build: Build) -> list[Event]:
         if kind == "ground":
             free.append(obj)
 
-    sales, income = plan_sales(storage, catalog, config)
+    reserve = build.needs.reserve(state) if config.quest_reserve else {}
+    sales, income = plan_sales(storage, catalog, config, reserve)
     events += sales
     build.budget += income
     tasks = build.tasks if config.quest_crops else []
@@ -263,16 +280,14 @@ def plan_quest_decor(build: Build) -> list[Event]:
     return events
 
 
-def plan_collections(state: State, catalog: Catalog, config: Config) -> list[Event]:
-    """Обменять собранные коллекции на награду."""
+def plan_collections(state: State, config: Config, needs: Needs) -> list[Event]:
+    """Обменять коллекции: только те, что засчитаются открытому заданию или никому не нужны."""
     if not config.exchange_collections:
         return []
-    events = []
-    for collection in catalog.collections:
-        parts = [state.collection.get(ref(part), 0) for part in collection.get("items", [])]
-        if parts and min(parts) > 0:
-            events.append(item_event("collect", itemId=collection["id"], count=min(parts)))
-    return events
+    return [
+        item_event("collect", itemId=collection, count=count)
+        for collection, count in needs.collection_plan(state).items()
+    ]
 
 
 def plan_bury(state: State, config: Config, prefix: str) -> list[Event]:
@@ -291,25 +306,16 @@ def plan_bury(state: State, config: Config, prefix: str) -> list[Event]:
     return events
 
 
-def quest_items(state: State, catalog: Catalog) -> set[str]:
-    """Все предметы, упомянутые в незавершённых заданиях: их бот не продаёт."""
-    items: set[str] = set()
-    for mission in state.missions:
-        if mission.get("type") == "gameMission" and not mission.get("finished"):
-            for task in catalog.get(mission["item"]).get("tasks", []):
-                items.update(ref(item) for item in task.get("item", []))
-    return items
-
-
-def plan_cleanup(state: State, catalog: Catalog, config: Config) -> list[Event]:
+def plan_cleanup(state: State, catalog: Catalog, config: Config, needs: Needs) -> list[Event]:
     """Продать мусор с поля: дешёвые украшения. Удаление в игре и есть продажа, денег не стоит.
 
-    Трогает только украшения с ценой продажи от 1 до junk_max_price монет. Постройки,
-    работников, грядки, предметы из заданий и всё из keep_objects не продаёт никогда.
+    Трогает только украшения с ценой продажи от 1 до junk_max_price монет. Не продаёт
+    постройки, работников, грядки, всё из keep_objects и всё, что пригодится в заданиях:
+    см. Needs.later. Задания «купить» не в счёт: им нужна покупка, а не предмет на поле.
     """
     if not config.sell_junk:
         return []
-    protected = quest_items(state, catalog) | set(config.keep_objects)
+    protected = needs.later(state) | set(config.keep_objects)
     events = []
     for obj in state.objects:
         item = catalog.get(obj["item"])
@@ -411,17 +417,22 @@ def plan_visit(
 
 
 def plan(
-    state: State, catalog: Catalog, config: Config, layout: Layout | None = None
+    state: State,
+    catalog: Catalog,
+    config: Config,
+    layout: Layout | None = None,
+    needs: Needs | None = None,
 ) -> list[Event]:
-    build = Build(state, catalog, config, layout)
+    needs = needs or Needs(catalog)
+    build = Build(state, catalog, config, layout, needs)
     return (
         plan_gifts(state, config)
         + plan_daily_bonus(state, config)
         + plan_field(build)
         + plan_quest_decor(build)
         + plan_workers(state, catalog)
-        + plan_collections(state, catalog, config)
-        + plan_cleanup(state, catalog, config)
+        + plan_collections(state, config, needs)
+        + plan_cleanup(state, catalog, config, needs)
     )
 
 
