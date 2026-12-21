@@ -58,6 +58,34 @@
 
 Подарок: `{"type":"gift","action":"applyGift","gift":{"id":1}}`.
 
+## В гостях
+
+| Действие | Поля | Результат |
+|---|---|---|
+| `gameState` (`type: "gameState"`) | `locationId`, `user`, `objId: null`, `travelId: null` | перейти на ферму игрока; в ответе событие `gameState` с `gameObjects`, `haveTreasure`, `isAway` |
+| `remoteDig` | `objId`, `x`, `y` | копка клада; в ответе `{"type":"pickup","action":"add","pickups":[…]}` |
+| `pick` | `objId` сундука (`pickupBox`) | открыть сундук; в ответе такие же `pickups` |
+
+Добыча (`coins`, `xp`, `collection`, `shovel`) подбирается отдельным событием `{"type":"pickup","action":"pick","pickups":[…]}`: в него кладутся объекты из ответа как есть. После него монеты и опыт выросли, но отдельно, без этого события, не проверялось.
+
+Игроки в API: `<channelid>.<siteid>.<ID с сайта>`, соседи-боты: `1.103.b1`, `1.103.b2` и так далее.
+
+Пределы (по справочнику сайта): 5 бесплатных копок у одного друга и 100 в день всего, у одного игрока гости выкапывают не больше 300 кладов в день, счётчики обнуляются в полночь по Москве.
+
+## Друзья (сайт)
+
+Страница `GET /players?sort=id` (сортировки: `id`, `id-desc`, `name`, `all`), следующая страница по ссылке «Дальше». У каждого игрока форма с полями `csrf` и `id`:
+
+| Форма | Смысл |
+|---|---|
+| `POST /profile/friends/add` | отправить заявку |
+| `POST /profile/friends/answer` + `accept=1` | принять входящую заявку (`accept=0`: отклонить) |
+| `POST /profile/friends/cancel` | заявка уже отправлена, отозвать |
+| `POST /profile/friends/remove` | уже друг, удалить |
+
 ## Найдено в клиенте, но не проверено
+
+`remoteNewYear` (`objId` ёлки, `itemId` набора пряников: положить пряник под ёлку друга), возврат домой через `gameState` со своим `user`, `remoteTrickTreating` (праздничные башни друзей, нужен материал башни).
+
 
 `cook`, `craft`, `start`, `stop`, `fertilize`, `speedup`, `chop`, `upgrade`, `placeFromStorage`, `moveToStorage`, `skipTask`, `digOut`, `gameState` (переход между островами), `getMissions`.

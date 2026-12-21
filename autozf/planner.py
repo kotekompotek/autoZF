@@ -136,6 +136,41 @@ def plan_workers(state: State, catalog: Catalog) -> list[Event]:
     return events
 
 
+DIG_TYPES = ("woodTree", "stone", "decoration")
+
+
+def is_free(item: Item) -> bool:
+    return bool(item) and not any(
+        item.get(key) for key in ("buyCash", "buyCoins", "buyReal", "originalBuyReal")
+    )
+
+
+def plan_visit(farm: dict[str, Any], catalog: Catalog, config: Config, digs: int) -> list[Event]:
+    """Что сделать в гостях: открыть сундуки, выкопать клады, положить бесплатный пряник."""
+    objects = farm.get("gameObjects", [])
+    events: list[Event] = []
+    if config.open_boxes:
+        events += [
+            item_event("pick", objId=obj["id"])
+            for obj in objects
+            if catalog.type_of(obj["item"]) == "pickupBox"
+        ]
+    if digs > 0 and farm.get("haveTreasure") and not farm.get("isAway"):
+        spots = [obj for obj in objects if catalog.type_of(obj["item"]) in DIG_TYPES]
+        events += [
+            item_event("remoteDig", objId=obj["id"], x=obj["x"], y=obj["y"]) for obj in spots[:digs]
+        ]
+    if config.new_year_gifts:
+        for obj in objects:
+            tree = catalog.get(obj["item"])
+            if tree.get("type") != "newYearTree":
+                continue
+            gift = next((g for g in tree.get("gifts", []) if is_free(catalog.get(g))), None)
+            if gift:
+                events.append(item_event("remoteNewYear", objId=obj["id"], itemId=ref(gift)))
+    return events
+
+
 def plan(state: State, catalog: Catalog, config: Config) -> list[Event]:
     return (
         plan_gifts(state, config)

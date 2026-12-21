@@ -12,6 +12,8 @@ import requests
 from . import agent, auth, config
 from .bot import Bot
 from .client import GameClient, RateLimiter
+from .friends import Friends
+from .memory import Memory
 from .protocol import ProtocolError
 from .state import Catalog
 
@@ -60,8 +62,11 @@ def main() -> int:
         if args.command == "login":
             print("Вход выполнен:", sign_in(session, interactive=True).user)
             return 0
-        client = GameClient(session, open_game(session), RateLimiter(settings.max_rps))
-        bot = Bot(client, Catalog(client.items()), settings)
+        limiter = RateLimiter(settings.max_rps)
+        client = GameClient(session, open_game(session), limiter)
+        friends = Friends(session, limiter, RateLimiter(settings.friends_per_minute / 60))
+        memory = Memory(HOME / "state.json")
+        bot = Bot(client, Catalog(client.items()), settings, friends, memory)
         if args.command == "run":
             bot.run()
         elif args.command == "agent":

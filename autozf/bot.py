@@ -3,25 +3,56 @@ from __future__ import annotations
 import logging
 import time
 from collections import Counter
+from typing import Any
 
 import requests
 
+from .auth import AuthError
 from .client import GameClient
 from .config import Config
-from .planner import next_wakeup, plan
+from .friends import Friends
+from .memory import Memory
+from .planner import next_wakeup, plan, plan_visit
 from .protocol import ProtocolError
 from .state import Catalog, State
 
 log = logging.getLogger("autozf")
+Event = dict[str, Any]
 
 
 class Bot:
-    def __init__(self, client: GameClient, catalog: Catalog, config: Config) -> None:
+    def __init__(
+        self,
+        client: GameClient,
+        catalog: Catalog,
+        config: Config,
+        friends: Friends | None = None,
+        memory: Memory | None = None,
+    ) -> None:
         self.client, self.catalog, self.config = client, catalog, config
+        self.friends, self.memory = friends, memory or Memory()
 
     def read(self) -> State:
         message = self.client.snapshot()
         return State.parse(message, self.client.now_ms())
+
+    def collect(self, replies: list[Event]) -> Counter[str]:
+        """Подобрать выпавшую добычу и вернуть, сколько чего получено."""
+        loot: Counter[str] = Counter()
+        pickups = [
+            pickup
+            for event in replies
+            if event.get("type") == "pickup" and event.get("action") == "add"
+            for pickup in event.get("pickups", [])
+        ]
+        for event in replies:
+            if event.get("type") == "alert":
+                log.info("сервер: %s", event.get("msg"))
+        if pickups:
+            self.client.send([{"type": "pickup", "action": "pick", "pickups": pickups}])
+            for pickup in pickups:
+                loot[pickup.get("type", "?")] += pickup.get("count", 1)
+        return loot
 
     def cycle(self, dry_run: bool = False) -> State:
         before = self.read()
@@ -34,15 +65,67 @@ class Bot:
             before.xp,
             ", ".join(f"{name}×{count}" for name, count in summary.items()) or "ничего",
         )
-        if dry_run or not events:
+        if dry_run:
             return before
-        self.client.send(events)
+        if events:
+            self.collect(self.client.send(events))
+        try:
+            self.social()
+        except (requests.RequestException, ProtocolError, AuthError) as exc:
+            log.error("друзья и гости: %s", exc)
         after = self.read()  # сервер не сообщает об отказах, поэтому сверяемся
         log.info("итог: монеты %+d, опыт %+d", after.coins - before.coins, after.xp - before.xp)
-        left = plan(after, self.catalog, self.config)
-        if len(left) >= len(events):
+        if events and len(plan(after, self.catalog, self.config)) >= len(events):
             log.warning("действия не изменили состояние: сервер их, видимо, отклонил")
         return after
+
+    def social(self) -> None:
+        if self.friends is not None and self.config.add_friends:
+            self.sync_friends()
+        if self.config.visit_friends:
+            self.visit_all()
+
+    def sync_friends(self) -> None:
+        data, config = self.memory.data, self.config
+        result = self.friends.sync(
+            data.get("players_url"), config.friend_actions_per_cycle, config.friend_pages_per_cycle
+        )
+        known = (set(data.get("friends", [])) | result.friends) - result.strangers
+        data.update(players_url=result.next_url, friends=sorted(known))
+        self.memory.save()
+        log.info(
+            "друзья: принято %d, отправлено заявок %d, всего друзей известно %d",
+            result.accepted,
+            result.added,
+            len(known),
+        )
+
+    def visit_all(self) -> None:
+        """Обойти соседей и друзей, у которых сегодня ещё не были."""
+        today, config = self.memory.today(), self.config
+        prefix = self.client.user.rsplit(".", 1)[0]
+        users = [f"{prefix}.{name}" for name in [*config.neighbours, *today.get("friends", [])]]
+        todo = [user for user in users if user not in today["visited"]][: config.visits_per_cycle]
+        total: Counter[str] = Counter()
+        for user in todo:
+            farm = self.client.visit(user)
+            today["visited"].append(user)
+            if farm is not None:
+                digs = min(config.digs_per_friend, config.digs_per_day - today["digs"])
+                events = plan_visit(farm, self.catalog, config, digs)
+                if events:
+                    total += self.collect(self.client.send(events))
+                    today["digs"] += sum(e["action"] == "remoteDig" for e in events)
+            self.memory.save()
+        if todo:
+            self.client.visit(self.client.user)  # домой
+            log.info(
+                "в гостях у %d: монеты +%d, опыт +%d, предметов коллекций +%d",
+                len(todo),
+                total["coins"],
+                total["xp"],
+                total["collection"],
+            )
 
     def run(self) -> None:
         failures = 0

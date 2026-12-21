@@ -5,6 +5,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 RPS_LIMIT = 10.0  # условие разрешения администрации от 21.12.2026
+FRIENDS_PER_MINUTE_LIMIT = 10.0  # не больше 10 заявок в друзья в минуту
 
 
 @dataclass
@@ -18,10 +19,27 @@ class Config:
     coin_reserve: int = 0
     crop: str | None = None
     keep: dict[str, int] = field(default_factory=dict)
+    # друзья
+    add_friends: bool = True
+    friends_per_minute: float = 10.0
+    friend_actions_per_cycle: int = 10
+    friend_pages_per_cycle: int = 3
+    # гости
+    visit_friends: bool = True
+    visits_per_cycle: int = 10
+    neighbours: list[str] = field(default_factory=lambda: ["b1", "b2", "b3", "b4"])
+    digs_per_friend: int = 5
+    digs_per_day: int = 100
+    open_boxes: bool = True
+    new_year_gifts: bool = True
 
     def __post_init__(self) -> None:
         if not 0 < self.max_rps <= RPS_LIMIT:
             raise ValueError(f"max_rps должен быть больше 0 и не больше {RPS_LIMIT:g}")
+        if not 0 < self.friends_per_minute <= FRIENDS_PER_MINUTE_LIMIT:
+            raise ValueError(
+                f"friends_per_minute должен быть больше 0 и не больше {FRIENDS_PER_MINUTE_LIMIT:g}"
+            )
         if not 0 < self.min_sleep <= self.max_sleep:
             raise ValueError("нужно 0 < min_sleep <= max_sleep")
 

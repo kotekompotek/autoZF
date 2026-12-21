@@ -45,6 +45,10 @@ class GameClient:
         self._server_time = 0
         self._event_id = 0
 
+    @property
+    def user(self) -> str:
+        return self._auth.user
+
     def now_ms(self) -> int:
         """Часы клиента. Сервер переводит в них все jobFinishTime и jobEndTime."""
         return int((time.monotonic() - self._started) * 1000)
@@ -108,5 +112,12 @@ class GameClient:
                 self._event_id += 1
                 batch.append({**event, "id": self._event_id})
             reply = self._call({"type": "EVT", "events": batch, "time": self.now_ms()})
-            replies += [e for e in reply.get("events", []) if "action" in e]
+            replies += [e for e in reply.get("events", []) if set(e) - {"id"}]
         return replies
+
+    def visit(self, user: str, location: str = "main") -> Event | None:
+        """Перейти на ферму игрока (свой id = вернуться домой). Возвращает её состояние."""
+        event = {"type": "gameState", "action": "gameState", "locationId": location}
+        event |= {"user": user, "objId": None, "travelId": None}
+        replies = self.send([event])
+        return next((e for e in replies if e.get("type") == "gameState"), None)
