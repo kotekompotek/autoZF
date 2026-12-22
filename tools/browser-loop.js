@@ -396,7 +396,8 @@
     for (const [id, n] of Object.entries(collectionPlan())) ev.push(item('collect', { itemId: id, count: n }));
     if (ev.length) { await take(await act(ev)); await restart(); }
 
-    const crops = new Set(items.filter((i) => i.type === 'seed' && i.storageItem).map((i) => i.storageItem));
+    // урожай, который сами ещё не вырастим (мухоморы, кактусы из коллекций), не продаём: он редкий и нужен для рецептов
+    const crops = new Set(items.filter((i) => i.type === 'seed' && i.storageItem && (i.level || 0) <= S.level).map((i) => i.storageItem));
     const keep = reserve(); // запас под задания: продукты для блюд, то, что попросят отдать или продать
     const sell = S.storageItems.filter((s) => crops.has(s.item) && s.count > (keep[bare(s.item)] || 0))
       .map((s) => item('sell', { itemId: bare(s.item), count: s.count - (keep[bare(s.item)] || 0) }));

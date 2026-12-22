@@ -352,6 +352,11 @@ def plan_field(build: Build) -> list[Event]:
             free.append(obj)
 
     reserve = build.needs.reserve(state) if config.quest_reserve else {}
+    grown = {
+        ref(s.get("storageItem", "")) for s in catalog.seeds if s.get("level", 0) <= state.level
+    }
+    # урожай, который сами ещё не вырастим (мухоморы, кактусы из коллекций), не продаём
+    reserve |= {i: n for i, n in storage.items() if i in catalog.crops and i not in grown}
     sales, income = plan_sales(storage, catalog, config, reserve)
     events += sales
     build.budget += income

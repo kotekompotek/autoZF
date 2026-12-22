@@ -644,6 +644,15 @@ def test_collections_wait_for_their_quest():
     assert plan(later, CATALOG, Config(exchange_collections=False)) == []
 
 
+def test_sales_keep_crops_we_cannot_grow_yet():
+    rare = {"id": "P_22", "type": "seed", "level": 34, "storageItem": "@S_22"}
+    common = {"id": "P_01", "type": "seed", "level": 1, "storageItem": "@S_01"}
+    goods = [{"id": i, "type": "storage", "sellCoins": 9} for i in ("S_22", "S_01")]
+    state = make_state([], storage={"S_22": 2, "S_01": 3})
+    sold = [e["itemId"] for e in plan(state, Catalog([rare, common, *goods]), Config())]
+    assert sold == ["S_01"]
+
+
 def test_sales_keep_what_quests_will_need():
     quest = {"item": "@QC", "type": "gameMission", "tasks": {"T2": {"count": 1}}}
     state = make_state([], storage={"S_03": 40, "S_14": 40, "S_09": 10}, missions=[quest])
