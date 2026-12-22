@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.8.0
+// @version      1.8.1
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -21,7 +21,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.8.0';
+  const VERSION = '1.8.1';
   if (window.top !== window || document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -967,7 +967,10 @@
   async function friendIds() { // друзья со страницы профиля: у каждого форма «Удалить»; раз в игровые сутки
     if (friends && friendsDay === mskDay()) return friends;
     const d = await page('/profile?tab=friends');
+    const had = store.get('friendCount.' + user, 0);
     friends = [...new Set([...d.querySelectorAll('form[action^="/profile/friends/remove"] input[name=id]')].map((f) => f.value))];
+    if (had && friends.length > had) say('новых друзей: ' + (friends.length - had) + ', всего ' + friends.length);
+    if (friends.length !== had) keep('friendCount', friends.length);
     friendsDay = mskDay();
     return friends;
   }
@@ -1027,7 +1030,7 @@
             if (!next) pause = 9e5; // список пройден: новички появятся позже
           }
         }
-        if (total.asked + total.accepted > before) say('друзья: отправлено заявок ' + total.asked + ', принято ' + total.accepted);
+        if (total.asked + total.accepted > before) say('друзья: за сеанс отправлено заявок ' + total.asked + (total.accepted ? ', одобрено входящих ' + total.accepted : '') + (friends ? '; друзей сейчас ' + friends.length : ''));
       } catch (e) { say('друзья: ' + e.message, true); pause = 3e5; }
       if (alive()) await nap(pause, 'friends');
     }
