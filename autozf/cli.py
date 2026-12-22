@@ -69,7 +69,7 @@ def main() -> int:
 
     try:
         settings = config.load(args.config)
-        session = auth.new_session()
+        session = auth.new_session(settings.user_agent)
         if args.command == "login":
             print("Вход выполнен:", sign_in(session, interactive=True).user)
             return 0

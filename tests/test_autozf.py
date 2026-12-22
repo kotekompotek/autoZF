@@ -1132,3 +1132,4 @@ def test_user_agent_is_browser_compatible_and_recognisable():
 
     agent = new_session().headers["User-Agent"]
     assert agent.startswith("Mozilla/5.0 (compatible; autoZF/") and "python" not in agent.lower()
+    assert new_session("X").headers["User-Agent"] == "X"  # согласованная строка из config.toml

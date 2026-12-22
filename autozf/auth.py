@@ -13,8 +13,8 @@ import requests
 from . import __version__
 
 BASE_URL = "https://zombiefarm.top"
-# Поддержка игры (письмо от 22.12.2026) просит формат, совместимый с браузерным, вместо стандартного
-# идентификатора Python, и чтобы запросы бота оставались узнаваемыми. Строку согласуем с ними.
+# По умолчанию бот называет себя. Другую строку задаёт user_agent в config.toml: её нужно
+# согласовать с поддержкой игры для своего аккаунта.
 USER_AGENT = (
     f"Mozilla/5.0 (compatible; autoZF/{__version__}; +https://github.com/kotekompotek/autoZF)"
 )
@@ -44,9 +44,9 @@ def parse_flashvars(html: str) -> GameAuth:
         raise AuthError(f"в параметрах игры нет поля {exc}") from exc
 
 
-def new_session() -> requests.Session:
+def new_session(user_agent: str = "") -> requests.Session:
     session = requests.Session()
-    session.headers["User-Agent"] = USER_AGENT
+    session.headers["User-Agent"] = user_agent or USER_AGENT
     return session
 
 

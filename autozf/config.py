@@ -10,6 +10,7 @@ FRIENDS_PER_MINUTE_LIMIT = 10.0  # не больше 10 заявок в друз
 
 @dataclass
 class Config:
+    user_agent: str = ""  # пусто: бот называет себя (auth.USER_AGENT)
     max_rps: float = 2.0
     min_sleep: float = 60
     max_sleep: float = 1800
