@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.2.0
+// @version      1.3.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @match        https://zombiefarm.top/*
@@ -20,7 +20,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.2.0';
+  const VERSION = '1.3.0';
   if (window.top !== window || document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -54,6 +54,7 @@
       ['cook', 'Варить блюда', 'Для заданий и улучшений.', true],
       ['craft', 'Изготавливать предметы', 'Для заданий и улучшений.', true],
       ['questGifts', 'Дарить со склада, когда просит задание', 'Подарок получает сосед-бот.', true],
+      ['trades', 'Искать полезные обмены', 'На странице «Торговля»: что нужно вашим заданиям и постройкам и что можно отдать без ущерба. Соглашаетесь вы сами, нужен Торговец.', true],
       ['collections', 'Менять собранные коллекции на награду', 'Нужные ближайшим заданиям остаются.', true],
       ['wishlist', 'Заполнять список желаний', 'Тем, что нужно заданиям и постройкам.', true],
     ]],
@@ -645,6 +646,7 @@
     }
     if (on('cook')) ev.push(...cooks());
     if (on('collections')) for (const [id, n] of Object.entries(collectionPlan())) ev.push(item('collect', { itemId: id, count: n }));
+    if ((S.gifts || []).length && on('takeGifts')) say('принял подарков из окна подарков: ' + S.gifts.length);
     if (reap.length) { await take(await act(reap)); await restart(); }
     tally('crops'); step = 'works';
     if (ev.length) { await take(await act(ev)); await restart(); }
@@ -964,6 +966,47 @@
     store.set('promo.' + who, store.get('promo.' + who, []).filter((c) => c.code !== code));
     return told ? told.textContent.replace(/\s+/g, ' ').trim() : 'Код отправлен. Что ответил сайт, видно на странице «Промокод».';
   }
+  // Обмены игроков (/obmen): что из предложенного нужно нам и чем можно заплатить, не отняв у заданий.
+  let tradesAt = 0;
+  function tradeNeeds() { // id → сколько не хватает
+    const need = {}, st = stock(), add = (id, n) => { if (n > 0) need[id] = Math.max(need[id] || 0, n); };
+    for (const [id, n] of Object.entries(missingParts())) add(id, n);
+    for (const type of ['giveItems', 'removeStorageItems']) for (const t of openTasks(type)) if (t.items.length === 1) add(t.items[0], t.left - (st[t.items[0]] || 0));
+    for (const t of openTasks('collect')) if (t.items.length === 1) {
+      const c = t.items[0], parts = ((IT[c] || {}).items || []).map(bare), full = parts.length ? Math.min(...parts.map((x) => S.collectionItems[x] || 0)) : 0;
+      add(c, t.left - full);
+      if (t.left > full) for (const x of parts) add(x, t.left - (S.collectionItems[x] || 0));
+    }
+    return need;
+  }
+  function spare(id) { // сколько можно отдать
+    const it = IT[id] || {}, wanted = wantedItems();
+    if (it.type === 'collection') return soon().has(id) || (it.items || []).some((x) => wanted.has(bare(x))) ? 0 : Math.min(...(it.items || []).map((x) => S.collectionItems[bare(x)] || 0));
+    if (it.type === 'collectionItem') return wanted.has(id) ? 0 : S.collectionItems[id] || 0;
+    if (soon().has(id) || missingParts()[id]) return 0;
+    return Math.max(0, (stock()[id] || 0) - (reserve()[id] || 0));
+  }
+  async function readTrades() {
+    if (!settings.trades || Date.now() - tradesAt < 30 * MINUTE) return;
+    tradesAt = Date.now();
+    const need = tradeNeeds(), ids = new Map(), lots = new Map();
+    for (const i of items) if (i.name && ['collection', 'collectionItem', 'storage'].includes(i.type)) { const k = i.name.toLowerCase(); ids.set(k, (ids.get(k) || new Set()).add(i.id)); }
+    const side = (card, name) => [...card.querySelectorAll(name + ' .ob-item')].map((x) => {
+      const title = ((x.querySelector('.ob-name') || {}).textContent || '').trim(), found = [...(ids.get(title.toLowerCase()) || [])];
+      return { title, n: +((x.querySelector('.ob-n') || {}).textContent || '').replace(/\D/g, '') || 1, id: found.length === 1 ? found[0] : '' }; // одно имя у разных предметов: не гадаем
+    });
+    for (let n = 1; n <= 5; n++) {
+      const had = lots.size;
+      for (const card of (await page('/obmen?page=' + n)).querySelectorAll('.ob-card')) { const no = /обмен №\s*(\d+)/.exec(card.textContent); if (no) lots.set(no[1], { no: no[1], give: side(card, '.ob-give'), want: side(card, '.ob-want') }); }
+      if (lots.size === had) break;
+    }
+    const good = [...lots.values()].filter((l) => l.give.some((x) => need[x.id]) && l.want.length && l.want.every((x) => x.id));
+    const text = (list) => list.map((x) => x.title + ' (' + x.n + ')').join(', ');
+    const tips = good.map((l) => ({ no: l.no, give: text(l.give), want: text(l.want), lack: l.want.map((x) => [x.title, x.n - spare(x.id)]).filter(([, n]) => n > 0).map(([t, n]) => t + ': ' + n).join(', ') })).sort((a, b) => !!a.lack - !!b.lack);
+    const known = store.get('trades.' + user, { tips: [] }).tips.filter((t) => !t.lack).map((t) => t.no);
+    for (const t of tips) if (!t.lack && !known.includes(t.no)) say('полезный обмен № ' + t.no + ': получим ' + t.give + ', отдадим ' + t.want);
+    keep('trades', { all: lots.size, tips: tips.slice(0, 20), trader: hasTrader() });
+  }
   // Беседка: большинство записей создаёт сама игра по образцам, их и разбираем.
   const requests = { at: 0, knock: new Set(), trees: new Set(), gifts: {} };
   async function readBesedka() {
@@ -1163,7 +1206,7 @@
     doing('Работает на ферме');
     await field(); // сначала своя ферма: обход друзей долгий, урожай не ждёт
     if (alive()) { doing('Встречает гостей'); await stage('guests', async () => { await hostGuests(); await answerKnocks(); }); }
-    if (alive()) { doing('Читает Беседку и новости'); try { await readBesedka(); await readNews(); } catch (e) { if (e.kind !== 'net') throw e; } } // без неё круг тоже полезен
+    if (alive()) { doing('Читает Беседку, новости и обмены'); try { await readBesedka(); await readNews(); await readTrades(); } catch (e) { if (e.kind !== 'net') throw e; } } // без неё круг тоже полезен
     if (alive()) { doing('Раздаёт подарки'); await stage('gifts', wishGifts); }
     if (alive()) await stage('knocks', async () => { await patrol(); await helpTrees(); });
     if (alive()) await visits(); // только те, у кого сегодня ещё не были: новые друзья попадают сюда сразу
@@ -1525,13 +1568,16 @@
     const el = h('div', {});
     views.push(() => {
       if (el.closest('[hidden]')) return;
-      const list = store.get('quests.' + store.get('user', ''), []), mark = 'm' + JSON.stringify(list);
+      const list = store.get('quests.' + store.get('user', ''), []), swap = store.get('trades.' + store.get('user', ''), null), mark = 'm' + JSON.stringify([list, swap]);
       if (el.dataset.mark === mark) return;
       el.dataset.mark = mark;
       const share = (q) => q.tasks.reduce((a, t) => a + t.done / t.need, 0) / (q.tasks.length || 1);
       el.replaceChildren(h('p', { className: 'soft', textContent: list.length ? 'Открытые задания игры, сначала те, что ближе к концу. Часть заданий autoZF выполняет попутно, остальные нужно закончить самому.' : 'Здесь появятся задания игры после первого круга.' }),
         h('div', { className: 'foot' }, ...[...list].sort((a, b) => share(b) - share(a)).map((q) => h('section', { className: 'quest' }, h('h3', { textContent: q.name }), h('ul', {}, ...q.tasks.map((t) => h('li', { className: t.done >= t.need ? 'done' : '' },
-          h('span', {}, t.text, t.lack ? h('span', { className: 'lack', textContent: 'Не хватает: ' + t.lack }) : null), h('b', { textContent: t.done >= t.need ? 'готово' : num(t.done) + ' из ' + num(t.need) }))))))));
+          h('span', {}, t.text, t.lack ? h('span', { className: 'lack', textContent: 'Не хватает: ' + t.lack }) : null), h('b', { textContent: t.done >= t.need ? 'готово' : num(t.done) + ' из ' + num(t.need) }))))))),
+        ...(swap ? [h('section', { className: 'foot swaps' }, h('h3', { textContent: 'Полезные обмены' }), h('p', { className: 'soft', textContent: (swap.tips.length ? 'Просмотрено предложений: ' + swap.all + '. ' : 'Просмотрено предложений: ' + swap.all + ', нужного вам среди них нет. ') + (swap.trader ? '' : 'Чтобы согласиться, нужен Торговец.') }),
+          ...swap.tips.map((t) => h('div', { className: 'quest' }, h('b', { textContent: 'Обмен № ' + t.no }), h('p', { textContent: 'Получите: ' + t.give }), h('p', { textContent: 'Отдадите: ' + t.want }), t.lack ? h('p', { className: 'lack', textContent: 'Свободно отдать не хватает: ' + t.lack }) : null)),
+          swap.tips.length ? h('a', { href: '/obmen', target: '_blank', rel: 'noopener', textContent: 'Открыть «Торговлю»' }) : null)] : []));
     });
     return el;
   }

@@ -70,6 +70,7 @@ class FakeSite:
         self.logged_in, self.csp, self.refuse = True, "", False
         self.key, self.keys, self.events, self.posts, self.paths, self.other = 1, 0, [], [], [], []
         self.dug, self.missions, self.talk, self.news = [], [], [], ""
+        self.swaps = ""
         self.trees, self.packs, self.limit = [], [], 100  # что уже подарено; предел сервера
         self.coins, self.xp, self.storage = 1000, 40, {}
         self.objects = [
@@ -137,6 +138,8 @@ class FakeSite:
                 f'<p class="bes-text">{text}</p></article>'
                 for n, text in self.talk
             ) + form("add", 31).replace("/profile/friends/add", "/besedka/friend")
+        elif path == "/obmen":
+            body = self.swaps
         elif path == "/news":
             body = f"<main>{self.news}</main>"
         elif path == "/promo":

@@ -438,6 +438,54 @@ def test_promo_code_waits_for_the_player(web):
     assert [d["code"] for p, d in site.posts if p == "/promo"] == [["SORRY-1412"]]
 
 
+def swap(number, give, want):
+    def side(name, items):
+        rows = "".join(
+            f'<li class="ob-item"><b class="ob-n">× {n}</b><span class="ob-name">{title}</span></li>'
+            for title, n in items
+        )
+        return f'<section class="{name}"><ul>{rows}</ul></section>'
+
+    body = side("ob-give", give) + side("ob-want", want)
+    return f'<div class="card ob-card">обмен № {number} {body}</div>'
+
+
+def test_trades_show_only_what_is_needed_and_never_agree(web):
+    source = SOURCE.replace(
+        "return N;",
+        """
+        N.missions.Q_T = { id: 'Q_T', name: 'Обед', tasks: [
+          { id: 'T1', type: 'giveItems', count: 3, item: ['@NEED'], description: 'Отдай' }] };
+        return N;""",
+        1,
+    ).replace(
+        "const need = tradeNeeds(),",
+        "for (const [id, name] of [['NEED', 'Нужное'], ['EXTRA', 'Лишнее'], ['T_A', 'Двойник'],"
+        " ['T_B', 'Двойник']]) { IT[id] = { id, name, type: 'storage' }; items.push(IT[id]); }"
+        " const need = tradeNeeds(),",
+        1,
+    )
+    browser = web(source)
+    site = browser.site
+    site.storage["EXTRA"] = 5
+    site.missions = [{"item": "@Q_T", "type": "gameMission", "tasks": {}}]
+    site.swaps = (
+        swap(11, [("Нужное", 1)], [("Лишнее", 9)])
+        + swap(12, [("Нужное", 2)], [("Лишнее", 4)])
+        + swap(13, [("Лишнее", 2)], [("Нужное", 1)])
+        + swap(14, [("Нужное", 2)], [("Двойник", 1)])
+    )
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    saved = page.evaluate("JSON.parse(localStorage['autozf.trades.1.103.777'])")
+    assert [t["no"] for t in saved["tips"]] == ["12", "11"] and saved["all"] == 4
+    assert saved["tips"][0]["lack"] == "" and saved["tips"][1]["lack"] == "Лишнее: 4"
+    tab(page, "Задания")
+    assert "Обмен № 12" in page.locator(".swaps").inner_text()
+    assert not [p for p, _ in site.posts if "obmen" in p or "trade" in p]
+
+
 def test_guest_name_is_text_and_payers_come_first(web):
     browser = web()
     page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
