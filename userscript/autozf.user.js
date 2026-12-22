@@ -1,0 +1,1371 @@
+// ==UserScript==
+// @name         autoZF
+// @namespace    https://github.com/kotekompotek/autoZF
+// @version      1.0.0
+// @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
+// @author       kotekompotek
+// @match        https://zombiefarm.top/*
+// @run-at       document-idle
+// @noframes
+// @grant        none
+// @homepageURL  https://github.com/kotekompotek/autoZF
+// @supportURL   https://github.com/kotekompotek/autoZF/issues
+// @updateURL    https://raw.githubusercontent.com/kotekompotek/autoZF/main/userscript/autozf.user.js
+// @downloadURL  https://raw.githubusercontent.com/kotekompotek/autoZF/main/userscript/autozf.user.js
+// ==/UserScript==
+
+// Ходит в тот же API, что и сама игра, и только на zombiefarm.top. Зомбаксы не тратит.
+// Себя не скрывает: если сайт покажет предупреждение о стороннем скрипте, остановится.
+// Правила игры — те же, что в tools/browser-loop.js и autozf/planner.py.
+// При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
+(() => {
+  'use strict';
+  const VERSION = '1.0.0';
+  if (window.top !== window || document.getElementById('autozf')) return;
+
+  // ---------------------------------------------------------------- хранилище и настройки
+
+  const store = {
+    get(key, usual) { try { const v = localStorage.getItem('autozf.' + key); return v === null ? usual : JSON.parse(v); } catch (e) { return usual; } },
+    set(key, value) { try { localStorage.setItem('autozf.' + key, JSON.stringify(value)); } catch (e) { /* хранилище недоступно или переполнено */ } },
+  };
+  const oldKey = (key) => { try { return localStorage.getItem(key); } catch (e) { return null; } };
+
+  // Настройки: [имя, подпись, пояснение, по умолчанию, особенности]
+  const GROUPS = [
+    ['Грядки и урожай', [
+      ['crops', 'Собирать урожай и сажать', 'Сначала то, что просят задания, потом то, что даёт больше опыта.', true],
+      ['sellCrops', 'Продавать лишний урожай', 'Нужное заданиям остаётся на складе.', true],
+      ['plots', 'Докупать грядки', 'За монеты, рядом с имеющимися.', true],
+      ['maxPlots', 'Грядок не больше', '', 200, { min: 1, max: 500 }],
+      ['reserve', 'Не тратить последние монеты', 'Столько монет всегда останется.', 0, { min: 0, max: 1e9 }],
+    ]],
+    ['Работники', [
+      ['workers', 'Отправлять за брёвнами и камнями', '', true],
+      ['hire', 'Нанимать новых', 'За монеты, пока хватает мозгов.', true],
+      ['bury', 'Закапывать соседей-ботов', 'Каждый даёт мозг для работника. Живых игроков скрипт не трогает.', true],
+    ]],
+    ['Постройки', [
+      ['upgrade', 'Улучшать постройки', 'Когда на складе есть всё нужное.', true],
+      ['build', 'Покупать постройки', 'За монеты: те, что просят задания, а также Маяк, Мельницу и Пирамиду.', true],
+    ]],
+    ['Задания и коллекции', [
+      ['cook', 'Варить блюда', 'Для заданий и улучшений.', true],
+      ['craft', 'Изготавливать предметы', 'Для заданий и улучшений.', true],
+      ['questGifts', 'Дарить со склада, когда просит задание', 'Подарок получает сосед-бот.', true],
+      ['collections', 'Менять собранные коллекции на награду', 'Нужные ближайшим заданиям остаются.', true],
+      ['wishlist', 'Заполнять список желаний', 'Тем, что нужно заданиям и постройкам.', true],
+    ]],
+    ['Подарки', [
+      ['takeGifts', 'Принимать подарки', '', true],
+      ['bonus', 'Забирать ежедневный бонус', '', true],
+      ['freeGifts', 'Раз в сутки дарить друзьям бесплатный подарок', 'Со склада ничего не уходит.', true],
+      ['giftMsg', 'Подпись к подарку', 'Можно оставить пустой.', '', { max: 100 }],
+    ]],
+    ['В гостях у друзей', [
+      ['visits', 'Раз в день обходить друзей и соседей', '', true],
+      ['boxes', 'Открывать у них сундуки', '', true],
+      ['digs', 'Копать клады', 'До 5 у каждого друга, до 100 в день.', true],
+      ['shovels', 'Тратить суперлопаты', 'Те, что лежат на складе, когда бесплатные копки кончились.', true],
+      ['treats', 'Класть бесплатные подарки в праздничные постройки', '', true],
+      ['fertilize', 'Удобрять плодовые деревья', '', true],
+    ]],
+    ['Гости у вас', [
+      ['host', 'Принимать подарки гостей', 'И записывать, кто приходил, на вкладку «Гости».', true],
+      ['answer', 'Заходить в ответ', 'И класть гостю бесплатный подарок.', true],
+      ['palace', 'Улучшать праздничный дворец', 'За подарки гостей.', true],
+    ]],
+    ['Друзья', [
+      ['accept', 'Принимать заявки в друзья', '', true],
+      ['invite', 'Самому рассылать заявки', 'Скрипт будет звать в друзья незнакомых игроков со страницы «Игроки»: не больше 10 в минуту, каждого один раз.', false],
+    ]],
+    ['Необратимое', [
+      ['sellJunk', 'Продавать дешёвые украшения с поля', 'Вернуть их нельзя, а купить заново стоит в десять раз дороже.', false, { danger: true }],
+      ['junkPrice', 'Дешёвым считать украшение до, монет', '', 1500, { min: 1, max: 100000 }],
+    ]],
+  ];
+  const DEFAULTS = Object.fromEntries(GROUPS.flatMap(([, list]) => list.map(([name, , , usual]) => [name, usual])));
+  const LIMITS = Object.fromEntries(GROUPS.flatMap(([, list]) => list.map(([name, , , , extra]) => [name, extra || {}])));
+  function cleaned(name, value) { // значение нужного вида и в пределах, иначе обычное
+    const usual = DEFAULTS[name], { min, max } = LIMITS[name];
+    if (typeof usual === 'boolean') return typeof value === 'boolean' ? value : usual;
+    if (typeof usual === 'string') return String(value ?? '').slice(0, max);
+    const n = Math.round(Number(value));
+    return Number.isFinite(n) && value !== '' ? Math.min(max, Math.max(min, n)) : usual;
+  }
+  const SCHEMA = 1;
+  if (store.get('schema', 0) < SCHEMA) {
+    const msg = oldKey('zfGiftMsg'); // от tools/browser-loop.js; его остальные ключи переносит openBooks
+    if (msg && !store.get('settings')) store.set('settings', { giftMsg: msg });
+    store.set('schema', SCHEMA);
+  }
+  let settings;
+  const readSettings = () => { const saved = store.get('settings', {}) || {}; settings = Object.fromEntries(Object.keys(DEFAULTS).map((k) => [k, k in saved ? cleaned(k, saved[k]) : DEFAULTS[k]])); };
+  readSettings();
+  // храним только отличия: новые версии смогут менять значения по умолчанию
+  const saveSettings = () => store.set('settings', Object.fromEntries(Object.entries(settings).filter(([k, v]) => v !== DEFAULTS[k])));
+  let mask = null; // отдельное действие с кнопки разрешает только своё
+  const on = (name) => (mask ? mask(name) : settings[name]);
+
+  // ---------------------------------------------------------------- время
+
+  // Таймеры фоновой вкладки браузер замедляет, таймеры Worker'а нет. Обычный таймер идёт
+  // рядом: если сайт запрещает Worker, скрипт работает и без него.
+  let worker = null, timerId = 0;
+  const timers = new Map();
+  try {
+    const url = URL.createObjectURL(new Blob(['onmessage = (e) => setTimeout(() => postMessage(e.data[0]), e.data[1]);'], { type: 'text/javascript' }));
+    worker = new Worker(url);
+    worker.onmessage = (e) => timers.get(e.data)?.();
+    worker.onerror = () => { worker = null; draw(); };
+  } catch (e) { worker = null; }
+  function nap(ms, group = '') { // сон, который можно прервать: wake(group) или wake() для всех
+    return new Promise((done) => {
+      const id = ++timerId, finish = () => { clearTimeout(slow); timers.delete(id); done(); }, slow = setTimeout(finish, ms);
+      finish.group = group;
+      timers.set(id, finish);
+      if (worker) worker.postMessage([id, ms]);
+    });
+  }
+  const wake = (group) => { for (const f of [...timers.values()]) if (f.group && (!group || f.group === group)) f(); };
+  const mskDay = () => new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 10);
+
+  // ---------------------------------------------------------------- состояние, общее для вкладок
+
+  // Пишет его только та вкладка, где идёт работа; остальные показывают.
+  const EMPTY = { active: false, beat: 0, phase: '', nextAt: 0, trouble: '', problem: '', task: '', me: null, base: null, cycles: 0, log: [] };
+  let shared = { ...EMPTY, ...store.get('state', {}) };
+  let mine = false; // эта вкладка сейчас работает
+  let publishTimer = 0;
+  function publish(now) {
+    if (!mine) return;
+    const save = () => { publishTimer = 0; shared.beat = Date.now(); store.set('state', shared); };
+    if (now) { clearTimeout(publishTimer); save(); } else if (!publishTimer) publishTimer = setTimeout(save, 300);
+    draw();
+  }
+  const say = (text, bad = false) => { shared.log.push({ t: Date.now(), text, bad }); shared.log.splice(0, shared.log.length - 200); publish(); };
+  const doing = (phase) => { shared.phase = phase; shared.nextAt = 0; publish(); };
+  const working = () => shared.active && (mine || Date.now() - shared.beat < 150e3); // вкладка могла закрыться, не попрощавшись
+  const wanted = () => store.get('on', false) === true;
+  let cancelled = false; // отдельное действие просят прервать
+  const alive = () => mine && !cancelled && (shared.task !== '' || wanted());
+
+  class Trouble extends Error { constructor(kind, text) { super(text); this.kind = kind; } }
+  const LOGIN = () => new Trouble('login', 'Вы не вошли на сайт.');
+
+  // ---------------------------------------------------------------- обмен с сервером
+
+  // Один запрос в полсекунды на все вкладки вместе.
+  const PACE = 500;
+  let gate = Promise.resolve();
+  const pace = () => (gate = gate.then(async () => {
+    const wait = Math.min(PACE, store.get('last', 0) + PACE - Date.now());
+    if (wait > 0) await nap(wait);
+    store.set('last', Date.now());
+  }));
+  async function request(url, options = {}) {
+    await pace();
+    let r;
+    try { r = await fetch(url, { ...options, signal: AbortSignal.timeout(60e3) }); } catch (e) { throw new Trouble('net', 'Сайт игры не отвечает.'); }
+    if (r.redirected && new URL(r.url).pathname.startsWith('/login')) throw LOGIN();
+    if (!r.ok) throw r.status === 401 ? LOGIN() : new Trouble('net', 'Сайт игры ответил ошибкой ' + r.status + '.');
+    return r;
+  }
+  const page = async (url) => new DOMParser().parseFromString(await (await request(url)).text(), 'text/html');
+
+  function md5(str) {
+    const m = new TextEncoder().encode(str), l = m.length, n = (((l + 8) >> 6) + 1) * 64, b = new Uint8Array(n);
+    b.set(m); b[l] = 128;
+    const dv = new DataView(b.buffer); dv.setUint32(n - 8, (l * 8) >>> 0, true);
+    const s = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+    const K = Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) | 0);
+    let a0 = 0x67452301, b0 = 0xefcdab89 | 0, c0 = 0x98badcfe | 0, d0 = 0x10325476;
+    for (let o = 0; o < n; o += 64) {
+      let A = a0, B = b0, C = c0, D = d0;
+      for (let i = 0; i < 64; i++) {
+        let F, g;
+        if (i < 16) { F = (B & C) | (~B & D); g = i; }
+        else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
+        else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
+        else { F = C ^ (B | ~D); g = (7 * i) % 16; }
+        F = (F + A + K[i] + dv.getUint32(o + g * 4, true)) | 0;
+        A = D; D = C; C = B;
+        const r = s[(i >> 4) * 4 + (i % 4)];
+        B = (B + ((F << r) | (F >>> (32 - r)))) | 0;
+      }
+      a0 = (a0 + A) | 0; b0 = (b0 + B) | 0; c0 = (c0 + C) | 0; d0 = (d0 + D) | 0;
+    }
+    return [a0, b0, c0, d0].map((x) => [0, 8, 16, 24].map((k) => ((x >>> k) & 255).toString(16).padStart(2, '0')).join('')).join('');
+  }
+  const inflate = async (buf) => new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
+  const salt = (s) => s.length + md5(s + 'stufff...');
+  const now = () => Math.round(performance.now());
+
+  let FV, user = '', key = null, reqId = 1, evId = 5000, items, IT, SOC = {}, MAP = [], S, G, home = true, filesAt = 0;
+  const sent = new Map(); // копки: номер события → событие, чтобы понять, что где выпало
+  async function go(o) {
+    const id = reqId++, d = { ...o, id, user };
+    if (key !== null) d.sig = md5(key + id + FV.auth + 'local');
+    else { const a = id + FV.auth; d.auth = md5(a + salt(a)); }
+    const data = JSON.stringify(d);
+    const r = await request('/zombiesp/go', { method: 'POST', body: new URLSearchParams({ data, crc: md5(data + salt(data)), gz: 'y' }) });
+    const buf = await r.arrayBuffer(), u = new Uint8Array(buf);
+    let js;
+    try {
+      const tx = new TextDecoder().decode(u[0] === 0x78 ? await inflate(buf) : u), k = tx.indexOf('$');
+      js = JSON.parse(k >= 0 && k < 48 ? tx.slice(k + 1) : tx);
+    } catch (e) { throw new Trouble('net', 'Сервер игры ответил непонятно.'); }
+    if (js.cmd === 'ERR') throw /OTHER_WINDOW/.test(js.msg) ? new Trouble('other', 'Игра открыта в другом окне.') : new Trouble('server', 'Сервер игры отказал: ' + js.msg);
+    if (js.key != null) key = js.key;
+    return js;
+  }
+  const isFree = (i) => !!i && !i.buyCash && !i.buyCoins && !i.buyReal && !i.originalBuyReal && !i.disabled;
+  function harmless(e) { // последняя проверка перед отправкой: ничего за зомбаксы
+    const i = IT[bare(e.itemId || '')];
+    if (e.action === 'buy') return !!i && i.buyCoins > 0 && !i.buyCash && !i.buyReal;
+    if (e.action === 'remoteNewYear' || e.action === 'remoteTrickTreating') return isFree(i);
+    if (e.action === 'sendFreeGifts') return ((IT.FREE_GIFTS || {}).freeGifts || []).some((g) => bare(g.item) === e.itemId);
+    return true;
+  }
+  async function act(evs) {
+    const out = [], list = evs.filter(harmless);
+    for (let i = 0; i < list.length; i += 20) {
+      const r = await go({ type: 'EVT', events: list.slice(i, i + 20).map((e) => { if (e.action === 'remoteDig') sent.set(evId + 1, e); return { ...e, id: ++evId }; }), time: now() });
+      out.push(...(r.events || []));
+    }
+    return out;
+  }
+  const goTo = (u) => act([{ type: 'gameState', action: 'gameState', locationId: 'main', user: u, objId: null, travelId: null }]);
+  async function restart() {
+    const start = async () => {
+      const r = await go({ type: 'START', clientTime: now(), serverTime: Date.now(), lang: 'ru' });
+      if (!r.state) throw new Trouble('server', 'Сервер не прислал состояние игры.');
+      S = { storageItems: [], collectionItems: {}, allMissions: [], ...r.state }; G = r.params.event.gameObjects;
+      home = ((r.params.event.location || {}).id || 'main') === 'main';
+    };
+    await start();
+    if (!home) { await goTo(user); await start(); } // игру закрыли на другом острове
+    const me = { level: S.level, xp: S.experience, coins: S.gameMoney };
+    if (!shared.base || shared.base.user !== user) shared.base = { ...me, user, at: Date.now() };
+    shared.me = me; shared.trouble = shared.problem = '';
+    publish();
+  }
+
+  // ---------------------------------------------------------------- правила игры
+
+  async function take(replies) { // подобрать выпавшую добычу
+    const p = replies.filter((e) => e.type === 'pickup' && e.action === 'add').flatMap((e) => e.pickups);
+    if (p.length) await act([{ type: 'pickup', action: 'pick', pickups: p }]);
+  }
+  const T = (o) => (IT[o.item.slice(1)] || {}).type;
+  const item = (action, f) => ({ type: 'item', action, ...f });
+  // Что пригодится в заданиях (то же, что autozf/needs.py): «купить» считает покупки, а не предмет
+  // на поле; все остальные задания считают действие, только пока открыты.
+  const bare = (id) => String(id).replace(/^@/, '');
+  const INPUT_KEYS = new Set(['materials', 'ingridients', 'buyItem', 'playCost', 'required', 'requirements', 'source']);
+  const refs = (v, out) => { if (typeof v === 'string') { if (v[0] === '@') out.add(v.slice(1)); } else if (Array.isArray(v)) v.forEach((x) => refs(x, out)); else if (v && typeof v === 'object') Object.values(v).forEach((x) => refs(x, out)); return out; };
+  const inputs = (v, out) => { if (Array.isArray(v)) v.forEach((x) => inputs(x, out)); else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) (INPUT_KEYS.has(k) ? refs : inputs)(x, out); return out; };
+  let N = null;
+  function needs() {
+    if (!N) {
+      N = { missions: {}, byMission: {}, fixed: new Set(), recipe: {} };
+      for (const i of items) {
+        if (Array.isArray(i.tasks)) { N.missions[i.id] = i; N.byMission[i.id] = refs(i.tasks.filter((t) => t.type !== 'buy'), new Set()); }
+        else inputs(i, N.fixed);
+        if (i.type === 'recipe' && i.result) N.recipe[bare(i.result)] = i;
+      }
+    }
+    return N;
+  }
+  const activeMissions = () => (S.allMissions || []).filter((q) => q.type === 'gameMission' && !q.finished && !q.disabled && needs().missions[bare(q.item)]);
+  function later() { // всё, что упомянуто в незавершённых заданиях (кроме «купить») и расходуется вне заданий
+    const n = needs(), done = new Set((S.allMissions || []).filter((q) => q.finished).map((q) => bare(q.item))), out = new Set(n.fixed);
+    for (const [id, set] of Object.entries(n.byMission)) if (!done.has(id)) for (const x of set) out.add(x);
+    return out;
+  }
+  // где копать нужные коллекции: таблица игроков, копия autozf/data/dig_spots.json
+  const DIG_SPOTS = {"звездная": ["Склеп", "Камнетёс", "Пара камнетёсов", "Дровосек", "Пара дровосеков", "Сторож", "Фонарь", "Пирс"], "луксорская": ["Пирамида", "Мельница", "Маяк", "Флаг БАТЭ", "Флаг ЦСКА"], "люксорская": ["Пирамида", "Мельница", "Маяк", "Флаг БАТЭ", "Флаг ЦСКА"], "байкерская": ["Машина", "Песок", "Бизнес-центр", "Бассейн", "Нефтяная вышка", "Цветик", "Кладоискатель", "Идол", "Глаз-алмаз", "Особняк", "Валентинка", "Вождь", "Столб-символ", "грядки"], "знаков": ["Песок", "Галька", "Мостовая", "Машина", "Бригада", "Глаз-алмаз", "Особняк", "Валентинка", "Нефтяная вышка", "Вождь", "Бассейн", "Кладоискатель", "деревья", "камни", "грядки"], "ручная": ["Кладоискатель", "Рука терминатора", "Бассейн", "Бригада Элвиса", "Пирс", "Забор", "Столб-символ", "деревья", "камни", "грядки"], "обувная": ["Чучело Санты", "Кладоискатель", "Беседка", "Забор", "Мост", "деревья", "камни", "грядки"], "очень страшная": ["Пирамида", "Мельница", "Маяк", "Медвезомби", "Медвежонок", "Медвед", "Клоун", "Ожившая рука", "Айти", "Замок", "Бригада Элвиса", "Часовня", "Рука терминатора"], "строительная": ["Башня", "Маяк", "Айти", "Дровосек", "деревья", "камни"], "столовая": ["Пара дровосеков", "Часовня", "Башня", "Вождь", "Камнетёс"], "редкая": ["Склеп", "Камнетёс", "Дровосек", "Фонарь", "Сторож", "Пирс", "Ваза", "Волшебный кролик", "Лилии"], "автомобильная": ["Песок", "Галька", "Машина", "Нефтяная вышка", "Глаз-алмаз", "Цветик", "Валентинка", "Вождь", "Особняк", "Бизнес-центр", "Мостовая"], "туристическая": ["Лилии", "Зомбоящик", "Идол", "Университет", "Волшебный кролик"], "домашняя": ["Клоун", "Университет", "Медвезомби", "Медвежонок", "Медвед", "Ожившая рука", "Замок", "Бригада Элвиса", "Идол", "Зомбоящик", "Шалаш"], "игрушек": ["Клоун", "Медвезомби", "Медвежонок", "Медвед", "Ожившая рука", "Лилии", "Замок", "Бригада Элвиса", "Горгулья"], "елочная": ["Ёлка", "Пирамида Майя", "Снеговик", "Бригада", "Фонтан", "Часовня", "Рука терминатора"], "белого кролика": ["Ёлка", "Снеговик", "Бригада", "Чучело Санты", "Дерево и филин"], "цветов": ["Папоротник", "Повара", "Куст", "Лилии", "Фиалки", "Волшебный кролик", "Пальма", "Японский храм", "Башня", "Ваза", "Ограда", "Скамейка", "Беседка"], "деда мороза": ["Бригада", "Зимний папоротник", "Снежный забор", "Чучело Санты", "Дерево и филин"], "анти-зомби": ["Валентинка", "Вождь", "Сторож", "Особняк", "Букет", "Часовня", "Рука терминатора", "Японский храм", "Ограда", "Кактус", "Снежный куст", "Карусель", "Бассейн", "Пирамида", "Столб", "Фонтан", "Забор", "Лилии"], "брендов": ["Бизнес-центр", "Белый дом", "Фиалки", "Бассейн", "Кладоискатель"], "весенняя": ["Валентинка", "Особняк", "Вождь", "Сторож", "Букет", "Фонтан", "Кладоискатель"], "тинейджерская": ["Японский храм", "Ёлка", "Дуб", "Пальма", "камни"], "компа": ["камни"], "морская": ["Ракета", "Буква Ю", "Буква Р", "Буква А", "камни", "деревья"], "пляжная": ["Ракета", "Буква Ю", "Буква Р", "Буква А", "Ёлка", "Папоротник", "Ограда", "камни", "деревья"], "майя": ["Каменное сердце", "Слоник", "Японский храм", "На остров Майя"], "секретная": ["Каменное сердце", "Мрамор"], "гипер": ["Каменное сердце", "Пальма", "Секвойя", "Японский храм", "Плюшевое сердце", "Мрамор", "На остров Майя"], "президентская": ["Зимний папоротник", "Ледяной забор", "Снежный забор", "Снежное дерево", "Хижина", "Мобильный телефон", "Лавочка в снегу", "Костёр"], "зимняя": ["Ограда", "Снежная башня", "Снежный куст", "Кактус", "Карусель"], "школьная": ["Буква М", "Буква Н", "Буква Р", "Буква Я", "Буква Ш", "Кактус", "Марафонец", "Флаг марафонца"], "японская": ["Буква Е"], "военная": ["Танк", "Рука терминатора", "Марафонец", "Флаг марафонца"], "футбольная": ["Флаг Милана"], "изумрудная": ["Бамбук"]};
+  const norm = (t) => String(t).toLowerCase().replace(/ё/g, 'е').replace('коллекция', '').split(/\s+/).filter(Boolean).join(' ');
+  function digTips() {
+    const names = [], kinds = new Set(), generic = { деревья: 'woodTree', камни: 'stone', грядки: 'seed' };
+    for (const c of new Set([...openTasks('collect').flatMap((t) => t.items), ...partChain().collections])) for (const sp of DIG_SPOTS[norm((IT[c] || {}).name || '')] || []) if (generic[sp]) kinds.add(generic[sp]); else names.push(norm(sp));
+    return { names, kinds };
+  }
+  function wantedItems() { // предметы коллекций, которые попросят незавершённые задания (wanted_collection_items)
+    const done = new Set((S.allMissions || []).filter((q) => q.finished).map((q) => bare(q.item))), out = new Set();
+    for (const [id, m] of Object.entries(needs().missions)) if (!done.has(id)) for (const t of m.tasks) if (t.type === 'collect') for (const c of t.item || []) for (const x of (IT[bare(c)] || {}).items || []) out.add(bare(x));
+    return out;
+  }
+  function soon() { // что просят открытые задания и те, что откроются сразу за ними (Needs.soon)
+    const n = needs(), out = new Set();
+    for (const q of activeMissions()) for (const id of [bare(q.item), ...(n.missions[bare(q.item)].open || [])]) for (const x of n.byMission[id] || []) out.add(x);
+    return out;
+  }
+  function collectionPlan() { // сколько раз какую коллекцию можно обменять без потерь для заданий
+    const cols = items.filter((i) => i.type === 'collection'), have = {}, plan = {};
+    for (const c of cols) have[c.id] = Math.min(...(c.items || [0]).map((x) => S.collectionItems[bare(x)] || 0));
+    for (const q of activeMissions()) for (const t of needs().missions[bare(q.item)].tasks) {
+      const d = (q.tasks || {})[t.id] || {};
+      let left = (t.count || 0) - (d.count || 0);
+      if (t.type !== 'collect' || d.finished) continue;
+      for (const x of t.item || []) { const id = bare(x), n = Math.min(left, (have[id] || 0) - (plan[id] || 0)); if (n > 0) { plan[id] = (plan[id] || 0) + n; left -= n; } }
+    }
+    const keep = soon(); // под далёкие задания не копим: опыт и награды обмена нужны сейчас
+    for (const c of cols) if (have[c.id] > 0 && !keep.has(c.id) && !(c.items || []).some((x) => keep.has(bare(x)))) plan[c.id] = have[c.id];
+    return plan;
+  }
+  function reserve() { // сколько чего держать на складе для открытых заданий и тех, что откроются следом
+    const keep = {}, hold = (x, n) => { keep[bare(x)] = Math.max(keep[bare(x)] || 0, n); }, next = new Set();
+    const scan = (m, prog, open) => { for (const t of m.tasks) {
+      const d = prog[t.id] || {}, left = (t.count || 0) - (d.count || 0), list = t.item || [];
+      if (d.finished || left <= 0 || !list.length) continue;
+      if (t.type === 'cook') for (const g of (needs().recipe[bare(list[0])] || {}).ingridients || []) hold(g.item, (g.count || 1) * left);
+      else if (['giveItems', 'sendGift', 'removeStorageItems'].includes(t.type) && list.length === 1) hold(list[0], left);
+      else if (t.type === 'sell' && !open && list.length <= 5) for (const x of list) hold(x, left);
+    } };
+    for (const q of activeMissions()) { const m = needs().missions[bare(q.item)]; scan(m, q.tasks || {}, true); for (const id of m.open || []) next.add(id); }
+    for (const id of next) if (needs().missions[id]) scan(needs().missions[id], {}, false);
+    return keep;
+  }
+  const profit = (i) => (((IT[bare(i.storageItem)] || {}).sellCoins || 0) - i.buyCoins) * 3600 / i.harvestTime;
+  const seeds = () => [...new Map(items.filter((i) => i.type === 'seed').map((i) => [i.id, i])).values()];
+  // открытые задания, которые сейчас не закрыть: продукт для блюда ещё не по уровню (stuck_missions)
+  function stuckMissions() {
+    const out = new Set(), have = stock();
+    for (const q of activeMissions()) for (const t of needs().missions[bare(q.item)].tasks) {
+      const d = (q.tasks || {})[t.id] || {};
+      if (t.type !== 'cook' || d.finished) continue;
+      for (const g of (needs().recipe[bare((t.item || [])[0])] || {}).ingridients || []) {
+        const s = seeds().filter((i) => bare(i.storageItem) === bare(g.item));
+        if ((have[bare(g.item)] || 0) < (g.count || 1) * ((t.count || 0) - (d.count || 0)) && s.length && s.every((i) => (i.level || 0) > S.level)) out.add(bare(q.item));
+      }
+    }
+    return out;
+  }
+  function pickTasks() {
+    const out = [], stuck = stuckMissions();
+    for (const q of activeMissions()) if (!stuck.has(bare(q.item))) for (const t of needs().missions[bare(q.item)].tasks) {
+      const d = (q.tasks || {})[t.id] || {}, left = (t.count || 0) - (d.count || 0), want = new Set((t.item || []).map(bare));
+      if (t.type !== 'pick' || d.finished || left <= 0) continue;
+      const ids = new Set(seeds().filter((i) => want.has(bare(i.storageItem))).map((i) => i.id));
+      const growing = G.filter((o) => ids.has(bare(o.item))).length;
+      if (ids.size && left > growing) out.push({ seeds: ids, left: left - growing });
+    }
+    // продукты для блюд, которые просят задания; блюдо пропускаем, если чего-то пока не посадить (recipe_tasks)
+    const have = stock();
+    for (const t of openTasks('cook')) {
+      const found = [];
+      let ok = true;
+      for (const g of (needs().recipe[t.items[0]] || {}).ingridients || []) {
+        const ids = new Set(seeds().filter((i) => bare(i.storageItem) === bare(g.item)).map((i) => i.id));
+        const lack = (g.count || 1) * t.left - (have[bare(g.item)] || 0) - G.filter((o) => ids.has(bare(o.item))).length;
+        if (lack <= 0) continue;
+        if (![...ids].some((x) => canBuy(IT[x], Infinity))) { ok = false; break; }
+        found.push({ seeds: ids, left: lack });
+      }
+      if (ok) out.push(...found);
+    }
+    return out;
+  }
+  function achBonus() { // опыт из незакрытых достижений «посадить N» и «собрать N» на одну посадку (achievement_bonus в planner.py)
+    const out = {};
+    for (const q of S.allMissions || []) {
+      if (!String(q.type).startsWith('achievement') || q.finished) continue; // в состоянии игры тип «achievement»
+      const a = IT[bare(q.item)] || {}, xp = (a.achievementPrizes || []).flatMap((b) => b.prizes || []).filter((p) => bare(p.item) === 'XP').reduce((s, p) => s + p.count, 0);
+      for (const t of a.tasks || []) {
+        const d = (q.tasks || {})[t.id] || {}, list = new Set((t.item || []).map(bare));
+        const byCrop = t.type === 'pick' || t.type === 'sell', sown = byCrop ? G.filter((o) => T(o) === 'seed' && list.has(bare((IT[bare(o.item)] || {}).storageItem || ''))).length : 0;
+        if (!xp || d.finished || (d.count || 0) + sown >= t.count) continue; // уже растёт достаточно
+        for (const i of seeds()) if ((t.type === 'buy' && list.has(i.id)) || (byCrop && list.has(bare(i.storageItem)))) out[i.id] = (out[i.id] || 0) + xp / t.count;
+      }
+    }
+    return out;
+  }
+  function chooseSeed(budget, tasks) {
+    const ok = seeds().filter((i) => canBuy(i, budget) && i.harvestTime > 0);
+    const wanted = new Set(tasks.filter((t) => t.left > 0).flatMap((t) => [...t.seeds]));
+    const best = (list, key) => list.reduce((a, b) => { if (!a) return b; const x = key(b), y = key(a); return x[0] > y[0] || (x[0] === y[0] && x[1] > y[1]) ? b : a; }, null);
+    const quest = ok.filter((i) => wanted.has(i.id));
+    // сначала задание, которому осталось меньше всего: короткие закрываются и открывают следующие
+    const left = (i) => Math.min(...tasks.filter((t) => t.left > 0 && t.seeds.has(i.id)).map((t) => t.left));
+    if (quest.length) return best(quest, (i) => [-left(i), profit(i)]);
+    // заданиям ничего не нужно: опыт в час, при равном опыте то, что быстрее окупается
+    const bonus = achBonus();
+    return best(ok.filter((i) => profit(i) > 0), (i) => [((i.xp || 0) + 1 + (bonus[i.id] || 0)) * 3600 / i.harvestTime, profit(i) / i.buyCoins]); // +1: опыт за сам сбор, см. HARVEST_XP в planner.py
+  }
+  // витрина магазина: чего в ней нет, сервер не продаёт (Catalog.sold); грядки продаются и без неё
+  let onSale = null;
+  const sold = (id) => { if (!onSale) onSale = new Set(Object.values(IT.shop || {}).filter(Array.isArray).flat().filter((x) => typeof x === 'string').map(bare)); return !onSale.size || onSale.has(id); };
+  const canBuy = (i, budget) => i && sold(i.id) && !i.buyCash && !i.buyReal && i.buyCoins > 0 && i.buyCoins <= budget && (i.level || 0) <= S.level && !i.startSellingDate && !i.endSellingDate && (!i.locations || i.locations.includes('main'));
+  const rectOf = (o) => { const it = IT[o.item.slice(1)], c = it && it.objAnim && SOC[it.objAnim[o.rotate || 0] || it.objAnim[0]]; return c && c[2] > 0 ? [o.x + c[0], o.y + c[1], c[2], c[3]] : null; };
+  function farSpot() { // свободная клетка 1×1 на основном участке, самая дальняя от грядок
+    if (!home || G.some((o) => !rectOf(o))) return null;
+    const occ = new Set();
+    for (const o of G) { const r = rectOf(o); for (let x = r[0]; x < r[0] + r[2]; x++) for (let y = r[1]; y < r[1] + r[3]; y++) occ.add(x + ',' + y); }
+    const plot = G.find((o) => ['seed', 'slag', 'ground'].includes(T(o)));
+    let best = null;
+    for (let x = 0; x < 128; x++) for (let y = 0; y < 128; y++) {
+      if ((MAP[y >> 1] || [])[x >> 1] !== 1 || occ.has(x + ',' + y)) continue;
+      const d = Math.abs(x - plot.x) + Math.abs(y - plot.y);
+      if (!best || d > best[2]) best = [x, y, d];
+    }
+    return best;
+  }
+
+  function nearSpot(itemId, ax, ay, placed = [], step = 1) { // ближайшее к точке место, куда предмет встаёт целиком
+    const c = SOC[((IT[itemId] || {}).objAnim || [])[0]];
+    if (!home || !c || !(c[2] > 0) || G.some((o) => !rectOf(o))) return null;
+    const occ = new Set();
+    for (const o of [...G, ...placed]) { const r = rectOf(o); for (let x = r[0]; x < r[0] + r[2]; x++) for (let y = r[1]; y < r[1] + r[3]; y++) occ.add(x + ',' + y); }
+    let best = null;
+    for (let x = ((ax % step) + step) % step; x < 128; x += step) for (let y = ((ay % step) + step) % step; y < 128; y += step) {
+      const d = Math.abs(x - ax) + Math.abs(y - ay);
+      if (best && d >= best[2]) continue;
+      let fits = true;
+      for (let i = x + c[0]; fits && i < x + c[0] + c[2]; i++) for (let j = y + c[1]; j < y + c[1] + c[3]; j++) if ((MAP[j >> 1] || [])[i >> 1] !== 1 || occ.has(i + ',' + j)) { fits = false; break; }
+      if (fits) best = [x, y, d];
+    }
+    return best;
+  }
+  const brainCost = (o) => { const it = IT[bare(o.item)] || {}; return !/Grave/.test(it.type || '') || it.haveBrains ? 0 : it.brainsCount || (/Double$/.test(it.type) ? 2 : 1); };
+  // have: постоянные мозги (свои и закопанные соседи); temporary: купленные на время, под наём не считаются
+  const brains = () => ({ have: (S.brainsCount || 0) + (S.burySlots || []).filter((b) => b.user).length, temporary: (S.buyedBrains || []).filter((b) => b.endTime > now()).reduce((a, b) => a + (b.count || 1), 0), used: G.reduce((a, o) => a + brainCost(o), 0) });
+  function hirePlan(budget, placed = [], objId = Math.max(...G.map((o) => o.id)) + 1) { // один работник за цикл: свободный мозг, монеты и цель без работника
+    const b = brains(), taken = new Set(G.map((o) => o.target && o.target.id).filter(Boolean)), options = [];
+    if (b.have - b.used < 1) return null;
+    for (const [w, k] of [['woodGrave', 'woodTree'], ['stoneGrave', 'stone']]) {
+      const offer = items.filter((i) => i.type === w && !i.buyCash && !i.buyReal && i.buyCoins > 0 && (i.level || 0) <= S.level).sort((x, y) => x.buyCoins - y.buyCoins)[0];
+      const team = G.filter((o) => T(o) === w), targets = G.filter((o) => T(o) === k && o.materialCount > 0 && !taken.has(o.id));
+      if (offer && targets.length > team.filter((o) => !(o.target && o.target.id)).length) options.push([team.length, offer, targets[0]]);
+    }
+    for (const [, offer, target] of options.sort((x, y) => x[0] - y[0])) {
+      const spot = budget >= offer.buyCoins && nearSpot(offer.id, target.x, target.y, placed);
+      if (spot) return item('buy', { objId, itemId: offer.id, x: spot[0], y: spot[1] });
+    }
+    return null;
+  }
+
+  // Книги бота свои у каждого игрока: на одном компьютере могут играть двое.
+  let guestDay, guestBook, digStats, asked, playersUrl;
+  // пока своих копок нет, начинаем с замеров 22.12.2026 (предмет: копок, монет, опыта): где копать лучше, видно сразу
+  const DIG_START = { D_IDOL2: [16, 2692, 114], D_TRACK_1_1: [16, 408, 46], D_TRACK_1_4: [13, 261, 30], D_TRACK_1_6: [11, 325, 23], D_POST1: [6, 105, 15], B_MILL: [6, 185, 18], B_LIGHTHOUSE: [6, 114, 18], B_PHONE: [4, 91, 6], B_NYTREE: [4, 109, 12], B_CASTLE: [4, 153, 12], B_ELEFANT_HOUSE: [3, 1664, 9], D_BALLOONS: [3, 72, 7] };
+  const firstDigs = () => Object.fromEntries(Object.entries(DIG_START).map(([k, [tries, coins, xp]]) => [k, { tries, coins, xp, items: {} }]));
+  function openBooks() {
+    const own = (name, old, usual) => {
+      const saved = store.get(name + '.' + user);
+      if (saved !== undefined) return saved;
+      if (store.get('adopted', user) !== user) return usual; // прежние записи уже достались другому игроку
+      try { return JSON.parse(oldKey(old)) ?? usual; } catch (e) { return usual; }
+    };
+    guestDay = own('guests', 'zfGuests', null); guestBook = own('book', 'zfBook', {}); digStats = own('digs', 'zfDigStats', firstDigs());
+    asked = new Set(own('asked', 'zfAsked', []));
+    playersUrl = store.get('players.' + user) ?? ((store.get('adopted', user) === user && oldKey('zfPlayers')) || FIRST_PAGE);
+    store.set('adopted', store.get('adopted', user));
+    store.set('user', user);
+    saveBook(); saveGuests(); keep('digs', digStats); keep('asked', [...asked]);
+  }
+  const keep = (name, value) => store.set(name + '.' + user, value);
+  const saveBook = () => keep('book', guestBook), saveGuests = () => keep('guests', guests());
+  // у кого сегодня уже были и сколько раз копали; новые игровые сутки начинают счёт заново
+  const guests = () => { if (!guestDay || guestDay.day !== mskDay()) guestDay = { day: mskDay(), users: [], digs: 0 }; return guestDay; };
+
+  async function connect() { // свежий ключ со страницы игры и новая сессия
+    const html = await (await request('/play')).text();
+    const m = html.match(/\bflashvars\s*=\s*\{([\s\S]*?)\}\s*;/);
+    if (!m) throw LOGIN();
+    FV = Object.fromEntries([...m[1].matchAll(/(\w+)\s*:\s*("(?:[^"\\]|\\.)*")/g)].map((x) => [x[1], JSON.parse(x[2])]));
+    if (!FV.UID || !FV.auth) throw LOGIN();
+    const who = FV.channelid + '.' + FV.siteid + '.' + FV.UID;
+    if (who !== user) { user = who; friends = null; openBooks(); }
+    if (Date.now() - filesAt > 12 * 3600e3) await loadFiles();
+    key = null; reqId = 1;
+    const t = await go({ type: 'TIME', clientVersion: 1464934649 });
+    reqId = t.time;
+  }
+  async function loadFiles() { // справочник, размеры объектов, карта
+    doing('Загружает справочник игры');
+    items = await (await request('/zombiesp/items', { method: 'POST' })).json();
+    IT = Object.fromEntries(items.map((i) => [i.id, i])); N = null; onSale = null;
+    const R = '/zf/res-sp/', dg = await (await request(R + FV.digestVer + 'digests.txt')).text();
+    const DG = Object.fromEntries(dg.split('\n').filter((l) => l && l[0] !== '!').map((l) => l.trim().split('=')));
+    const res = async (p) => { const i = p.lastIndexOf('/') + 1, buf = await (await request(R + p.slice(0, i) + DG[p] + p.slice(i))).arrayBuffer(); return new Uint8Array(buf)[0] === 0x78 ? inflate(buf) : new Uint8Array(buf); };
+    const soc = await res('res/compositions.soc'), dv = new DataView(soc.buffer), sizes = {}, map = [];
+    let p = 0;
+    const ri = () => { const v = dv.getInt32(p); p += 4; return v; };
+    for (let i = 0, n = ri(); i < n; i++) { let l = ri(), s = ''; while (l-- > 0) s += String.fromCharCode(soc[p++]); p++; const rect = [ri(), ri(), ri(), ri()]; const k = ri(); p += 12 * k; sizes[s] = rect; }
+    const w8 = await res('world.bin'), wd = new DataView(w8.buffer), cols = wd.getInt32(0), rows = wd.getInt32(4);
+    for (let y = 0, q = 8; y < rows; y++) { const row = []; for (let x = 0; x < cols; x++, q += 4) row.push(wd.getInt32(q)); map.push(row); }
+    SOC = sizes; MAP = map; filesAt = Date.now();
+  }
+
+  const openTasks = (type) => activeMissions().flatMap((q) => needs().missions[bare(q.item)].tasks.filter((t) => t.type === type).map((t) => { const d = (q.tasks || {})[t.id] || {}; return { items: (t.item || []).map(bare), left: d.finished ? 0 : (t.count || 0) - (d.count || 0) }; })).filter((t) => t.left > 0);
+  const stock = () => Object.fromEntries(S.storageItems.map((x) => [bare(x.item), x.count]));
+  function missingParts() { // чего не хватает на следующие улучшения (missing_parts)
+    const need = {}, st = stock();
+    for (const o of G) for (const m of (((IT[bare(o.item)] || {}).upgrades || [])[o.level || 0] || {}).materials || []) if (m.item !== '@COINS' && m.item !== '@CASH') need[bare(m.item)] = (need[bare(m.item)] || 0) + m.count;
+    return Object.fromEntries(Object.entries(need).map(([i, n]) => [i, n - (st[i] || 0)]).filter(([, n]) => n > 0));
+  }
+  function partChain() { // деталь → блюдо → редкие продукты → коллекции, которые их дают (part_chain)
+    const st = stock(), lack = missingParts(), seen = new Set(Object.keys(lack)), queue = Object.entries(lack), dishes = {};
+    while (queue.length) {
+      const [it, n] = queue.pop(), r = needs().recipe[it], from = r ? r.ingridients.map((x) => [x.item, x.count || 1]) : [];
+      if (r) dishes[it] = n;
+      for (const o of G) for (const c of (IT[bare(o.item)] || {}).crafts || []) if (bare(c.result) === it && (o.level || 0) >= (c.level || 0) && !c.delayTime) from.push(...(c.materials || []).map((m) => [m.item, m.count]));
+      for (const [p, each] of from) { const id = bare(p), left = each * n - (st[id] || 0); if (left > 0 && !seen.has(id) && id !== 'COINS' && id !== 'CASH') { seen.add(id); queue.push([id, left]); } }
+    }
+    return { dishes, collections: items.filter((i) => i.type === 'collection' && (i.prizes || []).some((p) => seen.has(bare(p.item || '')))).map((i) => i.id) };
+  }
+  function cooks() { // забрать блюда и поставить в очередь те, что просят задания (plan_cooks)
+    const ev = [], have = stock(), graves = G.filter((o) => T(o) === 'cookGrave'), coming = {};
+    for (const g of graves) for (const r of [g.currentRecipe, ...(g.pendingRecipes || [])]) if (r) coming[bare(r)] = (coming[bare(r)] || 0) + 1;
+    const orders = openTasks('cook').map((t) => { const r = needs().recipe[t.items[0]]; return r && { r, left: t.left - (coming[r.id] || 0) }; }).filter(Boolean);
+    for (const [d, n] of Object.entries(partChain().dishes)) { const r = needs().recipe[d]; orders.push({ r, left: n - (coming[r.id] || 0) }); }
+    for (const g of graves) {
+      for (const m of g.materials || []) ev.push(item('pick', { objId: g.id, itemId: bare(m) }));
+      let queued = (g.pendingRecipes || []).length;
+      for (const o of orders) while (o.left > 0 && queued < 2 && o.r.ingridients.every((x) => (have[bare(x.item)] || 0) >= (x.count || 1))) {
+        for (const x of o.r.ingridients) have[bare(x.item)] -= x.count || 1;
+        ev.push(item('cook', { objId: g.id, itemId: o.r.id, extraId: null, repeat: false }));
+        o.left--; queued++;
+      }
+      if (!g.isUp && queued) ev.push(item('start', { objId: g.id })); // очередь сама не начинается
+    }
+    return ev;
+  }
+  function crafts(budget) { // изготовить в своих постройках то, что просят задания (plan_crafts)
+    const ev = [], have = stock();
+    for (const t of openTasks('craftItem')) for (const o of G) for (const c of (IT[bare(o.item)] || {}).crafts || []) {
+      if (!t.items.includes(bare(c.result)) || (o.level || 0) < (c.level || 0) || c.delayTime) continue;
+      const need = Object.fromEntries((c.materials || []).map((m) => [bare(m.item), m.count])), coins = need.COINS || 0;
+      delete need.COINS;
+      while (t.left > 0 && !need.CASH && coins <= budget && Object.entries(need).every(([i, n]) => (have[i] || 0) >= n)) {
+        for (const [i, n] of Object.entries(need)) have[i] -= n;
+        budget -= coins; t.left -= c.resultCount || 1;
+        ev.push(item('craft', { objId: o.id, itemId: c.id }));
+      }
+    }
+    // детали для следующих улучшений, только из лишнего (upgrade_parts)
+    const keep = reserve(), miss = {};
+    for (const o of G) for (const m of (((IT[bare(o.item)] || {}).upgrades || [])[o.level || 0] || {}).materials || []) if (m.item !== '@COINS') miss[bare(m.item)] = (miss[bare(m.item)] || 0) + m.count;
+    for (const [i, n] of Object.entries(miss)) keep[i] = (keep[i] || 0) + n;
+    for (const o of G) for (const c of (IT[bare(o.item)] || {}).crafts || []) {
+      const res = bare(c.result);
+      if (!miss[res] || (o.level || 0) < (c.level || 0) || c.delayTime) continue;
+      const need = Object.fromEntries((c.materials || []).map((m) => [bare(m.item), m.count])), coins = need.COINS || 0;
+      delete need.COINS;
+      while ((have[res] || 0) < miss[res] && !need.CASH && coins <= budget && Object.entries(need).every(([i, n]) => (have[i] || 0) - (keep[i] || 0) >= n)) {
+        for (const [i, n] of Object.entries(need)) have[i] -= n;
+        have[res] = (have[res] || 0) + (c.resultCount || 1); budget -= coins;
+        ev.push(item('craft', { objId: o.id, itemId: c.id }));
+      }
+    }
+    return [ev, budget];
+  }
+  // одна постройка за цикл: что просит купить открытое задание, потом список BUILDINGS (plan_buildings).
+  // Покупка засчитывается, только пока задание открыто, поэтому нужное будущим заданиям заранее не берём.
+  const BUILDINGS = ['B_LIGHTHOUSE', 'B_MILL', 'B_PYRAMID'];
+  function buildingPlan(budget, placed, objId) {
+    const owned = new Set(G.map((o) => bare(o.item))), done = new Set((S.allMissions || []).filter((q) => q.finished).map((q) => bare(q.item))), open = new Set(activeMissions().map((q) => bare(q.item)));
+    const house = (x) => (IT[x] || {}).type === 'building', later = new Set();
+    for (const [id, m] of Object.entries(needs().missions)) if (!done.has(id) && !open.has(id)) for (const t of m.tasks) if (t.type === 'buy' && (t.item || []).length <= 5) (t.item || []).map(bare).filter(house).forEach((x) => later.add(x));
+    const quest = openTasks('buy').filter((t) => t.items.length <= 5).flatMap((t) => t.items.filter(house)), plot = G.find((o) => ['seed', 'slag', 'ground'].includes(T(o))) || { x: 60, y: 60 };
+    quest.sort((a, b) => (IT[a].buyCoins || 0) - (IT[b].buyCoins || 0));
+    for (const id of [...quest, ...BUILDINGS.filter((x) => !owned.has(x) && !later.has(x))]) {
+      const spot = canBuy(IT[id], budget) && nearSpot(id, plot.x, plot.y, placed);
+      if (spot) { say('строю ' + nm(id)); return item('buy', { objId, itemId: id, x: spot[0], y: spot[1] }); }
+    }
+    return null;
+  }
+
+  async function field() { // своя ферма: всё, что включено в настройках
+    await restart();
+    const t = now(), ev = [];
+    let picked = 0;
+    if (on('takeGifts')) for (const g of S.gifts || []) ev.push({ type: 'gift', action: 'applyGift', gift: { id: g.id } });
+    // ежедневный бонус: рулетка раз в сутки, когда наступило dailyBonus.playFrom (plan_daily_bonus)
+    if (on('bonus') && S.dailyBonus && S.dailyBonus.playFrom != null && S.dailyBonus.playFrom <= t) { ev.push({ type: 'dailyBonus', action: 'play' }); say('ежедневный бонус'); }
+    if (on('crops')) for (const o of G) {
+      if (T(o) === 'seed' && o.jobFinishTime <= t) picked += ev.push(item('pick', { objId: o.id }), item('dig', { objId: o.id })) && 1;
+      else if (T(o) === 'slag') ev.push(item('dig', { objId: o.id }));
+    }
+    if (on('workers')) for (const o of G) if (T(o) === 'pickupBox') ev.push(item('pick', { objId: o.id })); // сундуки от срубленных деревьев и камней
+    // закопать соседей-ботов в свободные слоты: каждый даёт мозг (настоящих игроков не трогаем)
+    const buried = new Set((S.burySlots || []).map((x) => x.user).filter(Boolean)), bots = Array.from({ length: 10 }, (_, i) => FV.channelid + '.' + FV.siteid + '.b' + (i + 1)).filter((u) => !buried.has(u));
+    if (on('bury')) (S.burySlots || []).forEach((x, slot) => { if (x.enabled && !x.user && bots.length) ev.push({ type: 'bury', action: 'bury', user: bots.shift(), slot }); });
+    const busy = new Set(G.map((o) => o.target && o.target.id).filter(Boolean));
+    if (on('workers')) for (const g of G.filter((o) => ['woodGrave', 'stoneGrave'].includes(T(o)))) {
+      for (const mat of g.materials || []) ev.push(item('pick', { objId: g.id, itemId: mat.slice(1) }));
+      if (g.jobEndTime > t) continue;
+      const kind = T(g) === 'woodGrave' ? 'woodTree' : 'stone', own = g.target && g.target.id;
+      const c = G.filter((o) => T(o) === kind && o.materialCount > 0 && (o.id === own || !busy.has(o.id)))
+        .sort((a, b) => a.materialCount - b.materialCount || (a.id !== own) - (b.id !== own) || Math.hypot(a.x - g.x, a.y - g.y) - Math.hypot(b.x - g.x, b.y - g.y))[0];
+      if (c) { busy.add(c.id); ev.push(item('gain', { objId: g.id, extraId: c.id })); }
+    }
+    if (on('cook')) ev.push(...cooks());
+    if (on('collections')) for (const [id, n] of Object.entries(collectionPlan())) ev.push(item('collect', { itemId: id, count: n }));
+    if (ev.length) { await take(await act(ev)); await restart(); }
+
+    // урожай, который сами ещё не вырастим (мухоморы, кактусы из коллекций), не продаём: он редкий и нужен для рецептов
+    const crops = new Set(items.filter((i) => i.type === 'seed' && i.storageItem && (i.level || 0) <= S.level).map((i) => i.storageItem));
+    const keep = reserve(); // запас под задания: продукты для блюд, то, что попросят отдать или продать
+    const sell = !on('sellCrops') ? [] : S.storageItems.filter((s) => crops.has(s.item) && s.count > (keep[bare(s.item)] || 0))
+      .map((s) => item('sell', { itemId: bare(s.item), count: s.count - (keep[bare(s.item)] || 0) }));
+    if (on('sellJunk')) {
+      const old = junk();
+      if (old.length) say('продаю украшения с поля: ' + old.map((o) => nm(o.item)).join(', '));
+      sell.push(...old.map((o) => item('sell', { objId: o.id })));
+    }
+    if (sell.length) { await act(sell); await restart(); }
+
+    let budget = S.gameMoney - settings.reserve, planted = 0;
+    const tasks = pickTasks(), buy = [], sownNow = {};
+    if (on('crops')) for (const o of G.filter((x) => x.item === '@GROUND')) {
+      const seed = chooseSeed(budget, tasks);
+      if (!seed) break;
+      for (const t of tasks) if (t.seeds.has(seed.id)) t.left--;
+      budget -= seed.buyCoins; planted++; sownNow[seed.id] = (sownNow[seed.id] || 0) + 1;
+      buy.push(item('buy', { itemId: seed.id, objId: o.id, x: o.x, y: o.y }));
+    }
+    const quest = (S.allMissions || []).find((q) => q.item === '@Q1_1' && !q.finished);
+    const flowers = quest && on('build') && IT.D_FLOWER1 ? 3 - (((quest.tasks || {}).Q1_1_T3 || {}).count || 0) : 0;
+    if (flowers > 0 && budget >= IT.D_FLOWER1.buyCoins + 300 && S.level >= IT.D_FLOWER1.level) { // по одному цветку за цикл
+      const spot = farSpot();
+      if (spot) buy.push(item('buy', { objId: Math.max(...G.map((o) => o.id)) + 1, itemId: 'D_FLOWER1', x: spot[0], y: spot[1] }));
+    }
+    let nextId = Math.max(...G.map((o) => o.id)) + 1 + buy.filter((e) => e.itemId === 'D_FLOWER1').length;
+    const placed = [], plots = G.filter((o) => ['seed', 'slag', 'ground'].includes(T(o))), size = SOC[IT.GROUND.objAnim[0]];
+    // место под постройки, которых ещё нет: грядки его не занимают
+    const held = [];
+    if (on('build')) for (const id of BUILDINGS) if (plots.length && !G.some((o) => bare(o.item) === id)) { const s = nearSpot(id, plots[0].x, plots[0].y, held); if (s) held.push({ item: '@' + id, x: s[0], y: s[1] }); }
+    // новые грядки на сетке имеющихся, потом в любом свободном месте, ближайшие первыми; не больше 20 за цикл и MAX_PLOTS всего
+    if (on('plots') && size) for (let n = Math.min(settings.maxPlots - plots.length, 20); n > 0 && plots.length && !buy.some((e) => e.itemId === 'D_FLOWER1'); n--) {
+      const seed = chooseSeed(budget - IT.GROUND.buyCoins, tasks), at = [plots[0].x, plots[0].y, [...held, ...placed]], spot = seed && (nearSpot('GROUND', ...at, size[2]) || nearSpot('GROUND', ...at, 1));
+      if (!spot) break;
+      for (const t of tasks) if (t.seeds.has(seed.id)) t.left--;
+      budget -= IT.GROUND.buyCoins + seed.buyCoins;
+      placed.push({ item: '@GROUND', x: spot[0], y: spot[1] });
+      buy.push(item('buy', { objId: nextId, itemId: 'GROUND', x: spot[0], y: spot[1] }), item('buy', { itemId: seed.id, objId: nextId++, x: spot[0], y: spot[1] }));
+    }
+    const hire = !on('hire') || buy.some((e) => e.itemId === 'D_FLOWER1') ? null : hirePlan(budget, placed, nextId);
+    if (hire) buy.push(hire);
+    // одно улучшение постройки за цикл, если всё есть на складе и запас под задания цел (plan_upgrade)
+    const have = Object.fromEntries(S.storageItems.map((x) => [bare(x.item), x.count]));
+    if (on('upgrade')) for (const o of G) { // постройки, пристани и мосты
+      const ups = (IT[bare(o.item)] || {}).upgrades || [], next = ups[o.level || 0];
+      if (!next) continue;
+      const need = Object.fromEntries((next.materials || []).map((m) => [bare(m.item), m.count])), coins = need.COINS || 0;
+      delete need.COINS;
+      if (need.CASH || coins > budget || !Object.entries(need).every(([i, n]) => (have[i] || 0) - (keep[i] || 0) >= n)) continue;
+      budget -= coins;
+      buy.push(item('upgrade', { objId: o.id }));
+      say('улучшаю ' + nm(o.item) + ' до ' + ((o.level || 0) + 1) + '-го уровня');
+      break;
+    }
+    const [made, left] = on('craft') ? crafts(budget) : [[], budget];
+    buy.push(...made); budget = left;
+    const house = !on('build') || buy.some((e) => e.itemId === 'D_FLOWER1') ? null : buildingPlan(budget, hire ? [...placed, { item: '@' + hire.itemId, x: hire.x, y: hire.y }] : placed, hire ? nextId + 1 : nextId);
+    if (house) buy.push(house);
+    // подарить со склада то, что просят задания; получатель — сосед-бот (plan_quest_gifts)
+    const inStock = stock();
+    if (on('questGifts')) for (const t of openTasks('sendGift')) if (t.items.length === 1) for (let n = Math.min(t.left, inStock[t.items[0]] || 0); n > 0; n--) buy.push({ type: 'gift', action: 'sendGift', gift: { item: '@' + t.items[0], count: 1, user: FV.channelid + '.' + FV.siteid + '.b1', msg: '' } });
+    if (buy.length) { await act(buy); await restart(); }
+    if (picked) say('собрано грядок: ' + picked);
+    if (planted) say('посажено: ' + Object.entries(sownNow).map(([id, n]) => nm(id) + ' (' + n + ')').join(', '));
+    if (placed.length) say('новых грядок: ' + placed.length);
+    if (hire) say('нанял: ' + nm(hire.itemId));
+    if (on('wishlist')) await wishlist();
+  }
+
+  let friends = null, friendsDay = '';
+  async function friendIds() { // друзья со страницы профиля: у каждого форма «Удалить»; раз в игровые сутки
+    if (friends && friendsDay === mskDay()) return friends;
+    const d = await page('/profile?tab=friends');
+    friends = [...new Set([...d.querySelectorAll('form[action^="/profile/friends/remove"] input[name=id]')].map((f) => f.value))];
+    friendsDay = mskDay();
+    return friends;
+  }
+  // Дружба идёт своим потоком, не дожидаясь игровых кругов. Время следующей заявки хранится в браузере,
+  // поэтому предел (одна в 6,5 с, меньше 10 в минуту) общий для вкладок и переживает перезагрузку.
+  const FRIEND_GAP = 6500, FIRST_PAGE = '/players?sort=id';
+  async function sendForm(f) { // null: просят остановиться, ничего не отправлено
+    while (alive() && store.get('friendNext', 0) > Date.now()) await nap(Math.min(store.get('friendNext', 0) - Date.now(), 18e5) + 20, 'friends');
+    if (!alive()) return null;
+    store.set('friendNext', Date.now() + FRIEND_GAP);
+    const body = new URLSearchParams(), answer = f.getAttribute('action').includes('/answer');
+    for (const i of f.querySelectorAll('input[name]')) body.append(i.name, i.value);
+    if (answer) body.set('accept', '1');
+    const text = await (await request(f.getAttribute('action'), { method: 'POST', body })).text();
+    return answer || text.includes('Заявка в друзья отправлена');
+  }
+  async function friendFlow() {
+    const idOf = (f) => (f.querySelector('input[name=id]') || {}).value;
+    const total = { asked: 0, accepted: 0 };
+    let refused = 0, fresh = 0; // отказы сайта подряд; когда последний раз смотрели новичков
+    while (alive()) {
+      let pause = 6e4;
+      const before = total.asked + total.accepted;
+      try {
+        if (shared.trouble === 'login' || !user) { await nap(5000, 'friends'); continue; } // сначала должна открыться игра
+        if (settings.accept) {
+          for (const f of (await page('/profile?tab=friends')).querySelectorAll('form[action^="/profile/friends/answer"]')) if (settings.accept && (await sendForm(f))) { total.accepted++; friendsDay = ''; }
+          pause = 3e5;
+        }
+        if (settings.invite && alive() && store.get('friendPause', 0) < Date.now()) {
+          friendsDay = ''; // кто-то мог принять нашу заявку: перечитать друзей к следующему кругу
+          pause = 5000;
+          const news = Date.now() - fresh > 2 * 36e5; // раз в два часа первыми зовём только что зарегистрировавшихся
+          if (news) fresh = Date.now();
+          const d = await page(news ? '/players?sort=id-desc' : playersUrl);
+          for (const f of d.querySelectorAll('form[action^="/profile/friends/add"]')) {
+            if (!alive() || !settings.invite || refused >= 3) break;
+            if (asked.has(idOf(f))) continue; // второй раз не зовём: человек мог отказать
+            const ok = await sendForm(f);
+            if (ok === null) break;
+            if (!ok) { refused++; continue; }
+            asked.add(idOf(f)); keep('asked', [...asked]); refused = 0; total.asked++;
+          }
+          if (refused >= 3) { // похоже на предел сайта
+            refused = 0; pause = 6e4;
+            store.set('friendPause', Date.now() + 18e5);
+            say('друзья: сайт не принимает заявки, пауза 30 минут');
+          } else if (!news && alive() && settings.invite) {
+            const next = [...d.querySelectorAll('a')].find((a) => a.textContent.trim().startsWith('Дальше')), href = next ? next.getAttribute('href') : '';
+            playersUrl = href.startsWith('/players') ? href : FIRST_PAGE;
+            keep('players', playersUrl);
+            if (!next) pause = 9e5; // список пройден: новички появятся позже
+          }
+        }
+        if (total.asked + total.accepted > before) say('друзья: отправлено заявок ' + total.asked + ', принято ' + total.accepted);
+      } catch (e) { say('друзья: ' + e.message, true); pause = 3e5; }
+      if (alive()) await nap(pause, 'friends');
+    }
+  }
+  // Книга гостей: кто, когда и чем стучал в наши постройки. Хранится в браузере.
+  // имена и желания игроков: players/getInfo отдаёт карточки пачкой
+  const cards = async (ids) => { const out = []; for (let i = 0; i < ids.length; i += 100) out.push(...(await act([{ type: 'players', action: 'getInfo', players: ids.slice(i, i + 100) }])).flatMap((e) => e.players || [])); return new Map(out.map((p) => [p.id, p])); };
+  // Гости у нас: записать в книгу, принять подарки (дворцы: trick, ёлки: applyNewYearGift), улучшить дворец.
+  async function hostGuests() {
+    if (!on('host')) return;
+    const g = guests(), came = (g.came = g.came || []), b = guestBook, ev = [], met = [];
+    for (const o of G) {
+      const type = T(o), list = (o.users || []).filter((u) => u.id && u.id !== user);
+      if (!['halloweenTower', 'newYearTree'].includes(type)) continue;
+      for (const u of list) {
+        const pack = IT[bare(u.itemId || '')] || {}, count = (u.gift || {}).count || pack.count || 1, paid = (pack.buyCash || 0) > 0 || count > 1;
+        const r = (b[u.id] = b[u.id] || { name: '', days: {}, free: 0, paid: 0, gifts: 0, cash: 0 });
+        r.days[g.day] = (r.days[g.day] || 0) + 1; r[paid ? 'paid' : 'free']++; r.gifts += count; r.cash += pack.buyCash || 0;
+        r.last = Date.now(); r.where = nm(o.item);
+        met.push(u.id);
+        if (!came.includes(u.id)) came.push(u.id);
+        ev.push(type === 'halloweenTower' ? item('trick', { objId: o.id, extraId: u.id, itemId: u.itemId }) : { type: 'newYearTree', action: 'applyNewYearGift', objId: o.id, index: 0 }); // после приёма список сдвигается, поэтому всегда первый
+      }
+    }
+    if (ev.length) {
+      saveBook(); saveGuests(); // сначала запись: после приёма гость из списка пропадает
+      const who = await cards([...new Set(met)]);
+      for (const [id, p] of who) if (b[id]) { b[id].name = p.name || p.short_name || b[id].name; b[id].level = p.level; }
+      saveBook();
+      await take(await act(ev));
+      await restart();
+      say('гости: ' + [...new Set(met)].map((u) => b[u].name || 'игрок').join(', ') + '; принято подарков ' + ev.length);
+    }
+    // уровень дворца стоит tts[уровень] пряников со склада
+    if (on('palace')) for (const o of G.filter((x) => T(x) === 'halloweenTower')) {
+      const it = IT[bare(o.item)], price = (it.tts || [])[o.level || 0], has = (S.storageItems.find((x) => x.item === it.material) || {}).count || 0;
+      if (!price || has < price) continue;
+      await take(await act([item('upgrade', { objId: o.id })]));
+      await restart();
+      const later = G.find((x) => x.id === o.id) || {};
+      say((later.level || 0) > (o.level || 0) ? nm(o.item) + ': уровень ' + later.level : nm(o.item) + ': сервер не принял улучшение');
+    }
+  }
+  // книга гостей по важности: сначала потратившие зомбаксы, потом те, кто ходит чаще
+  const bookRows = (book) => Object.entries(book).map(([id, r]) => ({ id: id.split('.').pop(), ...r, visits: r.free + r.paid, dayCount: Object.keys(r.days).length })).sort((x, y) => y.cash - x.cash || y.paid - x.paid || y.dayCount - x.dayCount || y.gifts - x.gifts);
+  // Бесплатный подарок каждому другу раз в сутки: то, что он сам просит в желаниях, иначе «Мир».
+  async function wishGifts() {
+    if (!on('freeGifts')) return 0;
+    await friendIds();
+    const all = ((IT.FREE_GIFTS || {}).freeGifts || []), t = Date.now(), prefix = user.split('.').slice(0, 2).join('.') + '.';
+    const ok = all.filter((g) => (g.level || 0) <= S.level && !g.mission && (!g.startDate || +g.startDate < t) && (!g.endDate || +g.endDate > t));
+    const sent = (S.freeGiftUsers || []).filter((g) => g.blockedUntil > now()), blocked = new Set(sent.map((g) => g.user));
+    const left = Object.fromEntries(ok.map((g) => [bare(g.item), (g.limit || 1e9) - sent.filter((x) => x.item === g.item).length]));
+    const plain = ok.filter((g) => !g.limit && !g.startDate && !g.endDate).map((g) => bare(g.item)), usual = plain.includes('CR_44') ? 'CR_44' : plain[0];
+    const todo = [...new Set([...Array.from({ length: 10 }, (_, i) => 'b' + (i + 1)), ...friends].map((u) => prefix + u))].filter((u) => !blocked.has(u));
+    if (!usual || !todo.length) return 0;
+    const who = await cards(todo.filter((u) => !/\.b\d+$/.test(u))), packs = {};
+    let pleased = 0;
+    for (const u of todo) {
+      const wish = (((who.get(u) || {}).liteGameState || {}).wishlist || []).filter(Boolean).map((x) => bare(x));
+      const hit = wish.filter((x) => left[x] > 0).sort((x, y) => left[x] - left[y])[0]; // редкое (шишки по лимиту) первым
+      if (hit) { left[hit]--; pleased++; }
+      (packs[hit || usual] = packs[hit || usual] || []).push(u);
+    }
+    const msg = settings.giftMsg;
+    const ev = [];
+    for (const [itemId, users] of Object.entries(packs)) for (let i = 0; i < users.length; i += 20) ev.push({ type: 'gifts', action: 'sendFreeGifts', itemId, userIds: users.slice(i, i + 20), msg });
+    await act(ev);
+    await restart();
+    say('подарки: ' + todo.length + ', по желаниям ' + pleased);
+    return todo.length;
+  }
+  // Ответный стук: к тем, кто стучал к нам (книга гостей), и к друзьям, у кого под ёлкой не было места.
+  // Если сегодня мы у гостя уже постучали, ответ засчитан без повторного визита. Наборы только бесплатные.
+  async function answerKnocks() {
+    if (!on('answer')) return;
+    const g = guests(), H3 = 3 * 36e5;
+    const next = (g.knock = g.knock || {}), answered = (g.answered = g.answered || []);
+    const done = new Set([...(S.remoteTrickTreating || []), ...(S.remoteNewYear || [])].map((e) => e.user));
+    const open = (g.came || []).filter((u) => !answered.includes(u)), already = open.filter((u) => done.has(u));
+    answered.push(...already);
+    const came = new Set(open.filter((u) => !done.has(u)));
+    const todo = [...new Set([...came, ...(on('treats') ? g.users : []).filter((u) => next[u] && next[u] <= Date.now())])];
+    let gifts = 0;
+    for (const u of todo) {
+      if (!alive()) break;
+      const v = (await goTo(u)).find((e) => e.type === 'gameState');
+      if (came.has(u)) answered.push(u);
+      next[u] = 0; // больше сегодня не нужно
+      if (!v) continue;
+      const used = new Set((S.remoteTrickTreating || []).filter((e) => e.user === u).map((e) => bare(e.item)));
+      const trees = new Set((S.remoteNewYear || []).filter((e) => e.user === u).map((e) => String(e.treeId))), ev = [];
+      for (const o of v.gameObjects) {
+        const it = IT[bare(o.item)] || {}, ids = (o.users || []).map((q) => q.id);
+        if (it.type === 'newYearTree' && !ids.includes(user) && !trees.has(String(o.id))) {
+          if (ids.length < (it.placesCount || 99)) { if (treePack(it)) ev.push(item('remoteNewYear', { objId: o.id, itemId: treePack(it) })); }
+          else next[u] = Date.now() + H3; // мест нет: хозяин соберёт пряники, зайдём ещё раз
+        }
+        const pack = it.type === 'halloweenTower' && items.find((i) => i.type === 'bellBox' && i.item === it.material && !i.buyCash && !i.buyCoins && !i.disabled);
+        if (pack && !used.has(pack.id)) { used.add(pack.id); ev.push(item('remoteTrickTreating', { objId: o.id, itemId: pack.id })); }
+      }
+      if (ev.length) { await take(await act(ev)); gifts += ev.length; }
+    }
+    saveGuests();
+    if (!todo.length) return;
+    await goTo(user);
+    await restart();
+    say('ответный стук: зашёл к ' + todo.length + ' (стучали к нам ' + came.size + '), подарков ' + gifts);
+  }
+  async function wishlist() { // пустые слоты желаний: бесплатные подарки, которые задания просят принять (plan_wishlist)
+    const free = new Set(((IT.FREE_GIFTS || {}).freeGifts || []).filter((g) => !g.startDate && !g.endDate && !g.limit && !g.mission).map((g) => bare(g.item)));
+    const have = (S.wishlist || []).map((w) => (w ? bare(w) : null)), want = [], lack = missingParts();
+    for (const q of S.allMissions || []) if (!q.finished && !q.disabled) for (const t of (IT[bare(q.item)] || {}).tasks || []) if (t.type === 'applyGift' && !((q.tasks || {})[t.id] || {}).finished) want.push(...(t.item || []).map(bare));
+    want.push(...Object.entries(lack).sort((a, b) => b[1] - a[1]).map(([i]) => i));
+    // один слот под редкую деталь, которой не хватает меньше всего: друг может подарить её со своего склада
+    const parts = new Set(G.flatMap((o) => ((IT[bare(o.item)] || {}).upgrades || []).flatMap((u) => u.materials || [])).map((m) => bare(m.item)).filter((i) => (IT[i] || {}).type === 'storage' && IT[i].gift && !free.has(i)));
+    const rare = Object.entries(lack).filter(([i]) => parts.has(i)).sort((a, b) => a[1] - b[1]).slice(0, 1).map(([i]) => i);
+    const best = [...[...new Set(want)].filter((x) => free.has(x)).slice(0, have.length - rare.length), ...rare], todo = best.filter((x) => !have.includes(x));
+    const slots = have.map((w, i) => [w, i]).filter(([w]) => !w || ((free.has(w) || parts.has(w)) && !best.includes(w))).sort((a, b) => !!a[0] - !!b[0]).map(([, i]) => i);
+    const ev = todo.slice(0, slots.length).map((itemId, k) => ({ type: 'wishlist', action: 'add', itemId, index: slots[k] }));
+    if (!ev.length) return 0;
+    await act(ev);
+    await restart();
+    say('в желания: ' + ev.map((e) => nm(e.itemId)).join(', '));
+    return ev.length;
+  }
+  // до пяти лучших мест на ферме по ожидаемой добыче: прошлые копки, подсказки игроков,
+  // постройки и украшения чуть впереди (plan_visit)
+  function digSpots(objects) {
+    const pri = { building: 0, decoration: 1, woodTree: 3, stone: 3 }, want = wantedItems(), tips = digTips(), again = {};
+    const tipped = (x) => tips.names.some((n) => norm((IT[bare(x.item)] || {}).name || '').startsWith(n));
+    const value = (x) => {
+      const st = digStats[bare(x.item)] || { tries: 0, coins: 0, xp: 0, items: {} }, found = Object.entries(st.items);
+      const hits = found.filter(([k]) => want.has(k)).reduce((a, [, n]) => a + n, 0);
+      return (10 * hits + st.xp + st.coins / 50 + found.reduce((a, [, n]) => a + n, 0) + 10) / (st.tries + 2) + (tipped(x) ? 4 : tips.kinds.has(T(x)) ? 0.5 : 0) - pri[T(x)];
+    };
+    return objects.filter((x) => T(x) in pri).map((x) => { const n = again[x.item] || 0; again[x.item] = n + 1; return { v: value(x) - n, id: x.id, x: x.x, y: x.y, item: bare(x.item) }; }).sort((a, b) => b.v - a.v).slice(0, 5);
+  }
+  // Копок в день всего 100, а друзей больше двадцати: сначала смотрим все фермы, потом копаем
+  // там, где ожидаемая добыча лучшая. Супер-лопаты идут только на места не хуже среднего.
+  async function digBest(today) {
+    const all = Object.entries(today.plan).flatMap(([u, l]) => l.map((s) => ({ ...s, u }))).sort((a, b) => b.v - a.v);
+    const free = Math.max(0, 100 - today.digs), extra = !on('shovels') ? 0 : (S.storageItems.find((x) => x.item === '@SHOVEL_EXTRA') || {}).count || 0;
+    const pick = [...all.slice(0, free), ...all.slice(free).filter((s) => s.v >= 5).slice(0, extra)], byUser = {};
+    for (const s of pick) (byUser[s.u] = byUser[s.u] || []).push(s);
+    if (pick.length) doing('Копает клады у друзей');
+    for (const [u, spots] of Object.entries(byUser)) {
+      if (!alive()) return; // план сохранён, докопаем после перезапуска
+      const v = (await goTo(u)).find((e) => e.type === 'gameState');
+      const here = v && v.haveTreasure ? spots.filter((s) => v.gameObjects.some((o) => o.id === s.id)) : [];
+      delete today.plan[u];
+      today.digs += here.length;
+      saveGuests();
+      if (!here.length) continue;
+      const rep = await act(here.map((s) => item('remoteDig', { objId: s.id, x: s.x, y: s.y }))), byId = new Map(here.map((s) => [s.id, s]));
+      for (const e of rep) {
+        const dug = sent.get(e.id);
+        if (!dug || dug.action !== 'remoteDig' || e.type !== 'pickup') continue;
+        const it = (byId.get(dug.objId) || {}).item || '?', st = (digStats[it] = digStats[it] || { tries: 0, coins: 0, xp: 0, items: {} });
+        st.tries++;
+        for (const p of e.pickups || []) if (p.type === 'coins' || p.type === 'xp') st[p.type] += p.count || 1; else { const k = bare(p.item || p.id || p.type); st.items[k] = (st.items[k] || 0) + (p.count || 1); }
+      }
+      keep('digs', digStats);
+      sent.clear();
+      await take(rep);
+    }
+    today.plan = {};
+    saveGuests();
+  }
+  // бесплатный набор под ёлку: проверенный пряник или первый бесплатный из списка самой ёлки
+  const treePack = (it) => ['CAKE_PACK_FREE1', ...(it.gifts || []).map(bare)].find((id) => isFree(IT[id]));
+  async function visits() { // раз в игровые сутки: сундуки, клады, бесплатные подарки
+    if (!on('visits')) return 0;
+    const freePack = {};
+    for (const i of items) if (i.type === 'bellBox' && i.item && !i.buyCash && !i.buyCoins && !i.disabled) freePack[i.item] = i.id;
+    const prefix = FV.channelid + '.' + FV.siteid + '.';
+    const today = guests(), users = [...Array.from({ length: 10 }, (_, i) => 'b' + (i + 1)), ...(await friendIds())].map((u) => prefix + u).filter((u) => !today.users.includes(u));
+    today.plan = (on('digs') && today.plan) || {}; today.knock = today.knock || {};
+    if (!users.length && !Object.keys(today.plan).length) return 0;
+    const start = today.digs;
+    let seen = 0;
+    for (const u of users) {
+      if (!alive()) break;
+      doing('Обходит друзей и соседей: ' + ++seen + ' из ' + users.length);
+      const v = (await goTo(u)).find((e) => e.type === 'gameState');
+      today.users.push(u);
+      if (!v) { saveGuests(); continue; }
+      const o = v.gameObjects, ev = !on('boxes') ? [] : o.filter((x) => T(x) === 'pickupBox').map((x) => item('pick', { objId: x.id }));
+      if (on('digs') && v.haveTreasure && !v.isAway) { const spots = digSpots(o); if (spots.length) today.plan[u] = spots; }
+      if (on('treats')) {
+        const used = new Set((S.remoteTrickTreating || []).filter((e) => e.user === u).map((e) => e.item.slice(1)));
+        const trees = new Set((S.remoteNewYear || []).filter((e) => e.user === u).map((e) => String(e.treeId)));
+        for (const x of o) {
+          const it = IT[x.item.slice(1)] || {}, guests = (x.users || []).map((q) => q.id);
+          if (it.type === 'newYearTree' && guests.length < (it.placesCount || 99) && !guests.includes(user) && !trees.has(String(x.id)) && treePack(it)) ev.push(item('remoteNewYear', { objId: x.id, itemId: treePack(it) }));
+          const pack = it.type === 'halloweenTower' && freePack[it.material];
+          if (pack && !used.has(pack)) { used.add(pack); ev.push(item('remoteTrickTreating', { objId: x.id, itemId: pack })); }
+        }
+      }
+      // удобрить плодовое дерево друга (раз в день у каждого; дерево сервер выбирает сам)
+      if (on('fertilize') && o.some((x) => x.fertilized === false) && !(S.remoteFertilizeFruitTree || []).some((e) => e.user === u)) ev.push({ type: 'item', action: 'remoteFertilizeFruitTree' });
+      // под ёлкой нет места: зайдём ещё раз через 3 часа; остальных сегодня больше не беспокоим
+      today.knock[u] = o.some((x) => { const it = IT[bare(x.item)] || {}, ids = (x.users || []).map((q) => q.id); return it.type === 'newYearTree' && ids.length >= (it.placesCount || 99) && !ids.includes(user) && !(S.remoteNewYear || []).some((q) => q.user === u && String(q.treeId) === String(x.id)); }) ? Date.now() + 3 * 36e5 : 0;
+      if (ev.length) await take(await act(ev));
+      saveGuests();
+    }
+    if (alive() && on('digs')) await digBest(today);
+    await goTo(user); // домой
+    say('обошёл друзей и соседей: ' + seen + (today.digs > start ? ', копок ' + (today.digs - start) : ''));
+    return seen + today.digs - start;
+  }
+
+  const nm = (id) => (IT[bare(id)] || {}).name || bare(id);
+  // мусор: дешёвые украшения, которые не нужны заданиям и которые можно купить заново за монеты
+  const junk = () => { const keepIds = later(); return G.filter((o) => { const it = IT[bare(o.item)] || {}; return it.type === 'decoration' && it.sellCoins > 0 && it.sellCoins <= settings.junkPrice && !keepIds.has(it.id) && canBuy(it, Infinity); }); };
+
+  // ---------------------------------------------------------------- управление
+
+  const channel = 'BroadcastChannel' in window ? new BroadcastChannel('autozf') : null;
+  const tell = (message) => { if (channel) channel.postMessage(message); };
+  const MINUTE = 60e3;
+  let strikes = 0, connected = 0, screenedAt = 0;
+
+  async function open() { // открыть игровую сессию, если её нет
+    if (key === null || Date.now() - connected > 12 * 60 * MINUTE) { doing('Открывает игру'); await connect(); connected = Date.now(); }
+    await restart();
+  }
+  function trouble(e, again) { // запомнить беду человеческими словами и сказать, сколько ждать
+    key = null;
+    const kind = e instanceof Trouble ? e.kind : 'bug';
+    if (kind === 'bug') console.error('autoZF:', e);
+    shared.trouble = kind;
+    if (kind === 'other') {
+      const soon = Date.now() - screenedAt < MINUTE; // это была наша же вкладка с игрой, её уже закрыли
+      shared.problem = 'Игра открыта в другом окне. Сервер пускает только одно' + (again ? ', поэтому autoZF подождёт и попробует снова.' : ': закройте игру и повторите.');
+      if (!soon || !again) say('игра открыта в другом окне' + (again ? ', жду 15 минут' : ''));
+      return soon ? 5000 : 15 * MINUTE;
+    }
+    if (kind === 'login') {
+      shared.problem = 'Вы не вошли на сайт. Войдите' + (again ? ', и autoZF продолжит сам.' : ' и повторите.');
+      say('вход на сайт не выполнен', true);
+      return 5 * MINUTE;
+    }
+    strikes++;
+    const enough = again && strikes >= 20; // дальше без человека не разобраться
+    if (enough) store.set('on', false);
+    shared.problem = kind === 'bug' ? 'Внутренняя ошибка autoZF: ' + e.message : e.message;
+    say(shared.problem + (enough ? ' Много ошибок подряд, останавливаюсь.' : again ? ' Попробую снова.' : ''), true);
+    return Math.min(strikes, 15) * MINUTE;
+  }
+  async function full() { // полный круг; возвращает, сколько ждать следующего
+    await open();
+    const before = shared.me;
+    doing('Работает на ферме');
+    await field(); // сначала своя ферма: обход друзей долгий, урожай не ждёт
+    if (alive()) { doing('Встречает гостей'); await hostGuests(); await answerKnocks(); }
+    if (alive()) { doing('Раздаёт подарки'); await wishGifts(); }
+    if (alive()) await visits(); // только те, у кого сегодня ещё не были: новые друзья попадают сюда сразу
+    await restart();
+    strikes = 0; shared.cycles++;
+    // пока обходили друзей, урожай мог созреть: тогда следующий круг через минуту
+    const t = now(), ripe = settings.crops && G.some((o) => T(o) === 'seed' && o.jobFinishTime <= t);
+    const times = ripe ? [t] : G.map((o) => o.jobFinishTime || o.jobEndTime).filter((x) => x > t), signed = (n) => (n >= 0 ? '+' : '−') + Math.abs(n).toLocaleString('ru');
+    say('круг закончен: опыт ' + signed(S.experience - before.xp) + ', монеты ' + signed(S.gameMoney - before.coins));
+    return Math.min(Math.max((times.length ? Math.min(...times) - t : 15 * MINUTE) + 5e3, MINUTE), 15 * MINUTE);
+  }
+
+  // Отдельные действия с кнопок. Кнопка разрешает своё, даже если в настройках оно выключено.
+  const TASKS = {
+    round: ['Один круг', 'Всё, что включено на вкладке «Что делать», один раз.', full],
+    farm: ['Собрать и посадить', 'Только грядки: урожай, продажа лишнего, посадка.', async () => { mask = (k) => k === 'crops' || (k === 'sellCrops' && settings.sellCrops); await open(); doing('Собирает и сажает'); await field(); }],
+    visits: ['Обойти друзей', 'Всех, у кого сегодня ещё не были: сундуки, клады, бесплатные подарки.', async () => { mask = (k) => k === 'visits' || settings[k]; await open(); if (!(await visits())) say('сегодня уже у всех были'); }],
+    guests: ['Принять гостей и зайти в ответ', 'Забрать их подарки и положить бесплатный в ответ.', async () => { mask = (k) => k === 'host' || k === 'answer' || settings[k]; await open(); doing('Встречает гостей'); await hostGuests(); await answerKnocks(); }],
+    gifts: ['Раздать подарки', 'Бесплатный подарок каждому другу, кому сегодня ещё не дарили.', async () => { mask = (k) => k === 'freeGifts' || settings[k]; await open(); doing('Раздаёт подарки'); if (!(await wishGifts())) say('сегодня подарки уже получили все'); }],
+  };
+  async function perform(name) {
+    const [title, , run] = TASKS[name];
+    cancelled = false; shared.task = name;
+    say('начато: ' + title.toLowerCase());
+    try { await run(); if (!shared.trouble) say('закончено: ' + title.toLowerCase()); } catch (e) { trouble(e, false); } finally { mask = null; cancelled = false; shared.task = ''; doing(''); }
+  }
+  let pending = ''; // действие, которое ждёт конца круга
+
+  function begin() { // эта вкладка берёт работу на себя
+    shared = { ...EMPTY, ...store.get('state', {}), active: true, trouble: '', problem: '', task: '', phase: '', nextAt: 0 };
+    mine = true; cancelled = false;
+    user = ''; key = null; // пока работала другая вкладка, записи могли измениться: перечитать их при входе
+    publish(true);
+  }
+  function finish() {
+    Object.assign(shared, { active: false, phase: '', nextAt: 0, task: '' });
+    publish(true);
+    mine = false;
+    draw();
+  }
+  // Работает только одна вкладка: та, что держит замок. Остальные ждут очереди и показывают состояние.
+  let waiting = null;
+  async function lead() {
+    if (waiting || !wanted() || !navigator.locks) return;
+    waiting = new AbortController();
+    try { await navigator.locks.request('autozf', { signal: waiting.signal }, loop); } catch (e) { if (e.name !== 'AbortError') console.error('autoZF:', e); }
+    waiting = null;
+    if (wanted()) lead(); // пока заканчивали, кнопку нажали снова
+  }
+  async function loop() {
+    if (!wanted()) return;
+    begin(); strikes = 0;
+    const beat = setInterval(() => publish(true), 60e3);
+    const flow = friendFlow();
+    while (alive()) {
+      if (pending) { const name = pending; pending = ''; await perform(name); if (!alive()) break; }
+      let delay;
+      try { delay = await full(); } catch (e) { delay = trouble(e, true); }
+      if (!alive() || pending) continue;
+      shared.phase = ''; shared.nextAt = Date.now() + delay;
+      publish();
+      await nap(delay, 'loop');
+    }
+    wake();
+    await flow;
+    clearInterval(beat);
+    say('остановлено');
+    finish();
+  }
+  function start() {
+    if (siteWarning()) return;
+    store.set('state', { ...EMPTY, log: (store.get('state', EMPTY).log || []) }); // новый сеанс: прирост считаем заново
+    store.set('on', true);
+    if (!working()) shared = { ...EMPTY, ...store.get('state', {}) };
+    react();
+  }
+  function stop() { store.set('on', false); react(); }
+  function react() { // «включено» поменяли здесь или в другой вкладке
+    if (wanted()) { takeOver(); lead(); } else { if (waiting && !mine) waiting.abort(); wake(); }
+    draw();
+  }
+  async function command(name) {
+    if (!(name in TASKS) || shared.task || pending) return;
+    if (mine && waiting) { pending = name; wake('loop'); draw(); return; }
+    if (wanted()) { tell({ command: name }); return; }
+    if (siteWarning()) return;
+    takeOver();
+    await navigator.locks.request('autozf', { ifAvailable: true }, async (lock) => {
+      if (!lock) return;
+      store.set('state', { ...store.get('state', EMPTY), base: null, cycles: 0 }); // прирост только за это действие
+      begin();
+      await perform(name);
+      finish();
+    });
+  }
+  const resume = () => { if (mine) wake('loop'); else tell({ resume: true }); }; // «Продолжить сейчас»
+  const cancel = () => { if (mine) { cancelled = true; wake(); } else tell({ cancel: true }); };
+  if (channel) channel.onmessage = ({ data }) => {
+    if (data.screened) { screenedAt = Date.now(); if (mine && shared.trouble === 'other') wake('loop'); }
+    if (!mine) return;
+    if (data.command) command(data.command);
+    if (data.resume) resume();
+    if (data.cancel) cancel();
+  };
+  addEventListener('storage', (e) => {
+    if (e.key === 'autozf.on') react();
+    else if (e.key === 'autozf.settings') { readSettings(); wake('friends'); drawSettings(); }
+    else if (e.key === 'autozf.state' && !mine) { shared = { ...EMPTY, ...store.get('state', {}) }; if (working()) takeOver(); draw(); }
+  });
+  addEventListener('pagehide', () => { if (mine) { shared.active = false; shared.phase = ''; shared.nextAt = 0; clearTimeout(publishTimer); store.set('state', shared); } });
+
+  // ---------------------------------------------------------------- страница игры
+
+  const onPlay = /^\/play\/?$/.test(location.pathname);
+  let screen = null, blocked = false;
+  const WARNING = '.play-other #playclienth'; // надпись сайта «Обнаружен сторонний скрипт»
+  function siteWarning() { // сайт против: останавливаемся и ничего не прячем
+    const mark = document.querySelector(WARNING);
+    if (!mark || !mark.getClientRects().length) return false;
+    if (!blocked) { blocked = true; if (wanted()) store.set('on', false); if (screen) { screen.disconnect(); screen = null; } react(); }
+    return true;
+  }
+  if (onPlay) setInterval(siteWarning, 3000);
+  // Игра и autoZF не могут работать одновременно: на /play вместо игры показываем ход работы.
+  function takeOver() {
+    if (!onPlay || screen || siteWarning()) return;
+    document.body.replaceChildren();
+    screen = new MutationObserver((changes) => {
+      if (siteWarning()) return;
+      for (const c of changes) for (const n of c.addedNodes) if (n.parentNode === document.body && !(n.nodeType === 1 && (n.matches(WARNING) || n.querySelector(WARNING)))) n.remove(); // игра могла догрузиться
+    });
+    screen.observe(document.body, { childList: true });
+    tell({ screened: true });
+    screenedAt = Date.now();
+    draw();
+  }
+  async function playMyself() { // дождаться, пока autoZF отпустит игру, и загрузить её заново
+    cancel(); stop();
+    const go = () => { store.set('state', { ...store.get('state', EMPTY), active: false }); location.reload(); };
+    setTimeout(go, 20e3);
+    if (navigator.locks) await navigator.locks.request('autozf', go); else go();
+  }
+
+  // ---------------------------------------------------------------- интерфейс
+
+  // Всё собирается через DOM: чужие строки (имена игроков) попадают на страницу только как текст.
+  function h(tag, props = {}, ...children) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(props)) if (k in el && k !== 'role') el[k] = v; else el.setAttribute(k, v);
+    el.append(...children.filter((c) => c != null));
+    return el;
+  }
+  const num = (n) => Math.round(n).toLocaleString('ru');
+  const plus = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + num(Math.abs(n));
+  const clock = (t) => new Date(t).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
+  const left = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+  const plural = (n, one, few, many) => n + ' ' + (n % 10 === 1 && n % 100 !== 11 ? one : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? few : many);
+
+  const CSS = `
+    :host { all: initial; }
+    * { box-sizing: border-box; }
+    .root {
+      --bg: #fbfbf8; --card: #f0f1ea; --line: #d9dbd0; --text: #23281f; --soft: #5f6758; --main: #3c6b3a; --onmain: #fff;
+      --warnbg: #f8ecd2; --warn: #7a4b00; --off: #a4aa9b;
+      font: 15px/1.45 system-ui, "Segoe UI", Roboto, sans-serif; color: var(--text); color-scheme: light;
+    }
+    @media (prefers-color-scheme: dark) { .root {
+      --bg: #1b1f19; --card: #252a22; --line: #3a4135; --text: #e7eae1; --soft: #a5ad9b; --main: #97c98a; --onmain: #14210f;
+      --warnbg: #3b2f17; --warn: #f0cd8c; --off: #6d7566; color-scheme: dark;
+    } }
+    [hidden] { display: none !important; }
+    button, input { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    button:disabled { cursor: default; opacity: .5; }
+    :focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
+    a { color: var(--main); }
+    h2 { font-size: 20px; line-height: 1.25; margin: 0; }
+    h3 { font-size: 15px; margin: 0 0 4px; }
+    p { margin: 0; }
+    .soft { color: var(--soft); font-size: 13px; }
+
+    .pill { position: fixed; right: 14px; bottom: 14px; z-index: 2147483646; display: flex; align-items: center; gap: 8px; min-height: 40px;
+      padding: 0 16px; border: 1px solid var(--line); border-radius: 20px; background: var(--bg); color: var(--text); font-weight: 600; box-shadow: 0 2px 10px rgb(0 0 0 / .18); }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--off); flex: none; }
+    .dot.on { background: var(--main); } .dot.bad { background: #d08a1d; }
+
+    .panel { position: fixed; top: 0; right: 0; bottom: 0; z-index: 2147483647; width: min(430px, 100vw); display: flex; flex-direction: column;
+      background: var(--bg); color: var(--text); border-left: 1px solid var(--line); box-shadow: -6px 0 24px rgb(0 0 0 / .18); }
+    .top { display: flex; align-items: center; justify-content: space-between; padding: 12px 12px 8px 20px; }
+    .top b { font-size: 17px; }
+    .close { border: 0; background: none; padding: 8px 10px; border-radius: 8px; color: var(--soft); }
+    .close:hover { background: var(--card); }
+    .tabs { display: flex; padding: 0 12px; border-bottom: 1px solid var(--line); }
+    .tabs button { flex: 1 1 auto; border: 0; background: none; padding: 10px 6px; color: var(--soft); border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
+    .tabs button[aria-selected=true] { color: var(--text); font-weight: 600; border-color: var(--main); }
+    .body { flex: 1; min-height: 0; overflow: auto; padding: 20px; overscroll-behavior: contain; }
+
+    .home { display: flex; flex-direction: column; gap: 16px; }
+    .big { width: 100%; min-height: 52px; border-radius: 12px; border: 1px solid var(--main); background: var(--main); color: var(--onmain); font-size: 17px; font-weight: 600; }
+    .big.stop { background: none; color: var(--text); border-color: var(--off); }
+    .second { min-height: 40px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); }
+    .note { padding: 12px 14px; border-radius: 10px; background: var(--warnbg); color: var(--warn); display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+    .note a { color: inherit; font-weight: 600; }
+    .stats { display: grid; grid-template-columns: repeat(3, 1fr); margin: 0; border: 1px solid var(--line); border-radius: 12px; }
+    .stats div { padding: 12px 14px; min-width: 0; } .stats div + div { border-left: 1px solid var(--line); }
+    .stats dt { color: var(--soft); font-size: 13px; }
+    .stats dd { margin: 0; font-size: 19px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .stats .gain { font-size: 13px; font-weight: 400; color: var(--soft); min-height: 19px; }
+    .stats .gain.up { color: var(--main); }
+    .log { list-style: none; margin: 6px 0 0; padding: 0; font-size: 14px; }
+    .log li { display: grid; grid-template-columns: 46px 1fr; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+    .log time { color: var(--soft); font-variant-numeric: tabular-nums; } .log .bad { color: var(--warn); }
+
+    .group { border: 0; padding: 0; margin: 0 0 24px; min-width: 0; }
+    .group legend { font-weight: 600; font-size: 16px; padding: 0 0 4px; }
+    .opt { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 0; border-top: 1px solid var(--line); }
+    .opt > span { min-width: 0; } .opt .soft { display: block; } .opt .warn { color: var(--warn); }
+    .opt input[type=checkbox] { appearance: none; flex: none; width: 42px; height: 24px; margin: 0; border-radius: 12px; background: var(--off); position: relative; cursor: pointer; transition: background .15s; }
+    .opt input[type=checkbox]::after { content: ""; position: absolute; left: 3px; top: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform .15s; }
+    .opt input[type=checkbox]:checked { background: var(--main); } .opt input[type=checkbox]:checked::after { transform: translateX(18px); }
+    .opt input:not([type=checkbox]) { flex: none; width: 104px; min-height: 36px; padding: 0 10px; border: 1px solid var(--off); border-radius: 8px; background: var(--bg); }
+    .opt.wide { flex-direction: column; align-items: stretch; gap: 8px; } .opt.wide input { width: 100% !important; }
+    .task { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding: 14px 0; border-top: 1px solid var(--line); }
+    .guest { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+    .guest > div { min-width: 0; } .guest .cash { flex: none; font-weight: 600; }
+    .foot { margin-top: 20px; } .stats + p { margin-top: 6px; }
+    .stack { display: flex; flex-direction: column; gap: 14px; margin-bottom: 20px; }
+
+    .screen { position: fixed; inset: 0; z-index: 2147483645; overflow: auto; background: var(--bg); }
+    .screen > div { max-width: 560px; margin: 0 auto; padding: 40px 20px 60px; display: flex; flex-direction: column; gap: 20px; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; }
+    @media (max-width: 480px) { .body { padding: 16px; } .stats dd { font-size: 17px; } .stats div { padding: 10px; } .screen > div { padding-top: 24px; } }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  `;
+
+  const views = []; // всё, что перерисовывается при смене состояния
+  function homeView(onScreen) { // главная: одна и та же в панели и вместо игры на /play
+    const title = h('h2'), sub = h('p', { className: 'soft' }), big = h('button', { type: 'button' });
+    const note = h('div', { className: 'note', role: 'status' }), noteText = h('p'), again = h('button', { type: 'button', className: 'second', textContent: 'Продолжить сейчас', onclick: resume });
+    const enter = h('a', { href: '/login', textContent: 'Войти на сайт' });
+    note.append(noteText, enter, again);
+    const cell = (name) => { const value = h('dd'), gain = h('dd', { className: 'gain' }); return { name, value, gain, el: h('div', {}, h('dt', { textContent: name }), value, gain) }; };
+    const level = cell('Уровень'), xp = cell('Опыт'), coins = cell('Монеты');
+    const stats = h('dl', { className: 'stats' }, level.el, xp.el, coins.el), session = h('p', { className: 'soft' });
+    const list = h('ol', { className: 'log' }), journal = h('section', {}, h('h3', { textContent: 'Журнал' }), list);
+    const mySelf = h('button', { type: 'button', className: 'second', onclick: () => { mySelf.disabled = true; mySelf.textContent = 'Открываю игру'; playMyself(); } });
+    const el = h('div', { className: 'home' }, h('div', {}, title, sub), note, big, onScreen ? h('div', { className: 'row' }, mySelf, h('button', { type: 'button', className: 'second', textContent: 'Настройки', onclick: () => show('settings') })) : null, h('div', {}, stats, session), journal);
+    big.onclick = () => { if (wanted()) stop(); else if (working()) cancel(); else start(); };
+    let drawn = '';
+    views.push(() => {
+      const busy = working(), run = wanted(), bad = shared.problem;
+      const task = shared.task && TASKS[shared.task] ? TASKS[shared.task][0] : '';
+      title.textContent = blocked ? 'Остановлен сайтом' : !busy ? (run ? 'Запускается' : 'Не запущен') : !run && !task ? 'Останавливается' : shared.trouble === 'other' ? 'Ждёт, пока игра закроется' : shared.trouble === 'login' ? 'Ждёт входа на сайт' : task || (shared.nextAt ? 'Ждёт следующего круга' : 'Играет');
+      sub.textContent = !busy ? (run ? 'Подключается к игре.' : 'Нажмите «Запустить», остальное autoZF сделает сам.') : shared.nextAt ? 'Продолжит через ' + left(shared.nextAt - Date.now()) : shared.phase || 'Подключается к игре';
+      big.textContent = busy && !run && !task ? 'Останавливается' : run || busy ? 'Остановить' : 'Запустить';
+      big.className = run || busy ? 'big stop' : 'big';
+      big.disabled = blocked || !navigator.locks || (busy && !run && (!task || cancelled));
+      note.hidden = !bad && !blocked && navigator.locks;
+      noteText.textContent = !navigator.locks ? 'Браузер устарел: обновите его, чтобы autoZF заработал.' : blocked ? 'Сайт сообщил о стороннем скрипте, поэтому autoZF ничего не делает. Напишите в поддержку игры. Чтобы играть самому, выключите autoZF в Tampermonkey и обновите страницу.' : bad;
+      enter.hidden = shared.trouble !== 'login'; again.hidden = !(busy && run && shared.trouble && shared.nextAt);
+      mySelf.textContent = mySelf.disabled ? mySelf.textContent : run || busy ? 'Остановить и играть самому' : 'Играть самому';
+      const me = shared.me, base = shared.base;
+      stats.hidden = session.hidden = !me;
+      if (me) for (const [c, k] of [[level, 'level'], [xp, 'xp'], [coins, 'coins']]) {
+        const gain = base ? me[k] - base[k] : 0;
+        c.value.textContent = num(me[k]); c.gain.textContent = gain ? plus(gain) : ''; c.gain.className = gain > 0 ? 'gain up' : 'gain';
+      }
+      if (base) session.textContent = 'Прирост за сеанс, с ' + new Date(base.at).toLocaleString('ru', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) + '. ' + (shared.cycles ? 'Кругов: ' + shared.cycles + '.' : '');
+      const mark = shared.log.length + ':' + (shared.log.at(-1) || {}).t;
+      journal.hidden = !shared.log.length;
+      if (mark !== drawn) { drawn = mark; list.replaceChildren(...shared.log.slice(-60).reverse().map((line) => h('li', {}, h('time', { textContent: clock(line.t) }), h('span', { className: line.bad ? 'bad' : '', textContent: line.text })))); }
+    });
+    return el;
+  }
+
+  const fields = {};
+  function settingsView() {
+    const el = h('div', {}), change = (name, value) => { readSettings(); settings[name] = cleaned(name, value); saveSettings(); wake('friends'); drawSettings(); };
+    el.append(h('div', { className: 'stack' }, h('p', { className: 'soft', textContent: 'Уже включено рекомендуемое. Изменения сохраняются сразу и действуют со следующего шага.' }), h('div', {}, h('button', { type: 'button', className: 'second', textContent: 'Вернуть рекомендуемое', onclick: () => { settings = { ...DEFAULTS, giftMsg: settings.giftMsg }; saveSettings(); drawSettings(); } }))));
+    for (const [title, list] of GROUPS) el.append(h('fieldset', { className: 'group' }, h('legend', { textContent: title }), ...list.map(([name, label, hint, usual, extra = {}]) => {
+      const kind = typeof usual, input = h('input', kind === 'boolean' ? { type: 'checkbox' } : kind === 'number' ? { type: 'number', min: String(extra.min), max: String(extra.max) } : { type: 'text', maxLength: extra.max });
+      input.name = name;
+      input.onchange = () => change(name, kind === 'boolean' ? input.checked : input.value);
+      fields[name] = input;
+      return h('label', { className: kind === 'string' ? 'opt wide' : 'opt' }, h('span', {}, label, hint ? h('span', { className: extra.danger ? 'soft warn' : 'soft', textContent: hint }) : null), input);
+    })));
+    return el;
+  }
+  function drawSettings() { for (const [name, input] of Object.entries(fields)) if (input.type === 'checkbox') input.checked = settings[name]; else input.value = settings[name]; }
+
+  function tasksView() {
+    const buttons = Object.entries(TASKS).map(([name, [title, hint]]) => { const b = h('button', { type: 'button', className: 'second', textContent: title, onclick: () => { command(name); if (!onPlay) show('home'); } }); b.dataset.task = name; return h('div', { className: 'task' }, b, h('p', { className: 'soft', textContent: hint })); });
+    const hint = h('p', { className: 'soft' });
+    views.push(() => { const no = blocked || !!shared.task && working() || !!pending; for (const b of buttons) b.firstChild.disabled = no; hint.textContent = working() && wanted() ? 'autoZF сейчас играет. Выбранное действие он выполнит, когда закончит текущий круг.' : 'Разовые действия, без запуска постоянной игры.'; });
+    return h('div', {}, h('div', { className: 'stack' }, hint), ...buttons);
+  }
+
+  function guestsView() {
+    const el = h('div', {});
+    views.push(() => {
+      if (el.closest('[hidden]')) return;
+      const rows = bookRows(store.get('book.' + store.get('user', ''), {}));
+      const mark = JSON.stringify(rows);
+      if (el.dataset.mark === String(mark.length) + mark.slice(-40)) return;
+      el.dataset.mark = String(mark.length) + mark.slice(-40);
+      el.replaceChildren(h('p', { className: 'soft', textContent: rows.length ? 'Кто оставлял подарки в ваших праздничных постройках. Сначала те, кто потратил на вас зомбаксы.' : 'Здесь появятся игроки, которые оставят подарки в ваших праздничных постройках.' }), h('div', { className: 'foot' }, ...rows.map((r) => h('div', { className: 'guest' },
+        h('div', {}, h('a', { href: '/players/' + encodeURIComponent(r.id), target: '_blank', rel: 'noopener', textContent: r.name || 'Игрок без имени' }),
+          h('p', { className: 'soft', textContent: [plural(r.dayCount, 'день', 'дня', 'дней'), plural(r.gifts, 'подарок', 'подарка', 'подарков'), r.last ? 'последний раз ' + new Date(r.last).toLocaleDateString('ru') : ''].filter(Boolean).join(', ') })),
+        r.cash ? h('div', { className: 'cash', textContent: plural(r.cash, 'зомбакс', 'зомбакса', 'зомбаксов') }) : null))));
+    });
+    return el;
+  }
+
+  const host = h('div', { id: 'autozf' }), shadow = host.attachShadow({ mode: 'open' }), root = h('div', { className: 'root', lang: 'ru' });
+  const sheet = new CSSStyleSheet(); // не тег style: его мог бы запретить сайт
+  sheet.replaceSync(CSS);
+  shadow.adoptedStyleSheets = [sheet];
+  shadow.append(root);
+
+  const dot = h('span', { className: 'dot' }), pillText = h('span');
+  const pill = h('button', { type: 'button', className: 'pill', onclick: () => show() }, dot, pillText);
+  const TABS = { home: ['Главная', homeView(false)], settings: ['Что делать', settingsView()], tasks: ['Действия', tasksView()], guests: ['Гости', guestsView()] };
+  const tabs = h('div', { className: 'tabs', role: 'tablist' }), body = h('div', { className: 'body' });
+  for (const [name, [title, view]] of Object.entries(TABS)) {
+    const tab = h('button', { type: 'button', role: 'tab', id: 'tab-' + name, textContent: title, onclick: () => show(name) });
+    tab.setAttribute('aria-controls', 'view-' + name);
+    tab.onkeydown = (e) => { const all = Object.keys(TABS), step = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (step) { show(all[(all.indexOf(name) + step + all.length) % all.length]); } };
+    tabs.append(tab);
+    body.append(h('div', { id: 'view-' + name, role: 'tabpanel', hidden: true }, view));
+  }
+  const slowHint = 'Браузер замедляет фоновые вкладки, а сайт не даёт это обойти: держите эту вкладку видимой, например в отдельном окне.';
+  const slow = h('p', { className: 'soft foot', textContent: slowHint });
+  TABS.home[1].append(slow, h('p', { className: 'soft' }, 'Автоматизацию разрешает поддержка игры: получите согласие для своего аккаунта. Зомбаксы autoZF не тратит. ', h('a', { href: 'https://github.com/kotekompotek/autoZF', target: '_blank', rel: 'noopener', textContent: 'Справка, версия ' + VERSION })));
+  const panel = h('div', { className: 'panel', role: 'dialog', hidden: true }, h('div', { className: 'top' }, h('b', { textContent: 'autoZF' }), h('button', { type: 'button', className: 'close', textContent: 'Закрыть', onclick: () => hide() })), tabs, body);
+  panel.setAttribute('aria-label', 'autoZF');
+  panel.onkeydown = (e) => { if (e.key === 'Escape') hide(); };
+  const cover = h('div', { className: 'screen', hidden: true }, h('div', {}, h('p', { className: 'soft', textContent: 'Пока играет autoZF, сама игра закрыта: сервер пускает только одно окно.' }), homeView(true)));
+  root.append(cover, pill, panel);
+
+  let current = 'home';
+  function show(name = current) {
+    current = name;
+    panel.hidden = false;
+    for (const key of Object.keys(TABS)) { const tab = shadow.getElementById('tab-' + key); tab.setAttribute('aria-selected', String(key === name)); tab.tabIndex = key === name ? 0 : -1; shadow.getElementById('view-' + key).hidden = key !== name; }
+    body.scrollTop = 0;
+    shadow.getElementById('tab-' + name).focus({ preventScroll: true });
+    draw();
+  }
+  function hide() { panel.hidden = true; draw(); if (!pill.hidden) pill.focus(); }
+  let ready = false;
+  function draw() {
+    if (!ready) return;
+    const busy = working(), bad = blocked || (shared.problem && (busy || wanted()));
+    dot.className = 'dot' + (bad ? ' bad' : busy ? ' on' : '');
+    pillText.textContent = 'autoZF' + (bad ? ': нужно внимание' : busy ? (shared.nextAt ? ': ждёт' : ': играет') : '');
+    pill.hidden = !panel.hidden || !!screen;
+    cover.hidden = !screen;
+    slow.hidden = !!worker;
+    for (const view of views) view();
+  }
+  function menuItem() { // пункт в меню сайта рядом с «Игроки», если меню нашлось
+    const near = document.querySelector('nav a[href^="/players"], header a[href^="/players"]');
+    if (!near || document.getElementById('autozf-menu')) return;
+    const link = h('a', { href: '#', id: 'autozf-menu', className: near.className, textContent: 'autoZF', onclick: (e) => { e.preventDefault(); show('home'); } });
+    const li = near.closest('li');
+    if (li) li.after(h('li', { className: li.className }, link)); else near.after(link);
+  }
+
+  document.documentElement.append(host); // не в body: на странице игры его содержимое заменяется
+  ready = true;
+  menuItem();
+  drawSettings();
+  setInterval(() => { if (!document.hidden) draw(); }, 1000); // обратный отсчёт
+  document.addEventListener('visibilitychange', () => draw());
+  addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
+  if (!siteWarning()) { if (working()) takeOver(); react(); }
+  draw();
+})();

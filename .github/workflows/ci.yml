@@ -17,3 +17,20 @@ jobs:
       - run: ruff check .
       - run: ruff format --check .
       - run: pytest -q
+  userscript:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      # в main сравниваем с прежним коммитом main, в ветке и заявке с самим main
+      - run: python tools/check_userscript_version.py "$BASE"
+        env:
+          BASE: ${{ github.ref == 'refs/heads/main' && github.event.before || 'origin/main' }}
+      - run: node --check userscript/autozf.user.js
+      - run: pip install -e ".[dev,browser]"
+      - run: playwright install --with-deps chromium
+      - run: pytest -q tests/test_userscript.py

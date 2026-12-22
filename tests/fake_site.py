@@ -1,0 +1,202 @@
+"""Поддельный zombiefarm.top для проверки скрипта в браузере: те же адреса и тот же протокол."""
+
+import hashlib
+import json
+import struct
+import zlib
+from urllib.parse import parse_qs, urlsplit
+
+ME = "1.103.777"
+FREE = {"id": "CAKE_PACK_FREE1", "type": "prizeStorageBox", "buyCash": 0, "buyCoins": 0}
+ITEMS = [
+    {"id": "GROUND", "type": "ground", "name": "Грядка", "buyCoins": 15, "objAnim": ["ground"]},
+    {"id": "SLAG", "type": "slag", "objAnim": ["ground"]},
+    {"id": "P_1", "type": "seed", "name": "Клевер", "level": 1, "buyCoins": 10, "xp": 0,
+     "harvestTime": 3600, "storageItem": "@S_1", "objAnim": ["ground"]},
+    {"id": "S_1", "type": "storage", "name": "Клевер", "sellCoins": 22},
+    {"id": "FENCE", "type": "decoration", "name": "Забор", "buyCoins": 100, "sellCoins": 10,
+     "level": 1, "objAnim": ["small"]},
+    {"id": "WG", "type": "woodGrave", "name": "Дровосек", "buyCoins": 1000, "level": 1,
+     "objAnim": ["small"]},
+    {"id": "TREE", "type": "woodTree", "name": "Дерево", "objAnim": ["small"]},
+    {"id": "BOX", "type": "pickupBox", "name": "Сундук", "objAnim": ["small"]},
+    {"id": "ELKA", "type": "newYearTree", "name": "Ёлка", "placesCount": 5,
+     "gifts": ["@CAKE_PACK_FREE1"], "objAnim": ["small"]},
+    {"id": "PALACE", "type": "halloweenTower", "name": "Дворец", "material": "@CAKE", "tts": [99],
+     "objAnim": ["small"]},
+    {"id": "PACK_FREE", "type": "bellBox", "item": "@CAKE", "count": 1, "buyCash": 0},
+    {"id": "PACK_PAID", "type": "bellBox", "item": "@CAKE", "count": 10, "buyCash": 5},
+    {"id": "FREE_GIFTS", "type": "freeGifts", "freeGifts": [{"item": "@CR_44"}]},
+    {"id": "CR_44", "type": "storage", "name": "Мир"},
+    FREE,
+]  # fmt: skip
+EVIL = '<img src=x onerror="window.hacked=1"> Вася'
+SENT = "Заявка в друзья отправлена"
+
+
+def md5(text):
+    return hashlib.md5(text.encode()).hexdigest()
+
+
+def salt(text):
+    return f"{len(text)}{md5(text + 'stufff...')}"
+
+
+def compositions():
+    entries = {"ground": (0, 0, 4, 4), "small": (0, 0, 1, 1)}
+    out = struct.pack(">i", len(entries))
+    for name, rect in entries.items():
+        out += struct.pack(">i", len(name)) + name.encode() + b"\x00" + struct.pack(">5i", *rect, 0)
+    return zlib.compress(out)
+
+
+FILES = {
+    "/zf/res-sp/v1digests.txt": b"!v\nres/compositions.soc=aa\nworld.bin=bb\n",
+    "/zf/res-sp/res/aacompositions.soc": compositions(),
+    "/zf/res-sp/bbworld.bin": zlib.compress(struct.pack(">2i4096i", 64, 64, *[1] * 4096)),
+}
+
+
+def form(kind, player):
+    return (
+        f'<form method="post" action="/profile/friends/{kind}"><input type="hidden" name="csrf" '
+        f'value="T"><input type="hidden" name="id" value="{player}"><button>да</button></form>'
+    )
+
+
+class FakeSite:
+    def __init__(self):
+        self.logged_in, self.csp, self.refuse = True, "", False
+        self.key, self.keys, self.events, self.posts, self.paths, self.other = 1, 0, [], [], [], []
+        self.coins, self.xp, self.storage = 1000, 40, {}
+        self.objects = [
+            self.obj(1, "P_1", 0, 0, jobFinishTime=-1),
+            self.obj(2, "P_1", 4, 0, jobFinishTime=-1),
+            self.obj(3, "GROUND", 8, 0),
+            self.obj(4, "FENCE", 20, 20),
+            self.obj(5, "TREE", 30, 30, materialCount=9),
+            self.obj(6, "WG", 32, 30),
+            self.obj(7, "PALACE", 40, 40, users=[
+                {"id": "1.103.8", "itemId": "PACK_PAID"}, {"id": "1.103.9", "itemId": "PACK_FREE"},
+            ]),
+        ]  # fmt: skip
+        self.names = {"1.103.8": EVIL, "1.103.9": "Аня"}
+
+    @staticmethod
+    def obj(number, item, x, y, **extra):
+        return {"id": number, "item": f"@{item}", "x": x, "y": y, **extra}
+
+    def did(self, action):
+        return [e for e in self.events if e.get("action") == action]
+
+    def steal(self):
+        """Игру открыли в другом окне: прежний ключ больше не действует."""
+        self.key += 1
+
+    # Страницы
+
+    def handle(self, route):
+        request, url = route.request, urlsplit(route.request.url)
+        if url.hostname != "zombiefarm.top":
+            self.other.append(request.url)
+            return route.abort()
+        self.paths.append(url.path)
+        if url.path in FILES:
+            return route.fulfill(body=FILES[url.path])
+        if url.path == "/zombiesp/items":
+            return route.fulfill(json=ITEMS)
+        if url.path == "/zombiesp/go":
+            data = parse_qs(request.post_data)
+            return route.fulfill(body=self.game(data["data"][0], data["crc"][0]))
+        if request.method == "POST":
+            self.posts.append((url.path, parse_qs(request.post_data)))
+            return route.fulfill(content_type="text/html", body="Нельзя" if self.refuse else SENT)
+        headers = {"content-type": "text/html; charset=utf-8"}
+        if self.csp:
+            headers["content-security-policy"] = self.csp
+        return route.fulfill(headers=headers, body=self.html(url.path))
+
+    def html(self, path):
+        menu = '<nav><ul><li class="m"><a class="l" href="/players">Игроки</a></li></ul></nav>'
+        body = "<h1>Зомби Ферма</h1><p>Новости сайта.</p>"
+        if path == "/play" and self.logged_in:
+            values = {"channelid": "1", "siteid": "103", "UID": "777", "auth": "SECRET"}
+            pairs = ",".join(
+                f"{k}: {json.dumps(v)}" for k, v in (values | {"digestVer": "v1"}).items()
+            )
+            body = f'<div id="game">Игра</div><script>var flashvars = {{{pairs}}};</script>'
+        elif path == "/profile":
+            body = form("remove", 20) + form("answer", 25)
+        elif path == "/players":
+            body = form("add", 13) + form("add", 14)
+        style = "<style>* { color: red !important; font-size: 40px }</style>"
+        return f"<!doctype html><html><head>{style}</head><body>{menu}{body}</body></html>"
+
+    # Протокол игры
+
+    def game(self, data, crc):
+        assert crc == md5(data + salt(data))
+        body = json.loads(data)
+        reply = {"cmd": body["type"], "id": str(body["id"])}
+        if body["type"] == "TIME":
+            self.key += 1
+            start = f"{body['id']}SECRET"
+            assert body["auth"] == md5(start + salt(start))
+            reply |= {"key": f"zf:{self.key}", "time": 1000}
+        elif body["sig"] != md5(f"zf:{self.key}{body['id']}SECRETlocal"):
+            reply = {"cmd": "ERR", "msg": "SERVER_OTHER_WINDOW"}
+        elif body["type"] == "START":
+            reply["state"] = {
+                "gameMoney": self.coins, "cashMoney": 7, "experience": self.xp, "level": 3,
+                "storageItems": [{"item": f"@{k}", "count": n} for k, n in self.storage.items()],
+                "allMissions": [], "gifts": [], "collectionItems": {},
+            }  # fmt: skip
+            place = {"location": {"id": "main"}, "gameObjects": self.objects}
+            reply["params"] = {"event": place}
+        else:
+            reply["events"] = [answer for e in body["events"] if (answer := self.event(e))]
+        text = json.dumps(reply)
+        return zlib.compress(f"{md5(text)}${text}".encode())
+
+    def event(self, event):
+        self.events.append(event)
+        action = event["action"]
+        target = next((o for o in self.objects if o["id"] == event.get("objId")), None)
+        if action == "getInfo":
+            cards = [{"id": u, "name": self.names.get(u, "друг")} for u in event["players"]]
+            return {"type": "players", "players": cards}
+        if action == "gameState":
+            guest = [
+                self.obj(1, "BOX", 0, 0),
+                self.obj(2, "FENCE", 1, 1),
+                self.obj(3, "ELKA", 2, 2),
+            ]
+            guest.append(self.obj(4, "PALACE", 3, 3))
+            return {"type": "gameState", "haveTreasure": True, "gameObjects": guest}
+        if action == "remoteDig":
+            loot = [{"type": "coins", "count": 5}]
+            return {"id": event["id"], "type": "pickup", "action": "add", "pickups": loot}
+        if action == "dig":
+            target.update(item="@GROUND")
+            self.xp += 1
+        elif action == "pick" and target and target["item"] == "@P_1":
+            target.update(item="@SLAG")
+            target.pop("jobFinishTime")
+            self.storage["S_1"] = self.storage.get("S_1", 0) + 1
+        elif action == "sell" and "itemId" in event:
+            self.coins += 22 * event["count"]
+            self.storage.pop(event["itemId"])
+        elif action == "sell":
+            self.objects.remove(target)
+        elif action == "buy":
+            item = next(i for i in ITEMS if i["id"] == event["itemId"])
+            self.coins -= item["buyCoins"]
+            if target is None:
+                target = self.obj(event["objId"], item["id"], event["x"], event["y"])
+                self.objects.append(target)
+            target["item"] = f"@{item['id']}"
+            if item["type"] == "seed":
+                target["jobFinishTime"] = 3_600_000
+        elif action == "trick":
+            target["users"] = [u for u in target["users"] if u["id"] != event["extraId"]]
+        return None
