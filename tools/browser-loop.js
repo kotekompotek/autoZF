@@ -25,7 +25,7 @@
   L.stop = stop;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const mskDay = () => new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 10);
-  L.day = mskDay(); // сегодня гости уже обойдены вручную; обход начнётся с новых игровых суток
+  try { L.day = localStorage.getItem('zfVisitDay') || ''; } catch (e) { L.day = ''; } // день последнего обхода гостей
 
   function md5(str) {
     const m = new TextEncoder().encode(str), l = m.length, n = (((l + 8) >> 6) + 1) * 64, b = new Uint8Array(n);
@@ -436,7 +436,7 @@
     try {
       if (Date.now() - L.started > 16 * 3600e3) return stop('прошло 16 часов, останавливаюсь');
       const before = S ? [S.gameMoney, S.experience] : null;
-      if (mskDay() !== L.day) { await restart(); await visits(); L.day = mskDay(); }
+      if (mskDay() !== L.day) { await restart(); await visits(); L.day = mskDay(); try { localStorage.setItem('zfVisitDay', L.day); } catch (e) { /* без хранилища */ } }
       const acts = await field();
       L.cycles++; L.strikes = 0;
       const t = now(), times = G.map((o) => o.jobFinishTime || o.jobEndTime).filter((x) => x > t);
@@ -456,7 +456,7 @@
   const page = (list, o) => { const off = (o && o.offset) || 0, lim = Math.min((o && o.limit) || 12, 40); return { total: list.length, offset: off, items: list.slice(off, off + lim) }; };
   const junk = () => { const keep = later(); return G.filter((o) => { const it = IT[bare(o.item)] || {}; return it.type === 'decoration' && it.sellCoins > 0 && it.sellCoins <= 1500 && !keep.has(it.id) && it.buyCoins > 0 && !it.buyCash && (it.level || 0) <= S.level; }); };
   // для отладки и добавленных шагов: состояние и действия цикла
-  const ctx = { get S() { return S; }, get G() { return G; }, get IT() { return IT; }, get items() { return items; }, SOC, MAP, act, restart, take, item, now, T, bare, reserve, say };
+  const ctx = { get S() { return S; }, get G() { return G; }, get IT() { return IT; }, get items() { return items; }, SOC, MAP, act, restart, take, item, now, T, bare, reserve, say, nm, needs, activeMissions, later, nearSpot, brains, wantedItems, get user() { return user; } };
   L.steps = [];
   async function exclusive(f) { if (L.busy) throw new Error('занято: идёт другой цикл'); L.busy = true; try { return await f(); } finally { L.busy = false; } }
   L.view = (section, o) => exclusive(async () => {
