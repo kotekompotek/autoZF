@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -54,6 +55,7 @@ class Bot:
         self.needs = Needs(catalog)
         self.friends, self.memory = friends, memory or Memory()
         self.wishes: dict[str, list[str]] = {}
+        self.stop = threading.Event()  # просьба остановиться после текущего действия
 
     def plan(self, state: State) -> list[Event]:
         if self.layout is not None and self.config.expand:
@@ -137,7 +139,8 @@ class Bot:
         if events:
             self.collect(self.client.send(events))
         try:
-            self.social(before)
+            if not self.stop.is_set():
+                self.social(before)
         except (requests.RequestException, ProtocolError, AuthError) as exc:
             log.error("друзья и гости: %s", exc)
         after = self.read()  # сервер не сообщает об отказах, поэтому сверяемся
@@ -149,7 +152,7 @@ class Bot:
     def social(self, state: State) -> None:
         if self.friends is not None and self.config.add_friends:
             self.sync_friends()
-        if self.config.visit_friends:
+        if self.config.visit_friends and not self.stop.is_set():
             self.visit_all(state)
 
     def sync_friends(self) -> None:
@@ -193,12 +196,16 @@ class Bot:
         full, now = today.setdefault("full", {}), time.time()
         retry = [user for user, after in full.items() if after <= now]
         todo = list(dict.fromkeys([*came, *todo, *retry]))[: config.visits_per_cycle]
-        answered += [user for user in todo if user in came]
         total: Counter[str] = Counter()
         # сверх дневного лимита каждая копка тратит супер-лопату со склада
         shovels = state.storage.get("SHOVEL_EXTRA", 0) if config.use_shovels else 0
         limit = max(config.digs_per_day, today["digs"]) + shovels
-        for user in todo:
+        for index, user in enumerate(todo):
+            if self.stop.is_set():
+                todo = todo[:index]
+                break
+            if user in came:
+                answered.append(user)
             farm = self.client.visit(user)
             again = user in today["visited"]
             if not again:
@@ -254,24 +261,28 @@ class Bot:
                 total["collection"],
             )
 
+    def pause(self, seconds: float) -> None:
+        # не stop.wait: на Windows его не прерывает Ctrl+C, а sleep прерывает
+        time.sleep(seconds)
+
     def rest(self, delay: float) -> None:
         """Ждать следующего круга; паузу занимают заявки в друзья, на ферму они не влияют."""
         end = time.monotonic() + delay
-        while (left := end - time.monotonic()) > 0:
+        while (left := end - time.monotonic()) > 0 and not self.stop.is_set():
             busy = self.memory.data.get("friends_after", 0) > time.time()
             if self.friends is None or not self.config.add_friends or busy or left < 90:
-                time.sleep(left)
+                self.pause(left)
                 return
             try:
                 self.sync_friends()
             except (requests.RequestException, AuthError) as exc:
                 log.error("друзья: %s", exc)
                 self.memory.data["friends_after"] = time.time() + 300
-            time.sleep(5)
+            self.pause(5)
 
     def run(self) -> None:
         failures = 0
-        while True:
+        while not self.stop.is_set():
             try:
                 delay = next_wakeup(self.cycle(), self.config)
                 failures = 0
@@ -287,6 +298,8 @@ class Bot:
                     delay = min(60 * failures, 1800)
                     log.error("ошибка: %s", exc)
                     self.sign_in_again()
+            if self.stop.is_set():
+                return
             log.info("следующий круг через %d с", delay)
             self.rest(delay)
 

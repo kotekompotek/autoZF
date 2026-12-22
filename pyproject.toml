@@ -17,7 +17,7 @@ dev = ["pytest>=8", "ruff>=0.6"]
 autozf = "autozf.cli:main"
 
 [tool.setuptools]
-packages = ["autozf"]
+packages = ["autozf", "autozf.ui"]
 
 [tool.setuptools.package-data]
 autozf = ["data/*.json"]

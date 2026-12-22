@@ -27,6 +27,9 @@ class RateLimiter:
         self._clock, self._sleep = clock, sleep
         self._next = 0.0
 
+    def set_rate(self, max_rps: float) -> None:
+        self._interval = 1 / max_rps
+
     def wait(self) -> None:
         delay = self._next - self._clock()
         if delay > 0:

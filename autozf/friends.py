@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from urllib.parse import urljoin
@@ -91,6 +92,7 @@ class Friends:
         self, http: requests.Session, limiter: RateLimiter, friend_limiter: RateLimiter
     ) -> None:
         self._http, self._limiter, self._friend_limiter = http, limiter, friend_limiter
+        self.stopped: Callable[[], bool] = lambda: False  # просят ли прерваться
 
     def _get(self, url: str) -> str:
         self._limiter.wait()
@@ -100,8 +102,11 @@ class Friends:
             raise AuthError("страница игроков требует входа")
         return response.text
 
-    def _act(self, form: Form, extra: dict[str, str] | None = None) -> str:
+    def _act(self, form: Form, extra: dict[str, str] | None = None) -> str | None:
+        """Отправить форму. None: просят прерваться, поэтому ничего не отправлено."""
         self._friend_limiter.wait()  # не больше friends_per_minute заявок в минуту
+        if self.stopped():
+            return None
         self._limiter.wait()
         data = {**form.fields, **(extra or {})}
         response = self._http.post(f"{BASE_URL}{form.action}", data=data, timeout=30)
@@ -131,14 +136,17 @@ class Friends:
                     continue
                 result.strangers.add(form.player)
                 if form.kind == "answer" and done < max_actions:
-                    self._act(form, {"accept": "1"})
+                    if self._act(form, {"accept": "1"}) is None:
+                        result.next_url = url
+                        return result
                     result.accepted += 1
                     result.strangers.discard(form.player)
                     result.friends.add(form.player)
                 elif form.kind == "add" and done < max_actions and form.player not in result.asked:
-                    if SENT not in self._act(form):
+                    reply = self._act(form)
+                    if reply is None or SENT not in reply:
                         result.next_url = url  # сайт не принял: видимо, лимит заявок, ждём
-                        result.limited = True
+                        result.limited = reply is not None
                         return result
                     result.asked.add(form.player)
                     result.added += 1
