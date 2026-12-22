@@ -571,7 +571,8 @@
     bar.append(open, list);
   }
   // Бесплатный подарок каждому другу раз в сутки: то, что он сам просит в желаниях, иначе «Мир».
-  // Подпись берётся из localStorage.zfGiftMsg; пока её нет, подарки уходят без текста.
+  // Подпись согласована с владельцем 22.12.2026; другую (или пустую) можно задать в localStorage.zfGiftMsg.
+  const GIFT_MSG = 'Дворец Елки отвечаю 100% Шишки по лимиту';
   async function wishGifts(c) {
     const all = L.freeList || ((c.IT.FREE_GIFTS || {}).freeGifts || []), t = Date.now(), prefix = c.user.split('.').slice(0, 2).join('.') + '.';
     const ok = all.filter((g) => (g.level || 0) <= c.S.level && !g.mission && (!g.startDate || +g.startDate < t) && (!g.endDate || +g.endDate > t));
@@ -588,8 +589,8 @@
       if (hit) { left[hit]--; pleased++; }
       (packs[hit || usual] = packs[hit || usual] || []).push(u);
     }
-    let msg = '';
-    try { msg = localStorage.getItem('zfGiftMsg') || ''; } catch (e) { /* без хранилища */ }
+    let msg = GIFT_MSG;
+    try { msg = localStorage.getItem('zfGiftMsg') ?? GIFT_MSG; } catch (e) { /* без хранилища */ }
     const ev = [];
     for (const [itemId, users] of Object.entries(packs)) for (let i = 0; i < users.length; i += 20) ev.push({ type: 'gifts', action: 'sendFreeGifts', itemId, userIds: users.slice(i, i + 20), msg });
     await c.act(ev);
