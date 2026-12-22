@@ -10,7 +10,14 @@ from pathlib import Path
 
 import requests
 
+from . import __version__
+
 BASE_URL = "https://zombiefarm.top"
+# Поддержка игры (письмо от 22.12.2026) просит формат, совместимый с браузерным, вместо стандартного
+# идентификатора Python, и чтобы запросы бота оставались узнаваемыми. Строку согласуем с ними.
+USER_AGENT = (
+    f"Mozilla/5.0 (compatible; autoZF/{__version__}; +https://github.com/kotekompotek/autoZF)"
+)
 
 
 class AuthError(Exception):
@@ -39,6 +46,7 @@ def parse_flashvars(html: str) -> GameAuth:
 
 def new_session() -> requests.Session:
     session = requests.Session()
+    session.headers["User-Agent"] = USER_AGENT
     return session
 
 

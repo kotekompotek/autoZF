@@ -1125,3 +1125,10 @@ def test_parts_for_upgrades_are_crafted_from_spare_materials():
     assert made([crypt, tower], PIPE=1, IRON=20, GEAR=20) == 4
     assert made([crypt, tower], PIPE=1, IRON=9, GEAR=20) == 2  # 7 железа нужны самому улучшению
     assert made([crypt], IRON=20, GEAR=20) == 0  # улучшать нечего
+
+
+def test_user_agent_is_browser_compatible_and_recognisable():
+    from autozf.auth import new_session
+
+    agent = new_session().headers["User-Agent"]
+    assert agent.startswith("Mozilla/5.0 (compatible; autoZF/") and "python" not in agent.lower()
