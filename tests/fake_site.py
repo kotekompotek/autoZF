@@ -28,6 +28,7 @@ ITEMS = [
     {"id": "PACK_PAID", "type": "bellBox", "item": "@CAKE", "count": 10, "buyCash": 5},
     {"id": "FREE_GIFTS", "type": "freeGifts", "freeGifts": [{"item": "@CR_44"}]},
     {"id": "CR_44", "type": "storage", "name": "Мир"},
+    {"id": "D_IDOL2", "type": "decoration", "name": "Идол", "objAnim": ["small"]},
     FREE,
 ]  # fmt: skip
 EVIL = '<img src=x onerror="window.hacked=1"> Вася'
@@ -68,6 +69,7 @@ class FakeSite:
     def __init__(self):
         self.logged_in, self.csp, self.refuse = True, "", False
         self.key, self.keys, self.events, self.posts, self.paths, self.other = 1, 0, [], [], [], []
+        self.dug = []
         self.coins, self.xp, self.storage = 1000, 40, {}
         self.objects = [
             self.obj(1, "P_1", 0, 0, jobFinishTime=-1),
@@ -80,6 +82,7 @@ class FakeSite:
                 {"id": "1.103.8", "itemId": "PACK_PAID"}, {"id": "1.103.9", "itemId": "PACK_FREE"},
             ]),
         ]  # fmt: skip
+        self.friends, self.rich, self.here = [20], set(), ME  # rich: у кого лучшие места для копки
         self.names = {"1.103.8": EVIL, "1.103.9": "Аня"}
 
     @staticmethod
@@ -126,7 +129,7 @@ class FakeSite:
             )
             body = f'<div id="game">Игра</div><script>var flashvars = {{{pairs}}};</script>'
         elif path == "/profile":
-            body = form("remove", 20) + form("answer", 25)
+            body = "".join(form("remove", n) for n in self.friends) + form("answer", 25)
         elif path == "/players":
             body = form("add", 13) + form("add", 14)
         style = "<style>* { color: red !important; font-size: 40px }</style>"
@@ -166,14 +169,18 @@ class FakeSite:
             cards = [{"id": u, "name": self.names.get(u, "друг")} for u in event["players"]]
             return {"type": "players", "players": cards}
         if action == "gameState":
+            self.here = event["user"]
             guest = [
                 self.obj(1, "BOX", 0, 0),
                 self.obj(2, "FENCE", 1, 1),
                 self.obj(3, "ELKA", 2, 2),
             ]
             guest.append(self.obj(4, "PALACE", 3, 3))
+            if self.here in self.rich:
+                guest += [self.obj(n, "D_IDOL2", n, 9) for n in range(10, 15)]
             return {"type": "gameState", "haveTreasure": True, "gameObjects": guest}
         if action == "remoteDig":
+            self.dug.append(self.here)
             loot = [{"type": "coins", "count": 5}]
             return {"id": event["id"], "type": "pickup", "action": "add", "pickups": loot}
         if action == "dig":

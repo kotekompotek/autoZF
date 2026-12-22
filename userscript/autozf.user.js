@@ -146,7 +146,8 @@
   const say = (text, bad = false) => { shared.log.push({ t: Date.now(), text, bad }); shared.log.splice(0, shared.log.length - 200); publish(); };
   const doing = (phase) => { shared.phase = phase; shared.nextAt = 0; publish(); };
   const working = () => shared.active && (mine || Date.now() - shared.beat < 150e3); // вкладка могла закрыться, не попрощавшись
-  const wanted = () => store.get('on', false) === true;
+  const allowed = () => store.get('allowed', false) === true; // человек подтвердил, что поддержка ему разрешила
+  const wanted = () => allowed() && store.get('on', false) === true;
   let cancelled = false; // отдельное действие просят прервать
   const alive = () => mine && !cancelled && (shared.task !== '' || wanted());
 
@@ -1060,8 +1061,11 @@
     say('остановлено');
     finish();
   }
+  let asking = null; // что сделать, когда человек подтвердит разрешение поддержки
+  function permitted(then) { if (!allowed()) { asking = then; show('home'); } return allowed(); }
+  function confirmed() { const then = asking; store.set('allowed', true); asking = null; then(); draw(); }
   function start() {
-    if (siteWarning()) return;
+    if (siteWarning() || !permitted(start)) return;
     store.set('state', { ...EMPTY, log: (store.get('state', EMPTY).log || []) }); // новый сеанс: прирост считаем заново
     store.set('on', true);
     if (!working()) shared = { ...EMPTY, ...store.get('state', {}) };
@@ -1073,7 +1077,7 @@
     draw();
   }
   async function command(name) {
-    if (!(name in TASKS) || shared.task || pending) return;
+    if (!(name in TASKS) || shared.task || pending || !permitted(() => command(name))) return;
     if (mine && waiting) { pending = name; wake('loop'); draw(); return; }
     if (wanted()) { tell({ command: name }); return; }
     if (siteWarning()) return;
@@ -1216,7 +1220,7 @@
     .task { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding: 14px 0; border-top: 1px solid var(--line); }
     .guest { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
     .guest > div { min-width: 0; } .guest .cash { flex: none; font-weight: 600; }
-    .foot { margin-top: 20px; } .stats + p { margin-top: 6px; }
+    .foot { margin-top: 20px; } .home .stats + p { margin-top: 10px; }
     .stack { display: flex; flex-direction: column; gap: 14px; margin-bottom: 20px; }
 
     .screen { position: fixed; inset: 0; z-index: 2147483645; overflow: auto; background: var(--bg); }
@@ -1232,12 +1236,14 @@
     const note = h('div', { className: 'note', role: 'status' }), noteText = h('p'), again = h('button', { type: 'button', className: 'second', textContent: 'Продолжить сейчас', onclick: resume });
     const enter = h('a', { href: '/login', textContent: 'Войти на сайт' });
     note.append(noteText, enter, again);
+    const agree = h('button', { type: 'button', className: 'second', textContent: 'Поддержка мне разрешила, запустить', onclick: confirmed });
+    const rules = h('div', { className: 'note rules', role: 'status' }, h('p', { textContent: 'Правила сайта запрещают ботов. Запускайте autoZF, только если поддержка игры письменно разрешила это вашему аккаунту: иначе его могут заблокировать. Спросить можно в разделе «Поддержка» на сайте.' }), h('div', { className: 'row' }, agree, h('button', { type: 'button', className: 'second', textContent: 'Отмена', onclick: () => { asking = null; draw(); } })));
     const cell = (name) => { const value = h('dd'), gain = h('dd', { className: 'gain' }); return { name, value, gain, el: h('div', {}, h('dt', { textContent: name }), value, gain) }; };
     const level = cell('Уровень'), xp = cell('Опыт'), coins = cell('Монеты');
     const stats = h('dl', { className: 'stats' }, level.el, xp.el, coins.el), session = h('p', { className: 'soft' });
     const list = h('ol', { className: 'log' }), journal = h('section', {}, h('h3', { textContent: 'Журнал' }), list);
     const mySelf = h('button', { type: 'button', className: 'second', onclick: () => { mySelf.disabled = true; mySelf.textContent = 'Открываю игру'; playMyself(); } });
-    const el = h('div', { className: 'home' }, h('div', {}, title, sub), note, big, onScreen ? h('div', { className: 'row' }, mySelf, h('button', { type: 'button', className: 'second', textContent: 'Настройки', onclick: () => show('settings') })) : null, h('div', {}, stats, session), journal);
+    const el = h('div', { className: 'home' }, h('div', {}, title, sub), note, rules, big, onScreen ? h('div', { className: 'row' }, mySelf, h('button', { type: 'button', className: 'second', textContent: 'Настройки', onclick: () => show('settings') })) : null, h('div', {}, stats, session), journal);
     big.onclick = () => { if (wanted()) stop(); else if (working()) cancel(); else start(); };
     let drawn = '';
     views.push(() => {
@@ -1248,8 +1254,9 @@
       big.textContent = busy && !run && !task ? 'Останавливается' : run || busy ? 'Остановить' : 'Запустить';
       big.className = run || busy ? 'big stop' : 'big';
       big.disabled = blocked || !navigator.locks || (busy && !run && (!task || cancelled));
+      rules.hidden = !asking; big.hidden = !!asking;
       note.hidden = !bad && !blocked && navigator.locks;
-      noteText.textContent = !navigator.locks ? 'Браузер устарел: обновите его, чтобы autoZF заработал.' : blocked ? 'Сайт сообщил о стороннем скрипте, поэтому autoZF ничего не делает. Напишите в поддержку игры. Чтобы играть самому, выключите autoZF в Tampermonkey и обновите страницу.' : bad;
+      noteText.textContent = !navigator.locks ? 'Браузер устарел: обновите его, чтобы autoZF заработал.' : blocked ? 'Сайт сообщил о стороннем скрипте, поэтому autoZF ничего не делает. Напишите в поддержку игры (раздел «Поддержка» на сайте) и спросите, можно ли вам им пользоваться. Чтобы играть самому, выключите autoZF в Tampermonkey и обновите страницу.' : bad;
       enter.hidden = shared.trouble !== 'login'; again.hidden = !(busy && run && shared.trouble && shared.nextAt);
       mySelf.textContent = mySelf.disabled ? mySelf.textContent : run || busy ? 'Остановить и играть самому' : 'Играть самому';
       const me = shared.me, base = shared.base;
@@ -1323,7 +1330,7 @@
   }
   const slowHint = 'Браузер замедляет фоновые вкладки, а сайт не даёт это обойти: держите эту вкладку видимой, например в отдельном окне.';
   const slow = h('p', { className: 'soft foot', textContent: slowHint });
-  TABS.home[1].append(slow, h('p', { className: 'soft' }, 'Автоматизацию разрешает поддержка игры: получите согласие для своего аккаунта. Зомбаксы autoZF не тратит. ', h('a', { href: 'https://github.com/kotekompotek/autoZF', target: '_blank', rel: 'noopener', textContent: 'Справка, версия ' + VERSION })));
+  TABS.home[1].append(slow, h('p', { className: 'soft' }, 'Правила сайта запрещают ботов: нужно письменное разрешение поддержки для вашего аккаунта. Зомбаксы autoZF не тратит. ', h('a', { href: 'https://github.com/kotekompotek/autoZF', target: '_blank', rel: 'noopener', textContent: 'Справка, версия ' + VERSION })));
   const panel = h('div', { className: 'panel', role: 'dialog', hidden: true }, h('div', { className: 'top' }, h('b', { textContent: 'autoZF' }), h('button', { type: 'button', className: 'close', textContent: 'Закрыть', onclick: () => hide() })), tabs, body);
   panel.setAttribute('aria-label', 'autoZF');
   panel.onkeydown = (e) => { if (e.key === 'Escape') hide(); };

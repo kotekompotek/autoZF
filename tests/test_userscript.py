@@ -77,7 +77,10 @@ class Browser:
             f"addEventListener('DOMContentLoaded', () => {{ {source}\n }}, {{ once: true }});"
         )
 
-    def open(self, path="/", **stored):
+    def open(self, path="/", allowed=True, **stored):
+        """Открыть вкладку. allowed: человек уже подтвердил, что поддержка ему разрешила."""
+        if allowed:
+            stored = {"autozf.allowed": True, **stored}
         page = self.context.new_page()
         page.on("pageerror", lambda error: self.errors.append(str(error)))
         if stored:
@@ -179,6 +182,38 @@ def test_digs_go_to_the_best_places_of_all_friends(web):
     assert stats["FENCE"]["tries"] == digs and stats["B_MILL"]["tries"] == 6
 
 
+def test_all_digs_go_to_the_twenty_best_farms(web):
+    browser = web()
+    site = browser.site
+    site.friends = list(range(1001, 1041))
+    site.rich = {f"1.103.{n}" for n in range(1021, 1041)}  # лучшие места у двадцати последних
+    page = browser.open()
+    launch(page)
+    wait_state(page, "s.cycles === 1")
+    assert len(site.dug) == 100 and set(site.dug) == site.rich
+
+
+def test_nothing_starts_until_support_permission_is_confirmed(web):
+    browser = web()
+    game = {"/play", "/zombiesp/go", "/zombiesp/items", "/profile"}
+    page = browser.open(allowed=False, **{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    agree = page.locator(".panel").get_by_role("button", name="Поддержка мне разрешила, запустить")
+    agree.wait_for()
+    page.get_by_role("button", name="Отмена").click()
+    tab(page, "Действия")
+    page.locator("[data-task=farm]").click()
+    agree.wait_for()
+    page.wait_for_timeout(300)
+    assert not game & set(browser.site.paths)
+    agree.click()
+    wait_state(page, "!s.active && s.log?.some((l) => l.text.startsWith('закончено'))")
+    assert browser.site.did("dig") and not browser.site.did("trick")  # сделано то, что просили
+    page.reload()
+    launch(page)
+    wait_state(page, "s.cycles === 1")  # второй раз не спрашивает
+
+
 def test_requests_keep_the_pace(web):
     browser = web(fast=False)
     page = browser.open()
@@ -234,7 +269,7 @@ def test_other_window_is_explained_and_waited_out(web):
     real, site.event = site.event, lambda event: site.steal()  # ключ пропадает посреди круга
     launch(page)
     wait_state(page, "s.trouble === 'other' && s.nextAt - Date.now() > 13 * 60e3")
-    assert "Игра открыта в другом окне" in page.locator(".panel .note").inner_text()
+    assert "Игра открыта в другом окне" in page.locator(".panel .note:not(.rules)").inner_text()
     site.event = real
     page.get_by_role("button", name="Продолжить сейчас").click()
     wait_state(page, "s.cycles === 1 && !s.trouble")
@@ -285,7 +320,7 @@ def test_guest_name_is_text_and_payers_come_first(web):
     page.locator(".pill").click()
     tab(page, "Действия")
     page.locator("[data-task=guests]").click()
-    wait_state(page, "!s.active && s.log.some((l) => l.text.startsWith('ответный стук'))")
+    wait_state(page, "!s.active && s.log?.some((l) => l.text.startsWith('ответный стук'))")
     assert not browser.site.did("dig") and len(browser.site.did("trick")) == 2
     tab(page, "Гости")
     names = page.locator(".guest a")
