@@ -2,13 +2,16 @@
 // Вставляется на любой странице zombiefarm.top, КРОМЕ /play: клиент игры он не трогает,
 // ходит в тот же API, что и Python-бот. Виден на странице (плашка слева внизу) и
 // останавливается кнопкой, обновлением или закрытием вкладки. Зомбаксы не тратит.
-// Если игру открыть в другом окне, сервер отзовёт сессию, и цикл остановится сам.
+// Если игру открыть в другом окне, сервер отзовёт сессию: цикл подождёт 15 минут и продолжит.
 (() => {
   if (window.zfLoop && window.zfLoop.running) return 'уже работает';
   document.querySelectorAll('[data-zfloop]').forEach((e) => e.remove()); // плашка от прошлого запуска
   const L = (window.zfLoop = { running: true, log: [], cycles: 0, strikes: 0, started: Date.now(), digs: 0, sent: new Map() });
   // что выпадало при копке под каждым предметом (record_dig в planner.py); хранится в браузере
-  try { L.digStats = JSON.parse(localStorage.getItem('zfDigStats') || '{}'); } catch (e) { L.digStats = {}; }
+  // пока своей нет, начинаем с замеров 22.12.2026 (предмет: копок, монет, опыта): где копать лучше, видно сразу
+  const DIG_START = { D_IDOL2: [16, 2692, 114], D_TRACK_1_1: [16, 408, 46], D_TRACK_1_4: [13, 261, 30], D_TRACK_1_6: [11, 325, 23], D_POST1: [6, 105, 15], B_MILL: [6, 185, 18], B_LIGHTHOUSE: [6, 114, 18], B_PHONE: [4, 91, 6], B_NYTREE: [4, 109, 12], B_CASTLE: [4, 153, 12], B_ELEFANT_HOUSE: [3, 1664, 9], D_BALLOONS: [3, 72, 7] };
+  try { L.digStats = JSON.parse(localStorage.getItem('zfDigStats') || 'null'); } catch (e) { /* без хранилища */ }
+  if (!L.digStats) L.digStats = Object.fromEntries(Object.entries(DIG_START).map(([k, [tries, coins, xp]]) => [k, { tries, coins, xp, items: {} }]));
   const box = document.createElement('div');
   box.dataset.zfloop = '1';
   box.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:99999;background:#222;color:#fff;padding:8px 12px;border-radius:8px;font:13px sans-serif;max-width:460px';
@@ -286,11 +289,7 @@
   }
 
   async function setup() {
-    const html = await (await fetch('/play')).text();
-    const m = html.match(/\bflashvars\s*=\s*\{([\s\S]*?)\}\s*;/);
-    if (!m) throw new Error('нет параметров игры: вход не выполнен?');
-    FV = Object.fromEntries([...m[1].matchAll(/(\w+)\s*:\s*("(?:[^"\\]|\\.)*")/g)].map((x) => [x[1], JSON.parse(x[2])]));
-    user = FV.channelid + '.' + FV.siteid + '.' + FV.UID;
+    await readAuth();
     items = await (await fetch('/zombiesp/items', { method: 'POST' })).json();
     IT = Object.fromEntries(items.map((i) => [i.id, i]));
     const R = '/zf/res-sp/', dg = await (await fetch(R + FV.digestVer + 'digests.txt')).text();
@@ -302,8 +301,17 @@
     for (let i = 0, n = ri(); i < n; i++) { let l = ri(), s = ''; while (l-- > 0) s += String.fromCharCode(soc[p++]); p++; const rect = [ri(), ri(), ri(), ri()]; const k = ri(); p += 12 * k; SOC[s] = rect; }
     const w8 = await inflate(await res('world.bin')), wd = new DataView(w8.buffer), cols = wd.getInt32(0), rows = wd.getInt32(4);
     for (let y = 0, q = 8; y < rows; y++) { const row = []; for (let x = 0; x < cols; x++, q += 4) row.push(wd.getInt32(q)); MAP.push(row); }
-    const t = await go({ type: 'TIME', clientVersion: 1464934649 });
-    reqId = t.time;
+    await connect();
+  }
+  async function readAuth() { // параметры игры со страницы /play; ключ со временем меняется
+    const m = (await (await fetch('/play')).text()).match(/\bflashvars\s*=\s*\{([\s\S]*?)\}\s*;/);
+    if (!m) throw new Error('нет параметров игры: вход не выполнен?');
+    FV = Object.fromEntries([...m[1].matchAll(/(\w+)\s*:\s*("(?:[^"\\]|\\.)*")/g)].map((x) => [x[1], JSON.parse(x[2])]));
+    user = FV.channelid + '.' + FV.siteid + '.' + FV.UID;
+  }
+  async function connect() { // новая сессия; прежняя, где бы она ни была открыта, закрывается
+    key = null; reqId = 1;
+    reqId = (await go({ type: 'TIME', clientVersion: 1464934649 })).time;
   }
 
   const openTasks = (type) => activeMissions().flatMap((q) => needs().missions[bare(q.item)].tasks.filter((t) => t.type === type).map((t) => { const d = (q.tasks || {})[t.id] || {}; return { items: (t.item || []).map(bare), left: d.finished ? 0 : (t.count || 0) - (d.count || 0) }; })).filter((t) => t.left > 0);
@@ -595,7 +603,7 @@
     const sent = (c.S.freeGiftUsers || []).filter((g) => g.blockedUntil > c.now()), blocked = new Set(sent.map((g) => g.user));
     const left = Object.fromEntries(ok.map((g) => [c.bare(g.item), (g.limit || 1e9) - sent.filter((x) => x.item === g.item).length]));
     const plain = ok.filter((g) => !g.limit && !g.startDate && !g.endDate).map((g) => c.bare(g.item)), usual = plain.includes('CR_44') ? 'CR_44' : plain[0];
-    const todo = [...new Set([...Array.from({ length: 10 }, (_, i) => 'b' + (i + 1)), ...(L.friends || [])].map((u) => prefix + u))].filter((u) => !blocked.has(u));
+    const todo = [...new Set([...Array.from({ length: 10 }, (_, i) => 'b' + (i + 1)), ...(await friendIds())].map((u) => prefix + u))].filter((u) => !blocked.has(u));
     if (!usual || !todo.length) return 0;
     const who = await cards(c, todo.filter((u) => !/\.b\d+$/.test(u))), packs = {};
     let pleased = 0;
@@ -670,29 +678,64 @@
     say('в желания: ' + ev.map((e) => nm(e.itemId)).join(', '));
     return ev.length;
   }
+  // до пяти лучших мест на ферме по ожидаемой добыче: прошлые копки, подсказки игроков,
+  // постройки и украшения чуть впереди (plan_visit)
+  function digSpots(objects) {
+    const pri = { building: 0, decoration: 1, woodTree: 3, stone: 3 }, want = wantedItems(), tips = digTips(), again = {};
+    const tipped = (x) => tips.names.some((n) => norm((IT[bare(x.item)] || {}).name || '').startsWith(n));
+    const value = (x) => {
+      const st = L.digStats[bare(x.item)] || { tries: 0, coins: 0, xp: 0, items: {} }, found = Object.entries(st.items);
+      const hits = found.filter(([k]) => want.has(k)).reduce((a, [, n]) => a + n, 0);
+      return (10 * hits + st.xp + st.coins / 50 + found.reduce((a, [, n]) => a + n, 0) + 10) / (st.tries + 2) + (tipped(x) ? 4 : tips.kinds.has(T(x)) ? 0.5 : 0) - pri[T(x)];
+    };
+    return objects.filter((x) => T(x) in pri).map((x) => { const n = again[x.item] || 0; again[x.item] = n + 1; return { v: value(x) - n, id: x.id, x: x.x, y: x.y, item: bare(x.item) }; }).sort((a, b) => b.v - a.v).slice(0, 5);
+  }
+  // Копок в день всего 100, а друзей больше двадцати: сначала смотрим все фермы, потом копаем
+  // там, где ожидаемая добыча лучшая. Супер-лопаты идут только на места не хуже среднего.
+  async function digBest(today) {
+    const all = Object.entries(today.plan).flatMap(([u, l]) => l.map((s) => ({ ...s, u }))).sort((a, b) => b.v - a.v);
+    const free = Math.max(0, 100 - today.digs), extra = (S.storageItems.find((x) => x.item === '@SHOVEL_EXTRA') || {}).count || 0;
+    const pick = [...all.slice(0, free), ...all.slice(free).filter((s) => s.v >= 5).slice(0, extra)], byUser = {};
+    for (const s of pick) (byUser[s.u] = byUser[s.u] || []).push(s);
+    for (const [u, spots] of Object.entries(byUser)) {
+      if (!L.running) return; // план сохранён, докопаем после перезапуска
+      const v = (await act([{ type: 'gameState', action: 'gameState', locationId: 'main', user: u, objId: null, travelId: null }])).find((e) => e.type === 'gameState');
+      const here = v && v.haveTreasure ? spots.filter((s) => v.gameObjects.some((o) => o.id === s.id)) : [];
+      delete today.plan[u];
+      today.digs = L.digs = today.digs + here.length;
+      saveGuests();
+      if (!here.length) continue;
+      const rep = await act(here.map((s) => item('remoteDig', { objId: s.id, x: s.x, y: s.y }))), byId = new Map(here.map((s) => [s.id, s]));
+      for (const e of rep) {
+        const sent = L.sent.get(e.id);
+        if (!sent || sent.action !== 'remoteDig' || e.type !== 'pickup') continue;
+        const it = (byId.get(sent.objId) || {}).item || '?', st = (L.digStats[it] = L.digStats[it] || { tries: 0, coins: 0, xp: 0, items: {} });
+        st.tries++;
+        for (const p of e.pickups || []) if (p.type === 'coins' || p.type === 'xp') st[p.type] += p.count || 1; else { const k = bare(p.item || p.id || p.type); st.items[k] = (st.items[k] || 0) + (p.count || 1); }
+      }
+      try { localStorage.setItem('zfDigStats', JSON.stringify(L.digStats)); } catch (e) { /* нет хранилища: статистика живёт до перезагрузки */ }
+      L.sent.clear();
+      await take(rep);
+    }
+    today.plan = {};
+    saveGuests();
+  }
   async function visits() { // раз в игровые сутки: сундуки, клады, бесплатные подарки
     const freePack = {};
     for (const i of items) if (i.type === 'bellBox' && i.item && !i.buyCash && !i.buyCoins && !i.disabled) freePack[i.item] = i.id;
     const prefix = FV.channelid + '.' + FV.siteid + '.';
     const today = guests(), users = [...Array.from({ length: 10 }, (_, i) => 'b' + (i + 1)), ...(await friendIds())].map((u) => prefix + u).filter((u) => !today.users.includes(u));
-    if (!users.length) return 0;
+    today.plan = today.plan || {};
+    if (!users.length && !Object.keys(today.plan).length) return 0;
     L.digs = today.digs;
-    const start = L.digs, limit = Math.max(100, L.digs) + ((S.storageItems.find((x) => x.item === '@SHOVEL_EXTRA') || {}).count || 0); // сверх 100 копок уходят супер-лопаты
+    const start = L.digs;
     for (const u of users) {
       if (!L.running) return;
       const v = (await act([{ type: 'gameState', action: 'gameState', locationId: 'main', user: u, objId: null, travelId: null }])).find((e) => e.type === 'gameState');
       today.users.push(u);
       if (!v) { saveGuests(); continue; }
       const o = v.gameObjects, ev = o.filter((x) => T(x) === 'pickupBox').map((x) => item('pick', { objId: x.id }));
-      if (v.haveTreasure && !v.isAway && L.digs < limit) {
-        // места по ожидаемой добыче: прошлые копки, подсказки игроков, постройки и украшения чуть впереди (plan_visit)
-        const pri = { building: 0, decoration: 1, woodTree: 3, stone: 3 }, want = wantedItems(), tips = digTips(), again = {};
-        const tipped = (x) => tips.names.some((n) => norm((IT[bare(x.item)] || {}).name || '').startsWith(n));
-        const value = (x) => { const st = L.digStats[bare(x.item)] || { tries: 0, coins: 0, xp: 0, items: {} }, found = Object.entries(st.items), hits = found.filter(([k]) => want.has(k)).reduce((a, [, n]) => a + n, 0); return (10 * hits + st.xp + st.coins / 50 + found.reduce((a, [, n]) => a + n, 0) + 10) / (st.tries + 2) + (tipped(x) ? 4 : tips.kinds.has(T(x)) ? 0.5 : 0) - pri[T(x)]; };
-        const spots = o.filter((x) => T(x) in pri).map((x) => { const n = again[x.item] || 0; again[x.item] = n + 1; return [value(x) - n, x]; }).sort((a, b) => b[0] - a[0]).slice(0, Math.min(5, limit - L.digs)).map(([, x]) => x);
-        L.digs += spots.length;
-        for (const x of spots) ev.push(item('remoteDig', { objId: x.id, x: x.x, y: x.y }));
-      }
+      if (v.haveTreasure && !v.isAway) { const spots = digSpots(o); if (spots.length) today.plan[u] = spots; }
       const used = new Set((S.remoteTrickTreating || []).filter((e) => e.user === u).map((e) => e.item.slice(1)));
       const trees = new Set((S.remoteNewYear || []).filter((e) => e.user === u).map((e) => String(e.treeId)));
       for (const x of o) {
@@ -703,24 +746,15 @@
       }
       // удобрить плодовое дерево друга (раз в день у каждого; дерево сервер выбирает сам)
       if (o.some((x) => x.fertilized === false) && !(S.remoteFertilizeFruitTree || []).some((e) => e.user === u)) ev.push({ type: 'item', action: 'remoteFertilizeFruitTree' });
-      if (ev.length) {
-        const rep = await act(ev), byId = new Map(o.map((x) => [x.id, x]));
-        for (const e of rep) {
-          const sent = L.sent.get(e.id);
-          if (!sent || sent.action !== 'remoteDig' || e.type !== 'pickup') continue;
-          const it = bare((byId.get(sent.objId) || {}).item || '?'), st = (L.digStats[it] = L.digStats[it] || { tries: 0, coins: 0, xp: 0, items: {} });
-          st.tries++;
-          for (const p of e.pickups || []) if (p.type === 'coins' || p.type === 'xp') st[p.type] += p.count || 1; else { const k = bare(p.item || p.id || p.type); st.items[k] = (st.items[k] || 0) + (p.count || 1); }
-        }
-        try { localStorage.setItem('zfDigStats', JSON.stringify(L.digStats)); } catch (e) { /* нет хранилища: статистика живёт до перезагрузки */ }
-        L.sent.clear();
-        await take(rep);
-      }
-      today.digs = L.digs;
+      // дерево без места: зайдём ещё раз через 3 часа; остальных сегодня больше не беспокоим
+      today.knock = today.knock || {};
+      today.knock[u] = o.some((x) => { const it = IT[bare(x.item)] || {}, ids = (x.users || []).map((q) => q.id); return it.type === 'newYearTree' && ids.length >= (it.placesCount || 99) && !ids.includes(user) && !trees.has(String(x.id)); }) ? Date.now() + 3 * 36e5 : 0;
+      if (ev.length) await take(await act(ev));
       saveGuests();
     }
+    await digBest(today);
     await act([{ type: 'gameState', action: 'gameState', locationId: 'main', user, objId: null, travelId: null }]); // домой
-    say('обошёл гостей: ' + users.length + ', копок ' + (L.digs - start));
+    say('обошёл гостей: ' + users.length + (L.digs > start ? ', копок ' + (L.digs - start) : ''));
   }
 
   async function cycle() {
@@ -729,18 +763,23 @@
     if (L.busy) { L.timer = setTimeout(cycle, 20e3); return; } // агент сейчас что-то делает вручную
     L.busy = true;
     try {
-      if (Date.now() - L.started > 16 * 3600e3) return stop('прошло 16 часов, останавливаюсь');
       const before = S ? [S.gameMoney, S.experience] : null;
-      await restart();
+      if (L.lost) { await readAuth(); await connect(); L.lost = false; }
+      const acts = await field(); // сначала своя ферма: обход друзей долгий, урожай не ждёт
       await visits(); // только те, у кого сегодня ещё не были: новые друзья попадают сюда сразу
-      const acts = await field();
+      await restart();
       L.cycles++; L.strikes = 0;
       const t = now(), times = G.map((o) => o.jobFinishTime || o.jobEndTime).filter((x) => x > t);
       delay = Math.min(Math.max((times.length ? Math.min(...times) - t : 15 * 60e3) + 5e3, 60e3), 15 * 60e3);
       say('действий ' + acts + ', монет ' + S.gameMoney + (before ? ' (' + (S.gameMoney - before[0] >= 0 ? '+' : '') + (S.gameMoney - before[0]) + ')' : '') + ', опыт ' + S.experience + ', ур. ' + S.level + ', дальше через ' + Math.round(delay / 60e3) + ' мин');
     } catch (e) {
-      if (++L.strikes >= 3) return stop('три ошибки подряд, остановлен: ' + e.message);
-      say('ошибка (' + L.strikes + '/3): ' + e.message);
+      L.lost = true; // после любой ошибки начинаем с новой сессии
+      if (/OTHER_WINDOW/.test(e.message)) { delay = 15 * 60e3; say('игра открыта в другом окне: жду 15 минут и продолжу'); }
+      else {
+        if (++L.strikes >= 20) return stop('много ошибок подряд, остановлен: ' + e.message);
+        delay = Math.min(L.strikes * 60e3, 15 * 60e3);
+        say('ошибка (' + L.strikes + '): ' + e.message + '; повтор через ' + Math.round(delay / 60e3) + ' мин');
+      }
     } finally {
       L.busy = false;
     }
