@@ -405,6 +405,10 @@ def test_full_limit_stops_the_rounds_of_knocking(web):
     page.locator(".panel .big").click()
     wait_state(page, "s.log.filter((l) => l.text.startsWith('круг закончен')).length === 2")
     assert len(site.did("remoteTrickTreating")) == first
+    assert any("сервер принял подарков 2 из 4" in line["text"] for line in state(page)["log"])
+    page.reload()  # отказ помнится и после обновления страницы
+    wait_state(page, "s.log.filter((l) => l.text.startsWith('круг закончен')).length === 3")
+    assert len(site.did("remoteTrickTreating")) == first
 
 
 def test_besedka_requests_are_answered_without_writing_there(web):

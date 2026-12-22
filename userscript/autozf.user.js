@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.5.0
+// @version      1.5.1
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -21,7 +21,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.5.0';
+  const VERSION = '1.5.1';
   if (window.top !== window || document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -949,10 +949,11 @@
   // подарено, перечисляет в состоянии. Запись пропала из списка — туда снова можно стучать.
   const LIMIT = { kind: 100, tree: 150 }, RESERVE = 15; // запас для ответа тем, кто постучит к нам позже
   let spent = {}, posts = null; // подарено после последнего restart(); праздничные постройки друзей
-  const refusedTill = {}; // вид подарка → до какого времени сервер его не принимает
+  let accepted = 0; // сколько подарков сервер засчитал между двумя последними restart()
+  const refused = () => store.get('refused.' + user, {}); // вид подарка → до какого времени сервер его не принимает; переживает обновление страницы
   const packOf = (it) => (items.find((i) => i.type === 'bellBox' && i.item && i.item === it.material && isFree(i)) || {}).id;
   const givenOf = (kind) => (kind === 'tree' ? (S.remoteNewYear || []).length : (S.remoteTrickTreating || []).filter((e) => bare(e.item) === kind).length);
-  const quota = (kind, spare = 0) => ((refusedTill[kind] || 0) > Date.now() ? 0 : (kind === 'tree' ? LIMIT.tree : LIMIT.kind) - givenOf(kind) - (spent[kind] || 0) - spare);
+  const quota = (kind, spare = 0) => ((refused()[kind] || 0) > Date.now() ? 0 : (kind === 'tree' ? LIMIT.tree : LIMIT.kind) - givenOf(kind) - (spent[kind] || 0) - spare);
   const gave = (u, kind, id) => (kind === 'tree' ? (S.remoteNewYear || []).some((e) => e.user === u && String(e.treeId) === String(id)) : (S.remoteTrickTreating || []).some((e) => e.user === u && bare(e.item) === kind));
   const postBook = () => { if (!posts || posts.user !== user) posts = { user, list: store.get('posts.' + user, {}) }; return posts.list; };
   function knocks(u, objects, spare) { // во что постучать на этой ферме; заодно запомнить её постройки
@@ -981,12 +982,18 @@
     return ev;
   }
   function checkKnocks(was) { // после restart(): что сервер не засчитал, туда пока не стучим
-    for (const [kind, [had, n]] of Object.entries(was)) if (n && givenOf(kind) < had + n) refusedTill[kind] = Date.now() + (givenOf(kind) ? 1 : 6) * 36e5;
+    const list = refused();
+    accepted = 0;
+    for (const [kind, [had, n]] of Object.entries(was)) {
+      accepted += Math.min(n, Math.max(0, givenOf(kind) - had));
+      if (n && givenOf(kind) < had + n) list[kind] = Date.now() + (givenOf(kind) ? 1 : 6) * 36e5;
+    }
+    if (Object.keys(was).length) keep('refused', list);
   }
   const knockCount = () => Object.fromEntries(Object.keys(spent).map((kind) => [kind, [givenOf(kind), spent[kind]]]));
   function knockNews() { // когда сервер освобождает лимит: заодно узнаем, как часто
     const seen = store.get('knocks.' + user, {}), total = (S.remoteTrickTreating || []).length + (S.remoteNewYear || []).length;
-    if (total + 10 < (seen.total || 0)) { for (const kind of Object.keys(refusedTill)) delete refusedTill[kind]; say('сервер снова принимает подарки в постройки: было ' + seen.total + ', стало ' + total); }
+    if (total + 10 < (seen.total || 0)) { keep('refused', {}); say('сервер снова принимает подарки в постройки: было ' + seen.total + ', стало ' + total); }
     if (total !== seen.total) keep('knocks', { total, at: Date.now() });
   }
   // Обход по известным постройкам: только туда, где есть место в лимите. За круг не больше 30 ферм, чтобы не ждал урожай.
@@ -1011,8 +1018,8 @@
     }
     if (!farms) return 0;
     await goTo(user); await restart();
-    say('стук по постройкам: ферм ' + farms + ', подарков ' + gifts);
-    return gifts;
+    if (gifts) say('стук по постройкам: ферм ' + farms + ', сервер принял подарков ' + accepted + ' из ' + gifts);
+    return accepted;
   }
 
   // Промокоды из новостей. Страница /promo просит, чтобы коды доставались живым игрокам, а не ботам, и запас у кода
@@ -1138,7 +1145,7 @@
     saveGuests();
     if (!todo.length) return;
     await goTo(user); await restart();
-    say('ответный стук: зашёл к ' + todo.length + ', подарков ' + gifts);
+    say('ответный стук: зашёл к ' + todo.length + (gifts ? ', сервер принял подарков ' + accepted + ' из ' + gifts : ', подарки сегодня уже были или лимит исчерпан'));
   }
   async function wishlist() { // пустые слоты желаний: бесплатные подарки, которые задания просят принять (plan_wishlist)
     const free = new Set(((IT.FREE_GIFTS || {}).freeGifts || []).filter((g) => !g.startDate && !g.endDate && !g.limit && !g.mission).map((g) => bare(g.item)));
