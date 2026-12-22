@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.9.2
+// @version      1.10.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -21,7 +21,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.9.2';
+  const VERSION = '1.10.0';
   if (window.top !== window || document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -33,13 +33,15 @@
   const oldKey = (key) => { try { return localStorage.getItem(key); } catch (e) { return null; } };
 
   // Настройки: [имя, подпись, пояснение, по умолчанию, особенности]
-  const MODES = { xp: 'Опыт', coins: 'Монеты', parts: 'Материалы' };
+  // Ради опыта бот ничего не покупает и не сажает: повышение уровня пока не цель.
+  const MODES = { coins: 'Монеты', parts: 'Материалы' }, MODE_NAMES = { ...MODES, usual: 'Обычный' };
   const GROUPS = [
     ['Режим', [
-      ['mode', 'Что сейчас важнее', 'Автоматически: копит монеты, если их не хватает на нужную покупку, ищет материалы, если стоят улучшения, а в остальное время набирает опыт.', 'auto', { options: { auto: 'Выбирать автоматически', ...MODES } }],
+      ['mode', 'Что сейчас важнее', 'Автоматически: копит монеты, если их не хватает на нужную покупку, ищет материалы, если стоят улучшения. Ради опыта и уровня ничего не делает.', 'auto', { options: { auto: 'Выбирать автоматически', ...MODES } }],
     ]],
     ['Грядки и урожай', [
-      ['crops', 'Собирать урожай и сажать', 'Сначала то, что просят задания, потом то, что даёт больше опыта.', true],
+      ['crops', 'Собирать урожай и сажать', 'Сначала то, что просят задания, потом самое прибыльное.', true],
+      ['sow', 'Что сажать', '', 'auto', { hidden: true }],
       ['sellCrops', 'Продавать лишний урожай', 'Нужное заданиям остаётся на складе.', true],
       ['plots', 'Докупать грядки', 'За монеты, рядом с имеющимися.', true],
       ['pack', 'Самому расставлять ферму плотнее', 'Когда не хватает места новым грядкам, работникам или постройкам. Двигает грядки, работников, постройки и украшения: бесплатно, посевы сохраняются.', true],
@@ -55,7 +57,7 @@
       ['upgrade', 'Улучшать постройки', 'Когда на складе есть всё нужное.', true],
       ['trader', 'Копить на Торговца', 'Первый стоит 50 000 монет, продаётся с 10-го уровня. Пока копим, деньги идут только на семена.', false],
       ['land', 'Копить на участок «За забором»', '400 000 монет. Прочие траты, кроме семян, грядок и работников, подождут. Открывать участок пока нужно самому.', false],
-      ['build', 'Покупать постройки', 'За монеты: те, что просят задания, а также Маяк, Снеговика, Мельницу и Пирамиду.', true],
+      ['build', 'Покупать постройки', 'За монеты и только те, что просят открытые задания.', true],
     ]],
     ['Задания и коллекции', [
       ['cook', 'Варить блюда', 'Для заданий и улучшений.', true],
@@ -111,6 +113,7 @@
   const DEFAULTS = Object.fromEntries(GROUPS.flatMap(([, list]) => list.map(([name, , , usual]) => [name, usual])));
   const LIMITS = Object.fromEntries(GROUPS.flatMap(([, list]) => list.map(([name, , , , extra]) => [name, extra || {}])));
   function cleaned(name, value) { // значение нужного вида и в пределах, иначе обычное
+    if (name === 'sow') return /^(auto|wait|[A-Z]\w{0,40})$/.test(value) ? value : 'auto';
     const options = LIMITS[name].options;
     if (options) return Object.hasOwn(options, value) ? value : DEFAULTS[name];
     const usual = DEFAULTS[name], { min, max } = LIMITS[name];
@@ -273,6 +276,7 @@
       if (!r.state) throw new Trouble('server', 'Сервер не прислал состояние игры.');
       S = { storageItems: [], collectionItems: {}, allMissions: [], ...r.state }; G = r.params.event.gameObjects;
       home = ((r.params.event.location || {}).id || 'main') === 'main';
+      readAreas(r.params.event.location);
     };
     const was = S ? knockCount() : {};
     const cash = S && S.cashMoney;
@@ -438,41 +442,35 @@
     }
     return out;
   }
-  function achBonus() { // опыт из незакрытых достижений «посадить N» и «собрать N» на одну посадку (achievement_bonus в planner.py)
-    const out = {};
-    for (const q of S.allMissions || []) {
-      if (!String(q.type).startsWith('achievement') || q.finished) continue; // в состоянии игры тип «achievement»
-      const a = IT[bare(q.item)] || {}, xp = (a.achievementPrizes || []).flatMap((b) => b.prizes || []).filter((p) => bare(p.item) === 'XP').reduce((s, p) => s + p.count, 0);
-      for (const t of a.tasks || []) {
-        const d = (q.tasks || {})[t.id] || {}, list = new Set((t.item || []).map(bare));
-        const byCrop = t.type === 'pick' || t.type === 'sell', sown = byCrop ? G.filter((o) => T(o) === 'seed' && list.has(bare((IT[bare(o.item)] || {}).storageItem || ''))).length : 0;
-        if (!xp || d.finished || (d.count || 0) + sown >= t.count) continue; // уже растёт достаточно
-        for (const i of seeds()) if ((t.type === 'buy' && list.has(i.id)) || (byCrop && list.has(bare(i.storageItem)))) out[i.id] = (out[i.id] || 0) + xp / t.count;
-      }
-    }
-    return out;
-  }
   function chooseSeed(budget, tasks) {
+    if (settings.sow === 'wait') return null; // игрок хочет выбрать сам
     const ok = seeds().filter((i) => canBuy(i, budget) && i.harvestTime > 0);
+    if (settings.sow !== 'auto') return ok.find((i) => i.id === settings.sow) || null; // выбранное игроком и ничего другого
     const wanted = new Set(tasks.filter((t) => t.left > 0).flatMap((t) => [...t.seeds]));
     const best = (list, key) => list.reduce((a, b) => { if (!a) return b; const x = key(b), y = key(a); return x[0] > y[0] || (x[0] === y[0] && x[1] > y[1]) ? b : a; }, null);
     const quest = ok.filter((i) => wanted.has(i.id));
     // сначала задание, которому осталось меньше всего: короткие закрываются и открывают следующие
     const left = (i) => Math.min(...tasks.filter((t) => t.left > 0 && t.seeds.has(i.id)).map((t) => t.left));
     if (quest.length) return best(quest, (i) => [-left(i), profit(i)]);
-    // заданиям ничего не нужно: опыт в час, при равном опыте то, что быстрее окупается
-    const bonus = achBonus(), xpRate = (i) => ((i.xp || 0) + 1 + (bonus[i.id] || 0)) * 3600 / i.harvestTime;
-    if (shared.mode && shared.mode.name === 'coins') { // самое прибыльное в час; ради десятой части прибыли опыт не теряем
-      const top = Math.max(...ok.map(profit));
-      if (top > 0) return best(ok.filter((i) => profit(i) >= top * 0.9), (i) => [xpRate(i), profit(i)]);
-    }
-    return best(ok.filter((i) => profit(i) > 0), (i) => [xpRate(i), profit(i) / i.buyCoins]); // +1: опыт за сам сбор, см. HARVEST_XP в planner.py
+    return best(ok.filter((i) => profit(i) > 0), (i) => [profit(i), profit(i) / i.buyCoins]); // заданиям ничего не нужно: самое прибыльное в час
   }
   // витрина магазина: чего в ней нет, сервер не продаёт (Catalog.sold); грядки продаются и без неё
   let onSale = null;
   const sold = (id) => { if (!onSale) onSale = new Set(Object.values(IT.shop || {}).filter(Array.isArray).flat().filter((x) => typeof x === 'string').map(bare)); return !onSale.size || onSale.has(id); };
   const canBuy = (i, budget) => i && sold(i.id) && !i.buyCash && !i.buyReal && i.buyCoins > 0 && i.buyCoins <= budget && (i.level || 0) <= S.level && !i.startSellingDate && !i.endSellingDate && (!i.locations || i.locations.includes('main'));
   const rectOf = (o) => { const it = IT[o.item.slice(1)], c = it && it.objAnim && SOC[it.objAnim[o.rotate || 0] || it.objAnim[0]]; return c && c[2] > 0 ? [o.x + c[0], o.y + c[1], c[2], c[3]] : null; };
+  // Участок карты под точкой: 1 открыт с начала, остальные нужно купить. На закрытом игра не даёт ни строить, ни рубить, и бот туда не ходит.
+  let openCells = new Set([1]);
+  function readAreas(location) {
+    const names = new Set(((location || {}).openedAreas || []).map((a) => (a && a.name) || a));
+    openCells = new Set([1, ...((IT.main || {}).areas || []).filter((a) => names.has(a.name)).flatMap((a) => a.cells || [])]);
+  }
+  const cellAt = (x, y) => (MAP[y >> 1] || [])[x >> 1];
+  const isOpen = (x, y) => openCells.has(cellAt(x, y)) && [1, 2, 4].includes(cellAt(x, y)); // строят только на суше: 3 и 8 — берег, 5 и 7 — вода
+  const reachable = (o) => { const [x, y] = rectOf(o) || [o.x, o.y]; return openCells.has(cellAt(x, y)); }; // как в игре: клетка под левым верхним углом
+  // Другие острова игрока: мозги на всех общие, а номера новых объектов должны быть больше всех имеющихся.
+  const otherIslands = () => (S.locationInfos || []).filter((l) => l && l.locationId !== 'main');
+  const topId = () => Math.max(0, ...G.map((o) => o.id), ...otherIslands().map((l) => l.maxGameObjectId || 0));
   function farSpot() { // свободная клетка 1×1 на основном участке, самая дальняя от грядок
     if (!home || G.some((o) => !rectOf(o))) return null;
     const occ = new Set();
@@ -480,7 +478,7 @@
     const plot = G.find((o) => ['seed', 'slag', 'ground'].includes(T(o)));
     let best = null;
     for (let x = 0; x < 128; x++) for (let y = 0; y < 128; y++) {
-      if ((MAP[y >> 1] || [])[x >> 1] !== 1 || occ.has(x + ',' + y)) continue;
+      if (!isOpen(x, y) || occ.has(x + ',' + y)) continue;
       const d = Math.abs(x - plot.x) + Math.abs(y - plot.y);
       if (!best || d > best[2]) best = [x, y, d];
     }
@@ -497,20 +495,20 @@
       const d = Math.abs(x - ax) + Math.abs(y - ay);
       if (best && d >= best[2]) continue;
       let fits = true;
-      for (let i = x + c[0]; fits && i < x + c[0] + c[2]; i++) for (let j = y + c[1]; j < y + c[1] + c[3]; j++) if ((MAP[j >> 1] || [])[i >> 1] !== 1 || occ.has(i + ',' + j)) { fits = false; break; }
+      for (let i = x + c[0]; fits && i < x + c[0] + c[2]; i++) for (let j = y + c[1]; j < y + c[1] + c[3]; j++) if (!isOpen(i, j) || occ.has(i + ',' + j)) { fits = false; break; }
       if (fits) best = [x, y, d];
     }
     return best;
   }
   const brainCost = (o) => { const it = IT[bare(o.item)] || {}; return !/Grave/.test(it.type || '') || it.haveBrains ? 0 : it.brainsCount || (/Double$/.test(it.type) ? 2 : 1); };
   // have: постоянные мозги (свои и закопанные соседи); temporary: купленные на время, под наём не считаются
-  const brains = () => ({ have: (S.brainsCount || 0) + (S.burySlots || []).filter((b) => b.user).length, temporary: (S.buyedBrains || []).filter((b) => b.endTime > now()).reduce((a, b) => a + (b.count || 1), 0), used: G.reduce((a, o) => a + brainCost(o), 0) });
-  function hirePlan(budget, placed = [], objId = Math.max(...G.map((o) => o.id)) + 1) { // один работник за цикл: свободный мозг, монеты и цель без работника
+  const brains = () => ({ have: (S.brainsCount || 0) + (S.burySlots || []).filter((b) => b.user).length, temporary: (S.buyedBrains || []).filter((b) => b.endTime > now()).reduce((a, b) => a + (b.count || 1), 0), used: G.reduce((a, o) => a + brainCost(o), 0) + otherIslands().reduce((a, l) => a + (l.occupiedBrainsCount || 0), 0) });
+  function hirePlan(budget, placed = [], objId = topId() + 1) { // один работник за цикл: свободный мозг, монеты и цель без работника
     const b = brains(), taken = new Set(G.map((o) => o.target && o.target.id).filter(Boolean)), options = [];
     if (b.have - b.used < 1) return null;
     for (const [w, k] of [['woodGrave', 'woodTree'], ['stoneGrave', 'stone']]) {
       const offer = items.filter((i) => i.type === w && !i.buyCash && !i.buyReal && i.buyCoins > 0 && (i.level || 0) <= S.level).sort((x, y) => x.buyCoins - y.buyCoins)[0];
-      const team = G.filter((o) => T(o) === w), targets = G.filter((o) => T(o) === k && o.materialCount > 0 && !taken.has(o.id));
+      const team = G.filter((o) => T(o) === w), targets = G.filter((o) => T(o) === k && o.materialCount > 0 && reachable(o) && !taken.has(o.id));
       if (offer && targets.length > team.filter((o) => !(o.target && o.target.id)).length) options.push([team.length, offer, targets[0]]);
     }
     for (const [, offer, target] of options.sort((x, y) => x[0] - y[0])) {
@@ -650,17 +648,14 @@
     }
     return [ev, budget];
   }
-  // одна постройка за цикл: что просит купить открытое задание, потом список BUILDINGS (plan_buildings).
+  // одна постройка за цикл: только то, что просит купить открытое задание.
   // Покупка засчитывается, только пока задание открыто, поэтому нужное будущим заданиям заранее не берём.
-  const BUILDINGS = ['B_LIGHTHOUSE', 'B_SNOWMAN', 'B_MILL', 'B_PYRAMID']; // Снеговик: по 500 опыта за уровень, материалы дарят друзья
   function buildingPlan(budget, placed, objId, look = false) { // look: только назвать постройку, не покупать
-    const owned = new Set(G.map((o) => bare(o.item))), done = new Set((S.allMissions || []).filter((q) => q.finished).map((q) => bare(q.item))), open = new Set(activeMissions().map((q) => bare(q.item)));
-    const house = (x) => (IT[x] || {}).type === 'building', later = new Set();
-    for (const [id, m] of Object.entries(needs().missions)) if (!done.has(id) && !open.has(id)) for (const t of m.tasks) if (t.type === 'buy' && (t.item || []).length <= 5) (t.item || []).map(bare).filter(house).forEach((x) => later.add(x));
+    const house = (x) => (IT[x] || {}).type === 'building';
     const asked = (x) => house(x) || (IT[x] || {}).type === 'decoration' && x !== 'D_FLOWER1'; // «купи Шалаш» тоже задание
     const quest = openTasks('buy').filter((t) => t.items.length <= 5).flatMap((t) => t.items.filter(asked)), plot = G.find((o) => ['seed', 'slag', 'ground'].includes(T(o))) || { x: 60, y: 60 };
     quest.sort((a, b) => (IT[a].buyCoins || 0) - (IT[b].buyCoins || 0));
-    for (const id of [...quest, ...BUILDINGS.filter((x) => !owned.has(x) && !later.has(x))]) {
+    for (const id of quest) {
       const spot = canBuy(IT[id], budget) && nearSpot(id, plot.x, plot.y, placed);
       if (spot && look) return id;
       if (spot) { say('строю ' + nm(id)); return item('buy', { objId, itemId: id, x: spot[0], y: spot[1] }); }
@@ -671,6 +666,14 @@
   // Бесплатные подарки копятся быстрее, чем нужны. Лишнее — сверх всех оставшихся улучшений своих построек, заданий
   // (до 200 штук на вещь: остальное успеют подарить снова) и запаса в 20.
   // Запас держим и на постройки, которые можно купить сейчас или через несколько уровней: материалы для них долго собирать.
+  // «Ящик» в игре — и сундук от срубленного дерева, и купленный «Мешок с подарками», который игрок бережёт на потом.
+  // У себя открываем только то, что оставляют деревья и камни, у друзей не трогаем ничего купленного.
+  let treeBoxes = null;
+  const fromTree = (o) => {
+    if (!treeBoxes || treeBoxes.of !== items) treeBoxes = { of: items, ids: new Set(items.filter((i) => ['woodTree', 'stone'].includes(i.type) && i.box).map((i) => bare(i.box))) };
+    return T(o) === 'pickupBox' && treeBoxes.ids.has(bare(o.item)) && isFree(IT[bare(o.item)]);
+  };
+  const looseBox = (o) => T(o) === 'pickupBox' && isFree(IT[bare(o.item)]);
   function spareGifts() {
     const free = new Set(((IT.FREE_GIFTS || {}).freeGifts || []).filter((g) => !g.limit && !g.startDate && !g.endDate && !g.mission).map((g) => bare(g.item)));
     const done = new Set((S.allMissions || []).filter((q) => q.finished).map((q) => bare(q.item))), hold = reserve(), out = [];
@@ -693,7 +696,7 @@
   const wantsTrader = () => on('trader') && S.level >= 10 && !hasTrader() && IT[TRADER] && IT[TRADER].buyCoins === TRADER_PRICE && !IT[TRADER].buyCash;
 
   // Режим: что сейчас держит развитие. Монеты — не хватает на покупку, для которой остальное готово; материалы — стоят
-  // улучшения; иначе опыт. Подробности в docs/client.md, раздел «Режимы».
+  // улучшения; иначе обычный. Подробности в docs/client.md, раздел «Режимы».
   function coinGoal() { // на что копить: { name, lack, hours }
     const money = S.gameMoney - settings.reserve, have = stock(), hold = reserve(), goals = [];
     const plots = G.filter((o) => ['seed', 'slag', 'ground'].includes(T(o))), at = plots[0];
@@ -719,9 +722,9 @@
       const goal = coinGoal(), lack = Object.entries(missingParts()).sort((a, b) => a[1] - b[1]);
       if (goal) { name = 'coins'; why = 'копим на покупку: ' + goal.name + '. Не хватает ' + Math.ceil(goal.lack).toLocaleString('ru') + ' монет, это примерно ' + Math.max(1, Math.round(goal.hours)) + ' ч'; }
       else if (lack.length) { name = 'parts'; why = 'монет хватает, а улучшения ждут: ' + lack.slice(0, 3).map(([i, n]) => nm(i) + ' (' + n + ')').join(', '); }
-      else { name = 'xp'; why = 'на всё нужное хватает и монет, и материалов'; }
+      else { name = 'usual'; why = 'на всё нужное хватает и монет, и материалов'; }
     }
-    if ((shared.mode || {}).name !== name) say('режим «' + MODES[name] + '»: ' + why);
+    if ((shared.mode || {}).name !== name) say('режим «' + MODE_NAMES[name] + '»: ' + why);
     shared.mode = { name, why };
     publish();
   }
@@ -736,11 +739,10 @@
       const b = brains(), free = Math.min(2, b.have - b.used);
       for (const [w, k] of [['woodGrave', 'woodTree'], ['stoneGrave', 'stone']].slice(0, Math.max(0, free))) {
         const offer = items.filter((i) => i.type === w && !i.buyCash && !i.buyReal && i.buyCoins > 0 && (i.level || 0) <= S.level).sort((x, y) => x.buyCoins - y.buyCoins)[0];
-        if (offer && money >= offer.buyCoins && G.some((o) => T(o) === k && o.materialCount > 0)) list.push(offer.id);
+        if (offer && money >= offer.buyCoins && G.some((o) => T(o) === k && o.materialCount > 0 && reachable(o))) list.push(offer.id);
       }
     }
     if (on('build')) for (const t of openTasks('buy')) if (t.items.length <= 5) for (const x of t.items) if (['building', 'decoration'].includes((IT[x] || {}).type) && x !== 'D_FLOWER1' && canBuy(IT[x], money)) { list.push(x); break; }
-    if (on('build')) for (const x of BUILDINGS) if (IT[x] && !list.includes(x) && !G.some((o) => bare(o.item) === x) && canBuy(IT[x], money)) { list.push(x); break; }
     return list.slice(0, 4);
   }
   // Планировщик места. land: клетки N×N, 1 — можно ставить (деревья, камни и чужие участки уже вычтены, всё подвижное нет).
@@ -836,8 +838,8 @@
     if (hours < (!crowded ? 12 : ids.join() !== last.ids ? 0.5 : 1)) return [];
     keep('packed', { at: Date.now(), ids: ids.join() });
     doing('Ищет, как расставить ферму плотнее');
-    const land = new Uint8Array(N * N), things = [], home1 = (o) => { const [x, y, w, h] = rectOf(o); for (let i = x; i < x + w; i++) for (let j = y; j < y + h; j++) if ((MAP[j >> 1] || [])[i >> 1] !== 1) return false; return true; };
-    for (let x = 0; x < N; x++) for (let y = 0; y < N; y++) land[x * N + y] = (MAP[y >> 1] || [])[x >> 1] === 1 ? 1 : 0;
+    const land = new Uint8Array(N * N), things = [], home1 = (o) => { const [x, y, w, h] = rectOf(o); for (let i = x; i < x + w; i++) for (let j = y; j < y + h; j++) if (!isOpen(i, j)) return false; return true; };
+    for (let x = 0; x < N; x++) for (let y = 0; y < N; y++) land[x * N + y] = isOpen(x, y) ? 1 : 0;
     for (const o of G) {
       const [x, y, w, h] = rectOf(o);
       if (canMove(o) && home1(o)) things.push({ id: o.id, x, y, w, h, plot: isPlot(o) });
@@ -860,6 +862,13 @@
     say('расставил ферму плотнее: передвинуто ' + done + ' из ' + goal.size + ', появилось мест под грядки: ' + plan.holes + (ids.length && plan.fits === ids.length ? ', отведено место: ' + ids.map(nm).join(', ') : ''), done < goal.size);
     return plan.fits === ids.length ? ids : [];
   }
+  let idle = 0; // о скольких пустых грядках уже сказали
+  function farmNote() { // состав фермы для отчёта: только количества, без имён и номеров
+    const kinds = {};
+    for (const o of G) { const t = T(o) || '?'; if (['woodTree', 'stone', 'seed', 'ground', 'slag', 'decoration'].includes(t)) kinds[t] = (kinds[t] || 0) + 1; else { const k = nm(o.item) + (o.level ? ' ур. ' + o.level : ''); kinds[k] = (kinds[k] || 0) + 1; } }
+    const b = brains();
+    keep('farm', { objects: kinds, brains: { всего: b.have, временных: b.temporary, занято: b.used }, islands: (S.locationInfos || []).map((l) => l.id || l.locationId || '').filter(Boolean), quests: activeMissions().map((q) => bare(q.item)) });
+  }
   async function field() { // своя ферма: всё, что включено в настройках
     await restart();
     const t = now(), ev = [], reap = [];
@@ -872,7 +881,7 @@
       if (T(o) === 'seed' && o.jobFinishTime <= t) picked += reap.push(item('pick', { objId: o.id }), item('dig', { objId: o.id })) && 1;
       else if (T(o) === 'slag') reap.push(item('dig', { objId: o.id }));
     }
-    if (on('workers')) for (const o of G) if (T(o) === 'pickupBox') ev.push(item('pick', { objId: o.id })); // сундуки от срубленных деревьев и камней
+    if (on('workers')) for (const o of G) if (fromTree(o)) ev.push(item('pick', { objId: o.id })); // сундуки от срубленных деревьев и камней
     // закопать соседей-ботов в свободные слоты: каждый даёт мозг (настоящих игроков не трогаем)
     const buried = new Set((S.burySlots || []).map((x) => x.user).filter(Boolean)), bots = Array.from({ length: 10 }, (_, i) => FV.channelid + '.' + FV.siteid + '.b' + (i + 1)).filter((u) => !buried.has(u));
     if (on('bury')) (S.burySlots || []).forEach((x, slot) => { if (x.enabled && !x.user && bots.length) ev.push({ type: 'bury', action: 'bury', user: bots.shift(), slot }); });
@@ -881,7 +890,7 @@
       for (const mat of g.materials || []) ev.push(item('pick', { objId: g.id, itemId: mat.slice(1) }));
       if (g.jobEndTime > t) continue;
       const kind = T(g) === 'woodGrave' ? 'woodTree' : 'stone', own = g.target && g.target.id;
-      const c = G.filter((o) => T(o) === kind && o.materialCount > 0 && (o.id === own || !busy.has(o.id)))
+      const c = G.filter((o) => T(o) === kind && o.materialCount > 0 && reachable(o) && (o.id === own || !busy.has(o.id)))
         .sort((a, b) => a.materialCount - b.materialCount || (a.id !== own) - (b.id !== own) || Math.hypot(a.x - g.x, a.y - g.y) - Math.hypot(b.x - g.x, b.y - g.y))[0];
       if (c) { busy.add(c.id); ev.push(item('gain', { objId: g.id, extraId: c.id })); }
     }
@@ -899,9 +908,9 @@
 
     // урожай, который сами ещё не вырастим (мухоморы, кактусы из коллекций), не продаём: он редкий и нужен для рецептов
     const crops = new Set(items.filter((i) => i.type === 'seed' && i.storageItem && (i.level || 0) <= S.level).map((i) => i.storageItem));
-    const keep = reserve(); // запас под задания: продукты для блюд, то, что попросят отдать или продать
-    const sell = !on('sellCrops') ? [] : S.storageItems.filter((s) => crops.has(s.item) && s.count > (keep[bare(s.item)] || 0))
-      .map((s) => item('sell', { itemId: bare(s.item), count: s.count - (keep[bare(s.item)] || 0) }));
+    const hold = reserve(); // запас под задания: продукты для блюд, то, что попросят отдать или продать
+    const sell = !on('sellCrops') ? [] : S.storageItems.filter((s) => crops.has(s.item) && s.count > (hold[bare(s.item)] || 0))
+      .map((s) => item('sell', { itemId: bare(s.item), count: s.count - (hold[bare(s.item)] || 0) }));
     if (on('sellJunk')) {
       const old = junk();
       if (old.length) say('продаю украшения с поля: ' + old.map((o) => nm(o.item)).join(', '));
@@ -929,14 +938,13 @@
     const flowers = quest && on('build') && IT.D_FLOWER1 ? 3 - (((quest.tasks || {}).Q1_1_T3 || {}).count || 0) : 0;
     if (flowers > 0 && budget >= IT.D_FLOWER1.buyCoins + 300 && S.level >= IT.D_FLOWER1.level) { // по одному цветку за цикл
       const spot = farSpot();
-      if (spot) buy.push(item('buy', { objId: Math.max(...G.map((o) => o.id)) + 1, itemId: 'D_FLOWER1', x: spot[0], y: spot[1] }));
+      if (spot) buy.push(item('buy', { objId: topId() + 1, itemId: 'D_FLOWER1', x: spot[0], y: spot[1] }));
     }
-    let nextId = Math.max(...G.map((o) => o.id)) + 1 + buy.filter((e) => e.itemId === 'D_FLOWER1').length;
+    let nextId = topId() + 1 + buy.filter((e) => e.itemId === 'D_FLOWER1').length;
     const placed = [], plots = G.filter((o) => ['seed', 'slag', 'ground'].includes(T(o))), size = SOC[IT.GROUND.objAnim[0]];
     // место под постройки, которых ещё нет: грядки его не занимают
     const held = [];
     for (const id of wants) { const s = plots.length && nearSpot(id, plots[0].x, plots[0].y, held); if (s) held.push({ item: '@' + id, x: s[0], y: s[1] }); } // место только что освободили под них
-    if (on('build')) for (const id of BUILDINGS) if (plots.length && !G.some((o) => bare(o.item) === id)) { const s = nearSpot(id, plots[0].x, plots[0].y, held); if (s) held.push({ item: '@' + id, x: s[0], y: s[1] }); }
     // новые грядки на сетке имеющихся, потом в любом свободном месте, ближайшие первыми; не больше 20 за цикл и MAX_PLOTS всего
     if (on('plots') && size) for (let n = Math.min(settings.maxPlots - plots.length, 20); n > 0 && plots.length && !buy.some((e) => e.itemId === 'D_FLOWER1'); n--) {
       const seed = chooseSeed(budget - IT.GROUND.buyCoins, tasks), at = [plots[0].x, plots[0].y, [...held, ...placed]], spot = seed && (nearSpot('GROUND', ...at, size[2]) || nearSpot('GROUND', ...at, 1));
@@ -953,7 +961,6 @@
       budget -= TRADER_PRICE; // пока места нет, эти деньги не трогаем
     }
     const purse = budget; // работник стоит тысячу, а без его брёвен и камней стоит вся стройка: нанимаем и в режиме «Монеты»
-    const bargain = (xp, coins) => coins <= purse && xp * 70 >= coins; // втрое выгоднее обычных построек: такое не откладываем
     if (saving) budget = 0; // грядки и семена окупаются за часы, остальное подождёт
     const hire = !on('hire') || buy.some((e) => e.itemId === 'D_FLOWER1') ? null : hirePlan(purse, placed, nextId);
     if (hire && !saving) budget -= IT[hire.itemId].buyCoins;
@@ -965,16 +972,15 @@
       if (!next) continue;
       const need = Object.fromEntries((next.materials || []).map((m) => [bare(m.item), m.count])), coins = need.COINS || 0;
       delete need.COINS;
-      if (need.CASH || (coins > budget && !bargain(next.xp || 0, coins)) || !Object.entries(need).every(([i, n]) => (have[i] || 0) - (keep[i] || 0) >= n)) continue;
-      budget = Math.max(0, budget - coins);
+      if (need.CASH || coins > budget || !Object.entries(need).every(([i, n]) => (have[i] || 0) - (hold[i] || 0) >= n)) continue;
+      budget -= coins;
       buy.push(item('upgrade', { objId: o.id }));
       say('улучшаю ' + nm(o.item) + ' до ' + ((o.level || 0) + 1) + '-го уровня');
       break;
     }
     const [made, left] = on('craft') ? crafts(budget) : [[], budget];
     buy.push(...made); budget = left;
-    const snow = IT.B_SNOWMAN && !G.some((o) => bare(o.item) === 'B_SNOWMAN') && purse >= IT.B_SNOWMAN.buyCoins ? IT.B_SNOWMAN.buyCoins : 0;
-    const house = !on('build') || buy.some((e) => e.itemId === 'D_FLOWER1') ? null : buildingPlan(Math.max(budget, snow), hire ? [...placed, { item: '@' + hire.itemId, x: hire.x, y: hire.y }] : placed, hire ? nextId + 1 : nextId);
+    const house = !on('build') || buy.some((e) => e.itemId === 'D_FLOWER1') ? null : buildingPlan(budget, hire ? [...placed, { item: '@' + hire.itemId, x: hire.x, y: hire.y }] : placed, hire ? nextId + 1 : nextId);
     if (house) buy.push(house);
     // подарить со склада то, что просят задания; получатель — сосед-бот (plan_quest_gifts)
     const inStock = stock(), given = [];
@@ -989,6 +995,14 @@
       if (friendly && (stock()[id] || 0) >= had) giftsRefused = true; else say('подарил по заданию: ' + nm(id) + ' (' + n + ')' + (friendly ? ', тем, кто просил' : ''));
     }
     if (picked) say('собрано грядок: ' + picked);
+    const empty = G.filter((o) => o.item === '@GROUND').length;
+    keep('seeds', seeds().filter((i) => canBuy(i, Infinity) && i.harvestTime > 0).sort((a, b) => a.harvestTime - b.harvestTime).map((i) => ({ id: i.id, name: i.name, hours: i.harvestTime / 3600, coins: i.buyCoins, gain: ((IT[bare(i.storageItem)] || {}).sellCoins || 0) - i.buyCoins, xp: (i.xp || 0) + 1 })));
+    if (settings.sow !== 'auto' && on('crops')) {
+      if (empty && empty !== idle) say(settings.sow === 'wait' ? 'свободных грядок: ' + empty + ', жду, что вы выберете посадить' : 'осталось незасеянных грядок: ' + empty + ', на «' + nm(settings.sow) + '» не хватает монет');
+      idle = empty;
+    }
+    keep('empty', empty);
+    farmNote();
     if (planted) say('посажено: ' + Object.entries(sownNow).map(([id, n]) => nm(id) + ' (' + n + ')').join(', '));
     if (buy.some((e) => e.itemId === TRADER)) {
       if (hasTrader()) say('куплен Торговец'); else { traderWait = Date.now() + 6 * 36e5; say('Торговца купить не удалось: сервер не принял покупку. Попробую через 6 часов.', true); }
@@ -1421,8 +1435,8 @@
     const value = (x) => {
       const st = digStats[bare(x.item)] || { tries: 0, coins: 0, xp: 0, items: {} }, found = Object.entries(st.items);
       const hits = found.filter(([k]) => want.has(k)).reduce((a, [, n]) => a + n, 0);
-      const m = (shared.mode || {}).name, w = m === 'coins' ? [10, 0.5, 10] : m === 'parts' ? [25, 0.5, 50] : [10, 1, 50]; // находки, опыт, монет за очко
-      return (w[0] * hits + w[1] * st.xp + st.coins / w[2] + found.reduce((a, [, n]) => a + n, 0) + 10) / (st.tries + 2) + (tipped(x) ? (shared.mode && shared.mode.name === 'parts' ? 8 : 4) : tips.kinds.has(T(x)) ? 0.5 : 0) - pri[T(x)];
+      const m = (shared.mode || {}).name, w = m === 'coins' ? [10, 10] : m === 'parts' ? [25, 50] : [10, 12]; // находки, монет за очко
+      return (w[0] * hits + st.coins / w[1] + found.reduce((a, [, n]) => a + n, 0) + 10) / (st.tries + 2) + (tipped(x) ? (shared.mode && shared.mode.name === 'parts' ? 8 : 4) : tips.kinds.has(T(x)) ? 0.5 : 0) - pri[T(x)];
     };
     return objects.filter((x) => T(x) in pri).map((x) => { const n = again[x.item] || 0; again[x.item] = n + 1; return { v: value(x) - n, id: x.id, x: x.x, y: x.y, item: bare(x.item) }; }).sort((a, b) => b.v - a.v).slice(0, 5);
   }
@@ -1477,7 +1491,7 @@
       const v = (await goTo(u)).find((e) => e.type === 'gameState');
       today.users.push(u);
       if (!v) { saveGuests(); continue; }
-      const o = v.gameObjects, ev = !on('boxes') ? [] : o.filter((x) => T(x) === 'pickupBox').map((x) => item('pick', { objId: x.id }));
+      const o = v.gameObjects, ev = !on('boxes') ? [] : o.filter(looseBox).map((x) => item('pick', { objId: x.id }));
       if (on('digs') && v.haveTreasure && !v.isAway) { const spots = digSpots(o); if (spots.length) today.plan[u] = spots; }
       if (on('treats')) ev.push(...knocks(u, o, (guestBook[u] || {}).last ? 0 : reserved()));
       // удобрить плодовое дерево друга (раз в день у каждого; дерево сервер выбирает сам)
@@ -1499,7 +1513,7 @@
 
   const nm = (id) => (IT[bare(id)] || {}).name || bare(id);
   // мусор: дешёвые украшения, которые не нужны заданиям и которые можно купить заново за монеты
-  const junk = () => { const keepIds = later(); return G.filter((o) => { const it = IT[bare(o.item)] || {}; return it.type === 'decoration' && it.sellCoins > 0 && it.sellCoins <= settings.junkPrice && !keepIds.has(it.id) && canBuy(it, Infinity); }); };
+  const junk = () => { const keepIds = later(); return G.filter((o) => { const it = IT[bare(o.item)] || {}; return it.type === 'decoration' && reachable(o) && it.sellCoins > 0 && it.sellCoins <= settings.junkPrice && !keepIds.has(it.id) && canBuy(it, Infinity); }); };
 
   // ---------------------------------------------------------------- управление
 
@@ -1519,7 +1533,7 @@
     key = null;
     if (['TimeoutError', 'AbortError'].includes(e.name)) e = new Trouble('net', 'Сайт игры отвечает слишком медленно.'); // оборвалось посреди ответа
     const kind = e instanceof Trouble ? e.kind : 'bug';
-    if (kind === 'bug') console.error('autoZF:', e);
+    if (kind === 'bug') { console.error('autoZF:', e); store.set('errors', [...store.get('errors', []), { t: Date.now(), v: VERSION, phase: shared.phase, text: String(e.stack || e.message).replace(/https?:\/\/\S+?(?=:\d+:\d+)/g, '').slice(0, 600) }].slice(-10)); }
     shared.trouble = kind;
     if (kind === 'other') {
       step = ''; // в другом окне играет человек: его прирост не наш
@@ -1801,6 +1815,8 @@
     .promo, .mode { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
     .promo > div, .mode > div { min-width: 0; } .promo button, .mode button { flex: none; } .home .stack { margin: 0; }
     .preset { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+    .sow { display: flex; flex-direction: column; gap: 6px; } .sow label { display: flex; flex-direction: column; gap: 6px; } .sow select { width: 100%; }
+    textarea { width: 100%; font: 12px/1.4 ui-monospace, monospace; color: inherit; background: var(--bg); border: 1px solid var(--off); border-radius: 8px; padding: 8px; }
     .past { margin-top: 14px; }
     .quest { padding: 14px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
     .quest ul { list-style: none; margin: 0; padding: 0; font-size: 14px; }
@@ -1832,7 +1848,7 @@
     const modeName = h('b'), modeWhy = h('p', { className: 'soft' });
     const modeLine = h('div', { className: 'mode' }, h('div', {}, modeName, modeWhy), h('button', { type: 'button', className: 'second', textContent: 'Сменить', onclick: () => { show('settings'); fields.mode.focus(); } }));
     const mySelf = h('button', { type: 'button', className: 'second', onclick: () => { mySelf.disabled = true; mySelf.textContent = 'Открываю игру'; playMyself(); } });
-    const el = h('div', { className: 'home' }, h('div', {}, title, sub), note, rules, big, onScreen ? h('div', { className: 'row' }, mySelf, h('button', { type: 'button', className: 'second', textContent: 'Настройки', onclick: () => show('settings') })) : null, modeLine, h('div', {}, stats, session), promoView(), dayView(), journal);
+    const el = h('div', { className: 'home' }, h('div', {}, title, sub), note, rules, big, onScreen ? h('div', { className: 'row' }, mySelf, h('button', { type: 'button', className: 'second', textContent: 'Настройки', onclick: () => show('settings') })) : null, modeLine, sowView(), h('div', {}, stats, session), promoView(), dayView(), journal);
     big.onclick = () => { if (wanted()) stop(); else if (working()) cancel(); else start(); };
     let drawn = '';
     views.push(() => {
@@ -1850,7 +1866,7 @@
       mySelf.textContent = mySelf.disabled ? mySelf.textContent : run || busy ? 'Остановить и играть самому' : 'Играть самому';
       const me = shared.me, base = shared.base, m = shared.mode;
       modeLine.hidden = !m;
-      if (m) { modeName.textContent = 'Режим «' + (MODES[m.name] || '') + '»'; modeWhy.textContent = m.why.charAt(0).toUpperCase() + m.why.slice(1) + '.'; }
+      if (m) { modeName.textContent = 'Режим «' + (MODE_NAMES[m.name] || 'Обычный') + '»'; modeWhy.textContent = m.why.charAt(0).toUpperCase() + m.why.slice(1) + '.'; }
       stats.hidden = session.hidden = !me;
       if (me) for (const [c, k] of [[level, 'level'], [xp, 'xp'], [coins, 'coins']]) {
         const gain = base ? me[k] - base[k] : 0;
@@ -1885,6 +1901,7 @@
       input.name = name;
       input.onchange = () => change(name, kind === 'boolean' ? input.checked : input.value);
       fields[name] = input;
+      if (extra.hidden) return null; // этот пункт живёт на главной вкладке
       return h('label', { className: kind === 'string' ? 'opt wide' : 'opt' }, h('span', {}, label, hint ? h('span', { className: extra.danger ? 'soft warn' : 'soft', textContent: hint }) : null), input);
     })));
     return el;
@@ -1895,7 +1912,7 @@
     const buttons = Object.entries(TASKS).map(([name, [title, hint]]) => { const b = h('button', { type: 'button', className: 'second', textContent: title, onclick: () => { command(name); if (!onPlay) show('home'); } }); b.dataset.task = name; return h('div', { className: 'task' }, b, h('p', { className: 'soft', textContent: hint })); });
     const hint = h('p', { className: 'soft' });
     views.push(() => { const no = blocked || !!shared.task && working() || !!pending; for (const b of buttons) b.firstChild.disabled = no; hint.textContent = working() && wanted() ? 'autoZF сейчас играет. Выбранное действие он выполнит, когда закончит текущий круг.' : 'Разовые действия, без запуска постоянной игры.'; });
-    return h('div', {}, h('div', { className: 'stack' }, hint), ...buttons);
+    return h('div', {}, h('div', { className: 'stack' }, hint), ...buttons, reportView());
   }
 
   // «2026-12-22» → «22 декабря»; игровые сутки идут по Москве, поэтому без пересчёта в местное время
@@ -1918,6 +1935,46 @@
         ...(past.length ? [h('h3', { className: 'past', textContent: 'Прошлые дни' }), h('table', { className: 'day' }, h('tbody', {}, ...past.map((x) => line('td', dayName(x.day), sums(x)))))] : []));
     });
     return el;
+  }
+  function sowView() { // что сажать: сам, ждать или выбранное растение
+    const pick = h('select', { ariaLabel: 'Что сажать' }), note = h('p', { className: 'soft' });
+    pick.onchange = () => {
+      readSettings(); settings.sow = cleaned('sow', pick.value); saveSettings(); drawSettings();
+      if (settings.sow !== 'wait' && working() && !shared.phase) resume(); // посадить сразу, не дожидаясь следующего круга
+      draw();
+    };
+    let drawn = '';
+    views.push(() => {
+      const who = store.get('user', ''), list = store.get('seeds.' + who, []), empty = store.get('empty.' + who, 0), mark = JSON.stringify(list);
+      if (mark !== drawn) {
+        drawn = mark;
+        const time = (x) => (x < 1 ? Math.round(x * 60) + ' мин' : x.toLocaleString('ru', { maximumFractionDigits: 1 }) + ' ч');
+        pick.replaceChildren(h('option', { value: 'auto', textContent: 'Выбирать автоматически' }), h('option', { value: 'wait', textContent: 'Ничего: собирать и ждать меня' }),
+          ...list.map((x) => h('option', { value: x.id, textContent: x.name + ': ' + time(x.hours) + ', прибыль ' + num(x.gain) + ', опыт ' + x.xp })));
+        if (!['auto', 'wait'].includes(settings.sow) && !list.some((x) => x.id === settings.sow)) pick.append(h('option', { value: settings.sow, textContent: settings.sow }));
+      }
+      if (pick.value !== settings.sow) pick.value = settings.sow;
+      note.textContent = !settings.crops ? 'Сбор и посадка выключены на вкладке «Что делать».' : settings.sow === 'wait' ? (empty ? 'Свободных грядок: ' + empty + '. Выберите растение, и autoZF его посадит.' : 'Урожай соберу сразу, сажать буду, когда выберете растение.') : settings.sow === 'auto' ? 'Сначала то, что просят задания.' : 'Только это растение, пока вы не выберете другое.';
+    });
+    return h('div', { className: 'sow' }, h('label', {}, h('b', { textContent: 'Что сажать' }), pick), note);
+  }
+  // Отчёт для автора: человек видит его целиком и отправляет сам. Имена, номера игроков и подпись к подаркам не попадают.
+  function report() {
+    const who = store.get('user', ''), farm = store.get('farm.' + who, {}), own = Object.fromEntries(Object.entries(settings).filter(([k, v]) => k !== 'giftMsg' && v !== DEFAULTS[k]));
+    const clean = (t) => t.replace(/^гости: .*?;/, 'гости: (имена скрыты);').replace(/\b\d+\.\d+\.\d+\b(?!\s*→)/g, (x) => (/^1\.\d{1,2}\.\d{1,2}$/.test(x) ? x : '(номер)'));
+    const time = (t) => new Date(t).toLocaleString('ru', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    return ['Отчёт autoZF ' + VERSION, 'Браузер: ' + navigator.userAgent, 'Уровень, опыт, монеты: ' + (shared.me ? [shared.me.level, shared.me.xp, shared.me.coins].join(', ') : 'ещё не запускался'),
+      'Изменённые настройки: ' + JSON.stringify(own), 'Режим: ' + (shared.mode ? shared.mode.name + ', ' + shared.mode.why : 'нет'), 'Ферма: ' + JSON.stringify(farm),
+      'Сводка по дням: ' + JSON.stringify(store.get('days.' + who, []).slice(-3)), '', 'Ошибки:', ...store.get('errors', []).map((x) => time(x.t) + ' ' + x.v + ' ' + x.phase + '\n' + x.text), '', 'Журнал:',
+      ...shared.log.map((l) => time(l.t) + (l.bad ? ' ! ' : ' ') + clean(l.text))].join('\n');
+  }
+  function reportView() {
+    const text = h('textarea', { readOnly: true, rows: 10, hidden: true, ariaLabel: 'Отчёт' }), told = h('p', { className: 'soft', role: 'status' });
+    const copy = h('button', { type: 'button', className: 'second', textContent: 'Скопировать', hidden: true, onclick: async () => {
+      try { await navigator.clipboard.writeText(text.value); told.textContent = 'Скопировано. Отправьте автору скрипта любым удобным способом.'; } catch (e) { text.focus(); text.select(); told.textContent = 'Текст выделен: нажмите Ctrl+C.'; }
+    } });
+    const make = h('button', { type: 'button', className: 'second', textContent: 'Собрать отчёт для автора', onclick: () => { text.value = report(); text.hidden = copy.hidden = false; told.textContent = 'Проверьте текст. Сам скрипт никуда его не отправляет.'; } });
+    return h('div', { className: 'task' }, make, h('p', { className: 'soft', textContent: 'Если что-то работает не так. В отчёте журнал, ошибки, настройки и состав фермы, без имён, номеров игроков и паролей.' }), text, copy, told);
   }
   function promoView() {
     const el = h('div', { className: 'stack' }), answer = h('p', { className: 'soft', role: 'status' });

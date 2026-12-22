@@ -18,7 +18,10 @@ ITEMS = [
      "level": 1, "objAnim": ["small"]},
     {"id": "WG", "type": "woodGrave", "name": "Дровосек", "buyCoins": 1000, "level": 1,
      "objAnim": ["small"]},
-    {"id": "TREE", "type": "woodTree", "name": "Дерево", "objAnim": ["small"]},
+    {"id": "TREE", "type": "woodTree", "name": "Дерево", "objAnim": ["small"], "box": "@BOX"},
+    {"id": "BAG", "type": "pickupBox", "name": "Мешок с подарками", "buyCash": 7,
+     "objAnim": ["small"]},
+    {"id": "main", "type": "location", "areas": [{"name": "second", "cells": [4]}]},
     {"id": "BOX", "type": "pickupBox", "name": "Сундук", "objAnim": ["small"]},
     {"id": "ELKA", "type": "newYearTree", "name": "Ёлка", "placesCount": 5,
      "gifts": ["@CAKE_PACK_FREE1"], "objAnim": ["small"]},
@@ -72,6 +75,7 @@ class FakeSite:
         self.dug, self.missions, self.talk, self.news = [], [], [], ""
         self.swaps, self.level, self.wishes = "", 3, {}
         self.gifts, self.levels = [], {}
+        self.areas, self.islands = [], []  # купленные участки; другие острова игрока
         self.world = None  # своя карта, если нужна тесная ферма
         self.cash, self.thief = 7, False  # thief: зомбаксы пропадают сами
         self.broken = 0  # столько раз справочник ответит ошибкой
@@ -177,9 +181,12 @@ class FakeSite:
                 "gameMoney": self.coins, "cashMoney": self.cash, "experience": self.xp, "level": self.level,
                 "storageItems": [{"item": f"@{k}", "count": n} for k, n in self.storage.items()],
                 "remoteNewYear": self.trees, "remoteTrickTreating": self.packs,
-                "allMissions": self.missions, "gifts": self.gifts, "collectionItems": {},
+                "locationInfos": self.islands, "allMissions": self.missions, "gifts": self.gifts, "collectionItems": {},
             }  # fmt: skip
-            place = {"location": {"id": "main"}, "gameObjects": self.objects}
+            place = {
+                "location": {"id": "main", "openedAreas": self.areas},
+                "gameObjects": self.objects,
+            }
             reply["params"] = {"event": place}
         else:
             reply["events"] = [answer for e in body["events"] if (answer := self.event(e))]
@@ -205,6 +212,7 @@ class FakeSite:
             self.here = event["user"]
             guest = [
                 self.obj(1, "BOX", 0, 0),
+                self.obj(9, "BAG", 5, 5),
                 self.obj(2, "FENCE", 1, 1),
                 self.obj(3, "ELKA", 2, 2),
             ]
@@ -215,7 +223,7 @@ class FakeSite:
         if action == "remoteDig":
             self.dug.append(self.here)
             self.xp += 2
-            loot = [{"type": "coins", "count": 5}]
+            loot = [{"type": "coins", "count": 150 if self.here in self.rich else 5}]
             return {"id": event["id"], "type": "pickup", "action": "add", "pickups": loot}
         if action == "remoteTrickTreating":
             pack = f"@{event['itemId']}"

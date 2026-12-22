@@ -795,29 +795,89 @@ def test_only_spare_free_gifts_are_sold(web, sell):
     assert sold.get("CR_44") == (50 if sell else None) and "LOG" not in sold  # 30 на дом и 20 запас
 
 
-def test_bargain_building_is_bought_and_raised_even_while_saving(web):
+def test_nothing_is_bought_for_experience(web):
     snowman = {"id": "B_SNOWMAN", "type": "building", "name": "Снеговик", "buyCoins": 5000}
-    snowman |= {"level": 10, "objAnim": ["ground"], "moved": True}
-    snowman["upgrades"] = [
-        {
-            "xp": 500,
-            "materials": [{"item": "@CR_44", "count": 10}, {"item": "@COINS", "count": 5000}],
-        },
-        {"xp": 5, "materials": [{"item": "@CR_44", "count": 1}, {"item": "@COINS", "count": 5000}]},
-    ]
-    browser = web(with_items(snowman))
-    site = browser.site
-    site.level, site.coins = 12, 5600
-    site.storage["CR_44"] = 40
-    stored = {"autozf.settings": {"mode": "coins", "hire": False}}
-    page = browser.open(**stored, **{"autozf.guests.1.103.777": busy_day()})
+    browser = web(with_items(snowman | {"level": 1, "xp": 50, "objAnim": ["small"]}))
+    browser.site.level, browser.site.coins = 12, 90000
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
     launch(page)
     wait_state(page, "s.cycles === 1 && s.nextAt")
-    assert "B_SNOWMAN" in [e["itemId"] for e in site.did("buy")] and not site.did("upgrade")
-    site.coins = 90000
-    page.reload()
+    assert "B_SNOWMAN" not in [e["itemId"] for e in browser.site.did("buy")]
+    assert state(page)["mode"]["name"] != "xp"
+
+
+def test_bought_bags_stay_closed(web):
+    browser = web()
+    site = browser.site
+    site.objects += [site.obj(50, "BAG", 50, 50), site.obj(51, "BOX", 54, 50)]
+    page = browser.open()
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    picked = [e.get("objId") for e in site.did("pick")]
+    assert 51 in picked and 1 in picked  # сундук от дерева у себя и сундук у друга
+    assert 50 not in picked and 9 not in picked
+
+
+def test_player_chooses_what_to_sow(web):
+    browser = web()
+    site = browser.site
+    stored = {"autozf.settings": {"sow": "wait"}, "autozf.guests.1.103.777": busy_day()}
+    page = browser.open(**stored)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    grown = [e["itemId"] for e in site.did("buy")]
+    assert "S_1" not in grown and "P_1" not in grown and site.did("pick")
+    assert "жду, что вы выберете" in json.dumps(state(page)["log"], ensure_ascii=False)
+    page.get_by_role("dialog").get_by_label("Что сажать").select_option("P_1")
     wait_state(page, "s.cycles === 2 && s.nextAt")
-    assert len(site.did("upgrade")) == 1
+    assert "P_1" in [e["itemId"] for e in site.did("buy")]
+
+
+@pytest.mark.parametrize("bought", [False, True])
+def test_closed_land_is_left_alone(web, bought):
+    browser = web()
+    site = browser.site
+    cells = [4 if x < 16 and y >= 32 else 1 for y in range(64) for x in range(64)]
+    site.world = zlib.compress(struct.pack(">2i4096i", 64, 64, *cells))
+    site.areas = ["second"] if bought else []
+    site.objects = [o for o in site.objects if o["item"] != "@TREE"]
+    site.objects.append(site.obj(5, "TREE", 10, 80, materialCount=9))
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert (5 in [e.get("extraId") for e in site.did("gain")]) == bought
+
+
+def test_new_objects_get_numbers_above_other_islands(web):
+    browser = web()
+    site = browser.site
+    site.coins = 9000
+    site.islands = [
+        {
+            "locationId": "isle_01",
+            "maxGameObjectId": 7000,
+            "occupiedBrainsCount": 2,
+            "openedAreas": [],
+        }
+    ]
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    fresh = [e["objId"] for e in site.did("buy") if e["itemId"] == "GROUND"]
+    assert fresh and min(fresh) > 7000
+
+
+def test_report_is_shown_to_the_player_and_has_no_names(web):
+    browser = web()
+    page = browser.open(**{"autozf.settings": {"giftMsg": "Секретная подпись"}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    tab(page, "Действия")
+    page.get_by_role("button", name="Собрать отчёт для автора").click()
+    text = page.get_by_label("Отчёт", exact=True).input_value()
+    assert "Отчёт autoZF " in text and "Журнал:" in text and "круг закончен" in text
+    assert "Аня" not in text and "Вася" not in text and "1.103." not in text
+    assert "Секретная" not in text
 
 
 def test_unanswered_guests_wait_for_the_limit_and_the_next_day(web):
