@@ -70,7 +70,7 @@ class FakeSite:
         self.logged_in, self.csp, self.refuse = True, "", False
         self.key, self.keys, self.events, self.posts, self.paths, self.other = 1, 0, [], [], [], []
         self.dug, self.missions, self.talk, self.news = [], [], [], ""
-        self.swaps = ""
+        self.swaps, self.level, self.wishes = "", 3, {}
         self.trees, self.packs, self.limit = [], [], 100  # что уже подарено; предел сервера
         self.coins, self.xp, self.storage = 1000, 40, {}
         self.objects = [
@@ -165,7 +165,7 @@ class FakeSite:
             reply = {"cmd": "ERR", "msg": "SERVER_OTHER_WINDOW"}
         elif body["type"] == "START":
             reply["state"] = {
-                "gameMoney": self.coins, "cashMoney": 7, "experience": self.xp, "level": 3,
+                "gameMoney": self.coins, "cashMoney": 7, "experience": self.xp, "level": self.level,
                 "storageItems": [{"item": f"@{k}", "count": n} for k, n in self.storage.items()],
                 "remoteNewYear": self.trees, "remoteTrickTreating": self.packs,
                 "allMissions": self.missions, "gifts": [], "collectionItems": {},
@@ -182,7 +182,14 @@ class FakeSite:
         action = event["action"]
         target = next((o for o in self.objects if o["id"] == event.get("objId")), None)
         if action == "getInfo":
-            cards = [{"id": u, "name": self.names.get(u, "друг")} for u in event["players"]]
+            cards = [
+                {
+                    "id": u,
+                    "name": self.names.get(u, "друг"),
+                    "liteGameState": {"wishlist": self.wishes.get(u, [])},
+                }
+                for u in event["players"]
+            ]
             return {"type": "players", "players": cards}
         if action == "gameState":
             self.here = event["user"]
@@ -206,6 +213,8 @@ class FakeSite:
                 self.packs.append({"item": pack, "user": self.here})
         elif action == "remoteNewYear":
             self.trees.append({"treeId": str(event["objId"]), "user": self.here})
+        if action == "sendGift":
+            self.storage["GIFT"] -= 1
         if action == "dig":
             target.update(item="@GROUND")
             self.xp += 1
@@ -219,7 +228,8 @@ class FakeSite:
         elif action == "sell":
             self.objects.remove(target)
         elif action == "buy":
-            item = next(i for i in ITEMS if i["id"] == event["itemId"])
+            extra = {"id": event["itemId"], "type": "extra", "buyCoins": 50000}
+            item = next((i for i in ITEMS if i["id"] == event["itemId"]), extra)
             self.coins -= item["buyCoins"]
             if target is None:
                 target = self.obj(event["objId"], item["id"], event["x"], event["y"])

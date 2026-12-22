@@ -1,9 +1,10 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.3.0
+// @version      1.4.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
+// @icon         https://zombiefarm.top/apple-touch-icon.png
 // @match        https://zombiefarm.top/*
 // @run-at       document-idle
 // @noframes
@@ -20,7 +21,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.3.0';
+  const VERSION = '1.4.0';
   if (window.top !== window || document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -32,7 +33,11 @@
   const oldKey = (key) => { try { return localStorage.getItem(key); } catch (e) { return null; } };
 
   // Настройки: [имя, подпись, пояснение, по умолчанию, особенности]
+  const MODES = { xp: 'Опыт', coins: 'Монеты', parts: 'Материалы' };
   const GROUPS = [
+    ['Режим', [
+      ['mode', 'Что сейчас важнее', 'Автоматически: копит монеты, если их не хватает на нужную покупку, ищет материалы, если стоят улучшения, а в остальное время набирает опыт.', 'auto', { options: { auto: 'Выбирать автоматически', ...MODES } }],
+    ]],
     ['Грядки и урожай', [
       ['crops', 'Собирать урожай и сажать', 'Сначала то, что просят задания, потом то, что даёт больше опыта.', true],
       ['sellCrops', 'Продавать лишний урожай', 'Нужное заданиям остаётся на складе.', true],
@@ -53,7 +58,7 @@
     ['Задания и коллекции', [
       ['cook', 'Варить блюда', 'Для заданий и улучшений.', true],
       ['craft', 'Изготавливать предметы', 'Для заданий и улучшений.', true],
-      ['questGifts', 'Дарить со склада, когда просит задание', 'Подарок получает сосед-бот.', true],
+      ['questGifts', 'Дарить со склада, когда просит задание', 'Сначала друзьям, у которых эта вещь в желаниях, иначе соседу-боту.', true],
       ['trades', 'Искать полезные обмены', 'На странице «Торговля»: что нужно вашим заданиям и постройкам и что можно отдать без ущерба. Соглашаетесь вы сами, нужен Торговец.', true],
       ['collections', 'Менять собранные коллекции на награду', 'Нужные ближайшим заданиям остаются.', true],
       ['wishlist', 'Заполнять список желаний', 'Тем, что нужно заданиям и постройкам.', true],
@@ -63,6 +68,7 @@
       ['bonus', 'Забирать ежедневный бонус', '', true],
       ['freeGifts', 'Раз в сутки дарить друзьям бесплатный подарок', 'Со склада ничего не уходит.', true],
       ['promo', 'Находить промокоды в новостях', 'Код появится на главной вкладке, активируете его вы одной кнопкой.', true],
+      ['promoAuto', 'Активировать их без вас', 'Сайт пишет, что коды для живых игроков, а не для ботов. Включайте, только если поддержка письменно разрешила это вашему аккаунту.', false, { danger: true }],
       ['giftMsg', 'Подпись к подарку', 'Можно оставить пустой.', '', { max: 100 }],
     ]],
     ['В гостях у друзей', [
@@ -91,6 +97,7 @@
   const DEFAULTS = Object.fromEntries(GROUPS.flatMap(([, list]) => list.map(([name, , , usual]) => [name, usual])));
   const LIMITS = Object.fromEntries(GROUPS.flatMap(([, list]) => list.map(([name, , , , extra]) => [name, extra || {}])));
   function cleaned(name, value) { // значение нужного вида и в пределах, иначе обычное
+    if (name === 'mode') return value === 'auto' || value in MODES ? value : 'auto';
     const usual = DEFAULTS[name], { min, max } = LIMITS[name];
     if (typeof usual === 'boolean') return typeof value === 'boolean' ? value : usual;
     if (typeof usual === 'string') return String(value ?? '').slice(0, max);
@@ -137,7 +144,7 @@
   // ---------------------------------------------------------------- состояние, общее для вкладок
 
   // Пишет его только та вкладка, где идёт работа; остальные показывают.
-  const EMPTY = { active: false, beat: 0, phase: '', nextAt: 0, trouble: '', problem: '', task: '', me: null, base: null, cycles: 0, log: [] };
+  const EMPTY = { active: false, beat: 0, phase: '', nextAt: 0, trouble: '', problem: '', task: '', me: null, base: null, mode: null, cycles: 0, log: [] };
   let shared = { ...EMPTY, ...store.get('state', {}) };
   let mine = false; // эта вкладка сейчас работает
   let publishTimer = 0;
@@ -429,8 +436,12 @@
     const left = (i) => Math.min(...tasks.filter((t) => t.left > 0 && t.seeds.has(i.id)).map((t) => t.left));
     if (quest.length) return best(quest, (i) => [-left(i), profit(i)]);
     // заданиям ничего не нужно: опыт в час, при равном опыте то, что быстрее окупается
-    const bonus = achBonus();
-    return best(ok.filter((i) => profit(i) > 0), (i) => [((i.xp || 0) + 1 + (bonus[i.id] || 0)) * 3600 / i.harvestTime, profit(i) / i.buyCoins]); // +1: опыт за сам сбор, см. HARVEST_XP в planner.py
+    const bonus = achBonus(), xpRate = (i) => ((i.xp || 0) + 1 + (bonus[i.id] || 0)) * 3600 / i.harvestTime;
+    if (shared.mode && shared.mode.name === 'coins') { // самое прибыльное в час; ради десятой части прибыли опыт не теряем
+      const top = Math.max(...ok.map(profit));
+      if (top > 0) return best(ok.filter((i) => profit(i) >= top * 0.9), (i) => [xpRate(i), profit(i)]);
+    }
+    return best(ok.filter((i) => profit(i) > 0), (i) => [xpRate(i), profit(i) / i.buyCoins]); // +1: опыт за сам сбор, см. HARVEST_XP в planner.py
   }
   // витрина магазина: чего в ней нет, сервер не продаёт (Catalog.sold); грядки продаются и без неё
   let onSale = null;
@@ -603,7 +614,7 @@
   // одна постройка за цикл: что просит купить открытое задание, потом список BUILDINGS (plan_buildings).
   // Покупка засчитывается, только пока задание открыто, поэтому нужное будущим заданиям заранее не берём.
   const BUILDINGS = ['B_LIGHTHOUSE', 'B_MILL', 'B_PYRAMID'];
-  function buildingPlan(budget, placed, objId) {
+  function buildingPlan(budget, placed, objId, look = false) { // look: только назвать постройку, не покупать
     const owned = new Set(G.map((o) => bare(o.item))), done = new Set((S.allMissions || []).filter((q) => q.finished).map((q) => bare(q.item))), open = new Set(activeMissions().map((q) => bare(q.item)));
     const house = (x) => (IT[x] || {}).type === 'building', later = new Set();
     for (const [id, m] of Object.entries(needs().missions)) if (!done.has(id) && !open.has(id)) for (const t of m.tasks) if (t.type === 'buy' && (t.item || []).length <= 5) (t.item || []).map(bare).filter(house).forEach((x) => later.add(x));
@@ -611,6 +622,7 @@
     quest.sort((a, b) => (IT[a].buyCoins || 0) - (IT[b].buyCoins || 0));
     for (const id of [...quest, ...BUILDINGS.filter((x) => !owned.has(x) && !later.has(x))]) {
       const spot = canBuy(IT[id], budget) && nearSpot(id, plot.x, plot.y, placed);
+      if (spot && look) return id;
       if (spot) { say('строю ' + nm(id)); return item('buy', { objId, itemId: id, x: spot[0], y: spot[1] }); }
     }
     return null;
@@ -619,6 +631,39 @@
   const TRADER = 'SC_TRADER_GRAVE_COINS', TRADER_PRICE = 50000;
   let traderWait = 0;
   const hasTrader = () => G.some((o) => T(o) === 'traderGrave') || (S.storageObjects || []).concat(S.storageGameObjects || []).some((o) => (IT[bare((o || {}).item || '')] || {}).type === 'traderGrave');
+  const wantsTrader = () => on('trader') && S.level >= 10 && !hasTrader() && traderWait < Date.now() && S.gameMoney < 1e6; // первый стоит 50 000, следующие миллион
+
+  // Режим: что сейчас держит развитие. Монеты — не хватает на покупку, для которой остальное готово; материалы — стоят
+  // улучшения; иначе опыт. Подробности в docs/client.md, раздел «Режимы».
+  function coinGoal() { // на что копить: { name, lack, hours }
+    const money = S.gameMoney - settings.reserve, have = stock(), hold = reserve(), goals = [];
+    const plots = G.filter((o) => ['seed', 'slag', 'ground'].includes(T(o))), at = plots[0];
+    const rate = 0.7 * plots.length * Math.max(0, ...seeds().filter((i) => canBuy(i, Infinity) && i.harvestTime > 0).map(profit)); // часть времени грядки ждут
+    const add = (name, cost, first) => { if (cost > money && rate > 0) goals.push({ name, lack: cost - money, hours: (cost - money) / rate, first }); };
+    if (wantsTrader()) add('Торговец', TRADER_PRICE, true);
+    if (on('upgrade')) for (const o of G) {
+      const next = ((IT[bare(o.item)] || {}).upgrades || [])[o.level || 0], need = Object.fromEntries(((next || {}).materials || []).map((m) => [bare(m.item), m.count])), coins = need.COINS || 0;
+      delete need.COINS;
+      if (next && coins && !need.CASH && Object.entries(need).every(([i, n]) => (have[i] || 0) - (hold[i] || 0) >= n)) add(nm(o.item) + ', уровень ' + ((o.level || 0) + 1), coins);
+    }
+    if (on('build') && at) {
+      const plan = buildingPlan(Infinity, [], 0, true);
+      if (plan) add(nm(plan), IT[plan].buyCoins);
+    }
+    return goals.filter((g) => g.first || g.hours <= 48).sort((a, b) => !!b.first - !!a.first || a.lack - b.lack)[0]; // ради далёкой цели всё остальное не бросаем
+  }
+  function pickMode() {
+    let name = settings.mode, why = 'выбран вами';
+    if (name === 'auto') {
+      const goal = coinGoal(), lack = Object.entries(missingParts()).sort((a, b) => a[1] - b[1]);
+      if (goal) { name = 'coins'; why = 'копим на покупку: ' + goal.name + '. Не хватает ' + Math.ceil(goal.lack).toLocaleString('ru') + ' монет, это примерно ' + Math.max(1, Math.round(goal.hours)) + ' ч'; }
+      else if (lack.length) { name = 'parts'; why = 'монет хватает, а улучшения ждут: ' + lack.slice(0, 3).map(([i, n]) => nm(i) + ' (' + n + ')').join(', '); }
+      else { name = 'xp'; why = 'на всё нужное хватает и монет, и материалов'; }
+    }
+    if ((shared.mode || {}).name !== name) say('режим «' + MODES[name] + '»: ' + why);
+    shared.mode = { name, why };
+    publish();
+  }
   async function field() { // своя ферма: всё, что включено в настройках
     await restart();
     const t = now(), ev = [], reap = [];
@@ -666,7 +711,8 @@
     tally('crops'); step = 'spend';
 
     let budget = S.gameMoney - settings.reserve, planted = 0;
-    const saving = on('trader') && S.level >= 10 && !hasTrader();
+    pickMode();
+    const saving = shared.mode.name === 'coins';
     const tasks = pickTasks(), buy = [], sownNow = {};
     if (on('crops')) for (const o of G.filter((x) => x.item === '@GROUND')) {
       const seed = chooseSeed(budget, tasks);
@@ -683,11 +729,6 @@
     }
     let nextId = Math.max(...G.map((o) => o.id)) + 1 + buy.filter((e) => e.itemId === 'D_FLOWER1').length;
     const placed = [], plots = G.filter((o) => ['seed', 'slag', 'ground'].includes(T(o))), size = SOC[IT.GROUND.objAnim[0]];
-    if (saving) { // первый Торговец стоит 50 000, следующие миллион: с миллионом на счету не покупаем, чтобы не ошибиться ценой
-      const spot = plots.length && !(traderWait > Date.now()) && budget >= TRADER_PRICE && S.gameMoney < 1e6 && nearSpot(TRADER, plots[0].x, plots[0].y);
-      if (spot) { buy.push(item('buy', { objId: nextId++, itemId: TRADER, x: spot[0], y: spot[1] })); placed.push({ item: '@' + TRADER, x: spot[0], y: spot[1] }); }
-      budget = 0; // остальное подождёт: деньги идут на Торговца
-    }
     // место под постройки, которых ещё нет: грядки его не занимают
     const held = [];
     if (on('build')) for (const id of BUILDINGS) if (plots.length && !G.some((o) => bare(o.item) === id)) { const s = nearSpot(id, plots[0].x, plots[0].y, held); if (s) held.push({ item: '@' + id, x: s[0], y: s[1] }); }
@@ -700,6 +741,12 @@
       placed.push({ item: '@GROUND', x: spot[0], y: spot[1] });
       buy.push(item('buy', { objId: nextId, itemId: 'GROUND', x: spot[0], y: spot[1] }), item('buy', { itemId: seed.id, objId: nextId++, x: spot[0], y: spot[1] }));
     }
+    if (wantsTrader() && budget >= TRADER_PRICE && plots.length) { // с миллионом на счету не покупаем, чтобы не ошибиться ценой
+      const spot = nearSpot(TRADER, plots[0].x, plots[0].y, placed);
+      if (spot) { buy.push(item('buy', { objId: nextId++, itemId: TRADER, x: spot[0], y: spot[1] })); placed.push({ item: '@' + TRADER, x: spot[0], y: spot[1] }); budget -= TRADER_PRICE; }
+      else { traderWait = Date.now() + 36e5; say('На Торговца монет хватает, но для него нет места: освободите клетки рядом с грядками.', true); }
+    }
+    if (saving) budget = 0; // грядки и семена окупаются за часы, остальное подождёт
     const hire = !on('hire') || buy.some((e) => e.itemId === 'D_FLOWER1') ? null : hirePlan(budget, placed, nextId);
     if (hire) buy.push(hire);
     // одно улучшение постройки за цикл, если всё есть на складе и запас под задания цел (plan_upgrade)
@@ -720,10 +767,17 @@
     const house = !on('build') || buy.some((e) => e.itemId === 'D_FLOWER1') ? null : buildingPlan(budget, hire ? [...placed, { item: '@' + hire.itemId, x: hire.x, y: hire.y }] : placed, hire ? nextId + 1 : nextId);
     if (house) buy.push(house);
     // подарить со склада то, что просят задания; получатель — сосед-бот (plan_quest_gifts)
-    const inStock = stock();
-    if (on('questGifts')) for (const t of openTasks('sendGift')) if (t.items.length === 1) for (let n = Math.min(t.left, inStock[t.items[0]] || 0); n > 0; n--) buy.push({ type: 'gift', action: 'sendGift', gift: { item: '@' + t.items[0], count: 1, user: FV.channelid + '.' + FV.siteid + '.b1', msg: '' } });
+    const inStock = stock(), given = [];
+    if (on('questGifts')) for (const t of openTasks('sendGift')) if (t.items.length === 1) {
+      const n = Math.min(t.left, inStock[t.items[0]] || 0), who = n > 0 ? await wishers(t.items[0]) : [];
+      for (let k = 0; k < n; k++) buy.push({ type: 'gift', action: 'sendGift', gift: { item: '@' + t.items[0], count: 1, user: who[k] || FV.channelid + '.' + FV.siteid + '.b1', msg: '' } });
+      if (n > 0) given.push([t.items[0], inStock[t.items[0]], n, who.length]);
+    }
     if (buy.length) { await act(buy); await restart(); }
     tally('spend'); step = '';
+    for (const [id, had, n, friendly] of given) { // друзья подарка не получили (сервер отказал) — дальше только соседу-боту
+      if (friendly && (stock()[id] || 0) >= had) giftsRefused = true; else say('подарил по заданию: ' + nm(id) + ' (' + n + ')' + (friendly ? ', тем, кто просил' : ''));
+    }
     if (picked) say('собрано грядок: ' + picked);
     if (planted) say('посажено: ' + Object.entries(sownNow).map(([id, n]) => nm(id) + ' (' + n + ')').join(', '));
     if (buy.some((e) => e.itemId === TRADER)) {
@@ -804,6 +858,15 @@
   // Книга гостей: кто, когда и чем стучал в наши постройки. Хранится в браузере.
   // имена и желания игроков: players/getInfo отдаёт карточки пачкой
   const cards = async (ids) => { const out = []; for (let i = 0; i < ids.length; i += 100) out.push(...(await act([{ type: 'players', action: 'getInfo', players: ids.slice(i, i + 100) }])).flatMap((e) => e.players || [])); return new Map(out.map((p) => [p.id, p])); };
+  let giftsRefused = false, wishes = { at: 0, by: new Map() };
+  async function wishers(id) { // друзья, у которых эта вещь в списке желаний
+    if (giftsRefused || !(IT[id] || {}).gift) return [];
+    if (Date.now() - wishes.at > 36e5) {
+      const prefix = FV.channelid + '.' + FV.siteid + '.', who = await cards((await friendIds()).map((u) => prefix + u));
+      wishes = { at: Date.now(), by: new Map([...who].map(([u, p]) => [u, ((p.liteGameState || {}).wishlist || []).filter(Boolean).map(bare)])) };
+    }
+    return [...wishes.by].filter(([, list]) => list.includes(id)).map(([u]) => u).sort((a, b) => ((guestBook[b] || {}).last || 0) - ((guestBook[a] || {}).last || 0)); // сначала те, кто ходит к нам
+  }
   // Гости у нас: записать в книгу, принять подарки (дворцы: trick, ёлки: applyNewYearGift), улучшить дворец.
   async function hostGuests() {
     if (!on('host')) return;
@@ -940,7 +1003,8 @@
   }
 
   // Промокоды из новостей. Страница /promo просит, чтобы коды доставались живым игрокам, а не ботам, и запас у кода
-  // ограничен. Поэтому скрипт только находит код, а активирует его человек кнопкой на панели.
+  // ограничен. Поэтому обычно скрипт только находит код, а активирует его человек кнопкой на панели; сам он вводит
+  // коды, если человек включил promoAuto, получив на это письменное разрешение поддержки.
   let newsAt = 0;
   async function readNews() {
     if (!settings.promo || Date.now() - newsAt < 3 * 36e5) return;
@@ -954,8 +1018,9 @@
     const known = store.get('promo.' + user, []).map((c) => c.code);
     for (const c of codes) if (!known.includes(c.code)) say('в новостях новый промокод ' + c.code + ': кнопка на главной вкладке');
     keep('promo', codes);
+    if (settings.promoAuto) for (const c of codes) say('промокод ' + c.code + ': ' + (await usePromo(c.code)));
   }
-  async function usePromo(code) { // только по нажатию человека; возвращает ответ сайта
+  async function usePromo(code) { // возвращает ответ сайта
     const form = (await page('/promo')).querySelector('form[action="/promo"]');
     if (!form) throw LOGIN();
     const body = new URLSearchParams(new FormData(form));
@@ -987,7 +1052,7 @@
     return Math.max(0, (stock()[id] || 0) - (reserve()[id] || 0));
   }
   async function readTrades() {
-    if (!settings.trades || Date.now() - tradesAt < 30 * MINUTE) return;
+    if (!settings.trades || Date.now() - tradesAt < ((shared.mode || {}).name === 'parts' ? 10 : 30) * MINUTE) return;
     tradesAt = Date.now();
     const need = tradeNeeds(), ids = new Map(), lots = new Map();
     for (const i of items) if (i.name && ['collection', 'collectionItem', 'storage'].includes(i.type)) { const k = i.name.toLowerCase(); ids.set(k, (ids.get(k) || new Set()).add(i.id)); }
@@ -1086,7 +1151,8 @@
     const value = (x) => {
       const st = digStats[bare(x.item)] || { tries: 0, coins: 0, xp: 0, items: {} }, found = Object.entries(st.items);
       const hits = found.filter(([k]) => want.has(k)).reduce((a, [, n]) => a + n, 0);
-      return (10 * hits + st.xp + st.coins / 50 + found.reduce((a, [, n]) => a + n, 0) + 10) / (st.tries + 2) + (tipped(x) ? 4 : tips.kinds.has(T(x)) ? 0.5 : 0) - pri[T(x)];
+      const m = (shared.mode || {}).name, w = m === 'coins' ? [10, 0.5, 10] : m === 'parts' ? [25, 0.5, 50] : [10, 1, 50]; // находки, опыт, монет за очко
+      return (w[0] * hits + w[1] * st.xp + st.coins / w[2] + found.reduce((a, [, n]) => a + n, 0) + 10) / (st.tries + 2) + (tipped(x) ? (shared.mode && shared.mode.name === 'parts' ? 8 : 4) : tips.kinds.has(T(x)) ? 0.5 : 0) - pri[T(x)];
     };
     return objects.filter((x) => T(x) in pri).map((x) => { const n = again[x.item] || 0; again[x.item] = n + 1; return { v: value(x) - n, id: x.id, x: x.x, y: x.y, item: bare(x.item) }; }).sort((a, b) => b.v - a.v).slice(0, 5);
   }
@@ -1434,7 +1500,8 @@
     .opt input[type=checkbox]::after { content: ""; position: absolute; left: 3px; top: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform .15s; }
     .opt input[type=checkbox]:checked { background: var(--main); } .opt input[type=checkbox]:checked::after { transform: translateX(18px); }
     .opt input:not([type=checkbox]) { flex: none; width: 104px; min-height: 36px; padding: 0 10px; border: 1px solid var(--off); border-radius: 8px; background: var(--bg); }
-    .opt.wide { flex-direction: column; align-items: stretch; gap: 8px; } .opt.wide input { width: 100% !important; }
+    .opt.wide { flex-direction: column; align-items: stretch; gap: 8px; } .opt.wide input, .opt.wide select { width: 100% !important; }
+    select { font: inherit; color: inherit; min-height: 36px; padding: 0 10px; border: 1px solid var(--off); border-radius: 8px; background: var(--bg); }
     .task { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding: 14px 0; border-top: 1px solid var(--line); }
     .guest { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
     .guest > div { min-width: 0; } .guest .cash { flex: none; font-weight: 600; }
@@ -1442,8 +1509,8 @@
     .day th, .day td { padding: 6px 0; text-align: left; border-top: 1px solid var(--line); font-weight: 400; }
     .day th + th, .day td + td, .day th + td { text-align: right; padding-left: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
     .day thead th { border: 0; color: var(--soft); font-size: 13px; } .day tfoot th, .day tfoot td { font-weight: 600; }
-    .promo { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
-    .promo > div { min-width: 0; } .promo button { flex: none; } .home .stack { margin: 0; }
+    .promo, .mode { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
+    .promo > div, .mode > div { min-width: 0; } .promo button, .mode button { flex: none; } .home .stack { margin: 0; }
     .past { margin-top: 14px; }
     .quest { padding: 14px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
     .quest ul { list-style: none; margin: 0; padding: 0; font-size: 14px; }
@@ -1472,8 +1539,10 @@
     const level = cell('Уровень'), xp = cell('Опыт'), coins = cell('Монеты');
     const stats = h('dl', { className: 'stats' }, level.el, xp.el, coins.el), session = h('p', { className: 'soft' });
     const list = h('ol', { className: 'log' }), journal = h('section', {}, h('h3', { textContent: 'Журнал' }), list);
+    const modeName = h('b'), modeWhy = h('p', { className: 'soft' });
+    const modeLine = h('div', { className: 'mode' }, h('div', {}, modeName, modeWhy), h('button', { type: 'button', className: 'second', textContent: 'Сменить', onclick: () => { show('settings'); fields.mode.focus(); } }));
     const mySelf = h('button', { type: 'button', className: 'second', onclick: () => { mySelf.disabled = true; mySelf.textContent = 'Открываю игру'; playMyself(); } });
-    const el = h('div', { className: 'home' }, h('div', {}, title, sub), note, rules, big, onScreen ? h('div', { className: 'row' }, mySelf, h('button', { type: 'button', className: 'second', textContent: 'Настройки', onclick: () => show('settings') })) : null, h('div', {}, stats, session), promoView(), dayView(), journal);
+    const el = h('div', { className: 'home' }, h('div', {}, title, sub), note, rules, big, onScreen ? h('div', { className: 'row' }, mySelf, h('button', { type: 'button', className: 'second', textContent: 'Настройки', onclick: () => show('settings') })) : null, modeLine, h('div', {}, stats, session), promoView(), dayView(), journal);
     big.onclick = () => { if (wanted()) stop(); else if (working()) cancel(); else start(); };
     let drawn = '';
     views.push(() => {
@@ -1489,7 +1558,9 @@
       noteText.textContent = !navigator.locks ? 'Браузер устарел: обновите его, чтобы autoZF заработал.' : blocked ? 'Сайт сообщил о стороннем скрипте, поэтому autoZF ничего не делает. Напишите в поддержку игры (раздел «Поддержка» на сайте) и спросите, можно ли вам им пользоваться. Чтобы играть самому, выключите autoZF в Tampermonkey и обновите страницу.' : bad;
       enter.hidden = shared.trouble !== 'login'; again.hidden = !(busy && run && shared.trouble && shared.nextAt);
       mySelf.textContent = mySelf.disabled ? mySelf.textContent : run || busy ? 'Остановить и играть самому' : 'Играть самому';
-      const me = shared.me, base = shared.base;
+      const me = shared.me, base = shared.base, m = shared.mode;
+      modeLine.hidden = !m;
+      if (m) { modeName.textContent = 'Режим «' + (MODES[m.name] || '') + '»'; modeWhy.textContent = m.why.charAt(0).toUpperCase() + m.why.slice(1) + '.'; }
       stats.hidden = session.hidden = !me;
       if (me) for (const [c, k] of [[level, 'level'], [xp, 'xp'], [coins, 'coins']]) {
         const gain = base ? me[k] - base[k] : 0;
@@ -1508,7 +1579,7 @@
     const el = h('div', {}), change = (name, value) => { readSettings(); settings[name] = cleaned(name, value); saveSettings(); wake('friends'); drawSettings(); };
     el.append(h('div', { className: 'stack' }, h('p', { className: 'soft', textContent: 'Уже включено рекомендуемое. Изменения сохраняются сразу и действуют со следующего шага.' }), h('div', {}, h('button', { type: 'button', className: 'second', textContent: 'Вернуть рекомендуемое', onclick: () => { settings = { ...DEFAULTS, giftMsg: settings.giftMsg }; saveSettings(); drawSettings(); } }))));
     for (const [title, list] of GROUPS) el.append(h('fieldset', { className: 'group' }, h('legend', { textContent: title }), ...list.map(([name, label, hint, usual, extra = {}]) => {
-      const kind = typeof usual, input = h('input', kind === 'boolean' ? { type: 'checkbox' } : kind === 'number' ? { type: 'number', min: String(extra.min), max: String(extra.max) } : { type: 'text', maxLength: extra.max });
+      const kind = typeof usual, input = extra.options ? h('select', {}, ...Object.entries(extra.options).map(([value, text]) => h('option', { value, textContent: text }))) : h('input', kind === 'boolean' ? { type: 'checkbox' } : kind === 'number' ? { type: 'number', min: String(extra.min), max: String(extra.max) } : { type: 'text', maxLength: extra.max });
       input.name = name;
       input.onchange = () => change(name, kind === 'boolean' ? input.checked : input.value);
       fields[name] = input;

@@ -486,6 +486,84 @@ def test_trades_show_only_what_is_needed_and_never_agree(web):
     assert not [p for p, _ in site.posts if "obmen" in p or "trade" in p]
 
 
+TRADER = "SC_TRADER_GRAVE_COINS"
+
+
+def with_items(*rows):
+    """Скрипт с добавками к справочнику: поддельный справочник мал."""
+    code = f"for (const i of {json.dumps(rows)}) {{ items.push(i); }} "
+    mark = "    IT = Object.fromEntries("
+    assert SOURCE.count(mark) == 1
+    return SOURCE.replace(mark, "    " + code + mark.strip(), 1)
+
+
+def trader(**extra):
+    fence = {"id": TRADER, "type": "traderGrave", "name": "Торговец", "buyCoins": 50000}
+    return fence | {"level": 10, "objAnim": ["small"]} | extra
+
+
+def test_saves_coins_for_the_trader_and_buys_him(web):
+    browser = web(with_items(trader()))
+    site = browser.site
+    site.level = 12
+    stored = {"autozf.settings": {"trader": True}, "autozf.guests.1.103.777": busy_day()}
+    page = browser.open(**stored)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    mode = state(page)["mode"]
+    assert mode["name"] == "coins" and "Торговец" in mode["why"]
+    assert not [e for e in site.did("buy") if e["itemId"] not in ("P_1", "GROUND")]
+    assert "Режим «Монеты»" in page.locator(".panel .mode").inner_text()
+    site.coins = 60000
+    page.reload()
+    wait_state(page, "s.cycles === 2 && s.nextAt")
+    assert [e["itemId"] for e in site.did("buy")].count(TRADER) == 1
+    assert state(page)["mode"]["name"] != "coins" or "Торговец" not in state(page)["mode"]["why"]
+
+
+def test_mode_can_be_chosen_by_hand(web):
+    browser = web()
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    page.locator(".pill").click()
+    tab(page, "Что делать")
+    page.locator("select[name=mode]").select_option("coins")
+    tab(page, "Главная")
+    page.locator(".panel .big").click()
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert state(page)["mode"] == {"name": "coins", "why": "выбран вами"}
+
+
+def test_quest_gift_goes_to_a_friend_who_wants_it(web):
+    source = with_items({"id": "GIFT", "type": "storage", "name": "Гайка", "gift": True}).replace(
+        "return N;",
+        """
+        N.missions.Q_T = { id: 'Q_T', name: 'Подарок', tasks: [
+          { id: 'T1', type: 'sendGift', count: 2, item: ['@GIFT'], description: 'Подари' }] };
+        return N;""",
+        1,
+    )
+    browser = web(source)
+    site = browser.site
+    site.friends, site.storage["GIFT"] = [20, 21], 5
+    site.wishes = {"1.103.21": ["@GIFT"]}
+    site.missions = [{"item": "@Q_T", "type": "gameMission", "tasks": {}}]
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert [e["gift"]["user"] for e in site.did("sendGift")] == ["1.103.21", "1.103.b1"]
+
+
+def test_promo_code_is_entered_only_when_allowed(web):
+    browser = web()
+    site = browser.site
+    site.news = "Промокод: SORRY-1412 Награды: Супер-урожай Активировать на сайте"
+    stored = {"autozf.settings": {"promoAuto": True}, "autozf.guests.1.103.777": busy_day()}
+    page = browser.open(**stored)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert [d["code"] for p, d in site.posts if p == "/promo"] == [["SORRY-1412"]]
+
+
 def test_guest_name_is_text_and_payers_come_first(web):
     browser = web()
     page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
