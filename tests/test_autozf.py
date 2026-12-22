@@ -34,6 +34,7 @@ from autozf.planner import (
     plan_workers,
     recipe_tasks,
     record_dig,
+    stuck_missions,
 )
 from autozf.protocol import ProtocolError, ServerError, decode, encode, md5, salt
 from autozf.state import Catalog, State
@@ -993,3 +994,44 @@ def test_crops_are_planted_for_quest_recipes_only_when_all_are_available():
     tasks = recipe_tasks(state, ready, Needs(ready))
     assert [(t.items, t.left) for t in tasks] == [({"P_C"}, 15), ({"P_P"}, 10)]
     assert recipe_tasks(state, locked, Needs(locked)) == []  # гороха ещё не купить
+
+
+def test_nothing_is_planted_for_a_quest_that_cannot_be_finished_yet():
+    catalog = Catalog([
+        {"id": "R", "type": "recipe", "result": "@DISH", "ingridients": [
+            {"item": "@PEA", "count": 5}]},
+        {"id": "Q", "type": "gameMission", "tasks": [
+            {"id": "C", "type": "cook", "item": ["@DISH"], "count": 1},
+            {"id": "P", "type": "pick", "item": ["@CORN"], "count": 50}]},
+        {"id": "P_C", "type": "seed", "storageItem": "@CORN", "buyCoins": 1, "level": 1},
+        {"id": "P_P", "type": "seed", "storageItem": "@PEA", "buyCoins": 1, "level": 14},
+    ])  # fmt: skip
+    needs = Needs(catalog)
+
+    def tasks(**extra):
+        state = make_state([], missions=[quest("Q")], **extra)
+        return stuck_missions(state, catalog, needs), Build(state, catalog, Config(), None).tasks
+
+    assert tasks(level=8) == ({"Q"}, [])
+    stuck, grown = tasks(level=14)
+    assert not stuck and {"P_C"} in [t.items for t in grown]
+    assert tasks(level=8, storage={"PEA": 5})[0] == set()  # горох уже есть
+
+
+def test_parts_for_upgrades_are_crafted_from_spare_materials():
+    pipe = {"id": "2", "level": 3, "result": "@PIPE", "materials": [
+        {"item": "@IRON", "count": 1}, {"item": "@GEAR", "count": 1}]}  # fmt: skip
+    catalog = Catalog([
+        {"id": "CRYPT", "type": "building", "crafts": [pipe]},
+        {"id": "TOWER", "type": "building", "upgrades": [{"materials": [
+            {"item": "@PIPE", "count": 5}, {"item": "@IRON", "count": 7}]}]},
+    ])  # fmt: skip
+    crypt, tower = plot(1, "CRYPT", level=3), plot(2, "TOWER")
+
+    def made(objects, **storage):
+        build = Build(make_state(objects, storage=storage), catalog, Config(), None)
+        return len(plan_crafts(build))
+
+    assert made([crypt, tower], PIPE=1, IRON=20, GEAR=20) == 4
+    assert made([crypt, tower], PIPE=1, IRON=9, GEAR=20) == 2  # 7 железа нужны самому улучшению
+    assert made([crypt], IRON=20, GEAR=20) == 0  # улучшать нечего

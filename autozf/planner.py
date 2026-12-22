@@ -45,10 +45,17 @@ class QuestTask:
     left: int
 
 
-def quest_tasks(state: State, catalog: Catalog) -> list[QuestTask]:
-    """Что осталось купить или посадить по открытым заданиям (достижения не в счёт)."""
+def quest_tasks(
+    state: State, catalog: Catalog, stuck: frozenset[str] = frozenset()
+) -> list[QuestTask]:
+    """Что осталось купить или посадить по открытым заданиям (достижения не в счёт).
+
+    Под задания из stuck (см. stuck_missions) ничего не сажаем.
+    """
     tasks = []
     for mission in state.missions:
+        if ref(mission["item"]) in stuck:
+            continue
         if mission.get("type") != "gameMission" or mission.get("finished"):
             continue
         if mission.get("disabled"):
@@ -72,6 +79,29 @@ def quest_tasks(state: State, catalog: Catalog) -> list[QuestTask]:
                 if seeds and left > growing:
                     tasks.append(QuestTask(seeds, left - growing))
     return tasks
+
+
+def stuck_missions(state: State, catalog: Catalog, needs: Needs) -> set[str]:
+    """Открытые задания, которые сейчас не закрыть: продукт для блюда ещё не посадить.
+
+    Сажать под них долгую культуру незачем: награды не будет, а опыта с грядки меньше.
+    Готовое на складе в счёт: если продуктов хватает, задание не безнадёжно.
+    """
+    stuck = set()
+    for mission, progress in needs.active(state):
+        for task in mission["tasks"]:
+            done = progress.get(task["id"], {})
+            if task.get("type") != "cook" or done.get("finished") or not task.get("item"):
+                continue
+            left = task.get("count", 0) - done.get("count", 0)
+            for part in needs.recipe_for.get(ref(task["item"][0]), {}).get("ingridients", []):
+                crop = ref(part["item"])
+                seeds = [s for s in catalog.seeds if ref(s.get("storageItem", "")) == crop]
+                short = state.storage.get(crop, 0) < part.get("count", 1) * left
+                # смотрим только на уровень: нехватка монет временная
+                if short and seeds and all(s.get("level", 0) > state.level for s in seeds):
+                    stuck.add(mission["id"])
+    return stuck
 
 
 def recipe_tasks(state: State, catalog: Catalog, needs: Needs) -> list[QuestTask]:
@@ -236,7 +266,9 @@ class Build:
         self.state, self.catalog, self.config, self.layout = state, catalog, config, layout
         self.needs = needs or Needs(catalog)
         self.budget = state.coins - config.coin_reserve
-        self.tasks = quest_tasks(state, catalog) if config.quest_crops or config.quest_decor else []
+        stuck = frozenset(stuck_missions(state, catalog, self.needs))
+        use_quests = config.quest_crops or config.quest_decor
+        self.tasks = quest_tasks(state, catalog, stuck) if use_quests else []
         if config.quest_crops and config.cook:
             self.tasks += recipe_tasks(state, catalog, self.needs)
         self._next_id = max((obj["id"] for obj in state.objects), default=0) + 1
@@ -514,6 +546,7 @@ def plan_buildings(build: Build) -> list[Event]:
     wish = [i for i in config.buildings if i not in owned and i not in later]
     plots = [obj for obj in state.objects if catalog.type_of(obj["item"]) in PLOT_TYPES]
     anchor = (plots[0]["x"], plots[0]["y"]) if plots else (0, 0)
+    quest.sort(key=lambda i: catalog.get(i).get("buyCoins", 0))  # дешёвое задание закрываем раньше
     for item_id in [*quest, *wish]:
         item = catalog.get(item_id)
         if not coin_priced(item, state, catalog) or item["buyCoins"] > build.budget:
@@ -791,6 +824,44 @@ def plan_crafts(build: Build) -> list[Event]:
                         build.budget -= coins
                         left -= craft.get("resultCount") or 1
                         events.append(item_event("craft", objId=obj["id"], itemId=craft["id"]))
+    return events + upgrade_parts(build, storage)
+
+
+def upgrade_parts(build: Build, storage: dict[str, int]) -> list[Event]:
+    """Сделать в своих постройках детали, которых не хватает на следующие улучшения.
+
+    На детали идёт только то, что само не нужно ни улучшениям, ни заданиям.
+    """
+    state, catalog = build.state, build.catalog
+    keep = dict(build.needs.reserve(state))
+    needed: dict[str, int] = {}
+    for obj in state.objects:
+        upgrades = catalog.get(obj["item"]).get("upgrades") or []
+        level = obj.get("level", 0)
+        for part in upgrades[level].get("materials", []) if level < len(upgrades) else []:
+            needed[ref(part["item"])] = needed.get(ref(part["item"]), 0) + part["count"]
+    needed.pop("COINS", None)
+    for item, count in needed.items():
+        keep[item] = keep.get(item, 0) + count
+    events: list[Event] = []
+    for obj in state.objects:
+        for craft in catalog.get(obj["item"]).get("crafts") or []:
+            result = ref(craft.get("result", ""))
+            if obj.get("level", 0) < craft.get("level", 0) or craft.get("delayTime"):
+                continue
+            need = {ref(m["item"]): m["count"] for m in craft.get("materials", [])}
+            coins = need.pop("COINS", 0)
+            while (
+                storage.get(result, 0) < needed.get(result, 0)
+                and "CASH" not in need
+                and coins <= build.budget
+                and all(storage.get(i, 0) - keep.get(i, 0) >= n for i, n in need.items())
+            ):
+                for i, n in need.items():
+                    storage[i] -= n
+                build.budget -= coins
+                storage[result] = storage.get(result, 0) + (craft.get("resultCount") or 1)
+                events.append(item_event("craft", objId=obj["id"], itemId=craft["id"]))
     return events
 
 
