@@ -701,21 +701,25 @@ def plan_wishlist(state: State, catalog: Catalog, config: Config) -> list[Event]
         for task in catalog.get(mission["item"]).get("tasks", []):
             if task.get("type") == "applyGift" and not progress.get(task["id"], {}).get("finished"):
                 wanted += [ref(item) for item in task.get("item", [])]
-    missing: dict[str, int] = {}
-    for obj in state.objects:
-        upgrades = catalog.get(obj["item"]).get("upgrades") or []
-        level = obj.get("level", 0)
-        for part in upgrades[level].get("materials", []) if level < len(upgrades) else []:
-            item = ref(part["item"])
-            missing[item] = missing.get(item, 0) + part["count"]
-    lack = {item: count - state.storage.get(item, 0) for item, count in missing.items()}
-    wanted += sorted((i for i, count in lack.items() if count > 0), key=lambda i: -lack[i])
-    best = [item for item in dict.fromkeys(wanted) if item in free][: len(state.wishlist)]
+    lack = missing_parts(state, catalog)
+    wanted += sorted(lack, key=lambda i: -lack[i])
+    # один слот под редкую деталь, которой не хватает меньше всего: друг может подарить её
+    # со своего склада (брёвна и камни добывают свои работники, их не просим)
+    parts = {
+        ref(part["item"])
+        for obj in state.objects
+        for upgrade in catalog.get(obj["item"]).get("upgrades") or []
+        for part in upgrade.get("materials", [])
+        if catalog.type_of(part["item"]) == "storage" and catalog.get(part["item"]).get("gift")
+    } - free
+    rare = sorted((i for i in lack if i in parts), key=lambda i: lack[i])[:1]
+    best = [item for item in dict.fromkeys(wanted) if item in free]
+    best = best[: len(state.wishlist) - len(rare)] + rare
     todo = [item for item in best if item not in state.wishlist]
     slots = [
         index
         for index, slot in enumerate(state.wishlist)
-        if not slot or (slot in free and slot not in best)
+        if not slot or (slot in free | parts and slot not in best)
     ]
     slots.sort(key=lambda index: bool(state.wishlist[index]))  # сначала пустые
     return [
@@ -832,8 +836,55 @@ def plan_own_boxes(state: State, catalog: Catalog) -> list[Event]:
 COOK_QUEUE = 2  # сколько блюд сервер держит в очереди сверх текущего
 
 
+def missing_parts(state: State, catalog: Catalog) -> dict[str, int]:
+    """Чего и сколько не хватает на следующие улучшения построек, пристаней и мостов."""
+    need: dict[str, int] = {}
+    for obj in state.objects:
+        upgrades, level = catalog.get(obj["item"]).get("upgrades") or [], obj.get("level", 0)
+        for part in upgrades[level].get("materials", []) if level < len(upgrades) else []:
+            need[ref(part["item"])] = need.get(ref(part["item"]), 0) + part["count"]
+    for money in ("COINS", "CASH"):
+        need.pop(money, None)
+    lack = {item: count - state.storage.get(item, 0) for item, count in need.items()}
+    return {item: count for item, count in lack.items() if count > 0}
+
+
+def part_chain(state: State, catalog: Catalog, needs: Needs) -> tuple[dict[str, int], set[str]]:
+    """Как получить недостающие детали своими силами: (блюда, которые сварить; коллекции).
+
+    Деталь может делаться в своей постройке из блюда, блюдо из редких продуктов, а продукты
+    дают в обмен на коллекции. Пример: зелёная краска, текила, мухоморы и кактусы.
+    """
+    lack = missing_parts(state, catalog)
+    dishes: dict[str, int] = {}
+    queue = list(lack.items())
+    seen = set(lack)
+    while queue:
+        item, count = queue.pop()
+        recipe = needs.recipe_for.get(item)
+        sources = [(p["item"], p.get("count", 1)) for p in recipe["ingridients"]] if recipe else []
+        if recipe:
+            dishes[item] = count
+        for obj in state.objects:
+            for craft in catalog.get(obj["item"]).get("crafts") or []:
+                ready = obj.get("level", 0) >= craft.get("level", 0) and not craft.get("delayTime")
+                if ready and ref(craft.get("result", "")) == item:
+                    sources += [(m["item"], m["count"]) for m in craft.get("materials", [])]
+        for part, each in sources:
+            left = each * count - state.storage.get(ref(part), 0)
+            if left > 0 and ref(part) not in seen and ref(part) not in ("COINS", "CASH"):
+                seen.add(ref(part))
+                queue.append((ref(part), left))
+    chosen = {
+        c["id"]
+        for c in catalog.collections
+        if any(ref(p.get("item", "")) in seen for p in c.get("prizes", []))
+    }
+    return dishes, chosen
+
+
 def plan_cooks(state: State, catalog: Catalog, config: Config, needs: Needs) -> list[Event]:
-    """Забрать готовые блюда и поставить в очередь те, что просят открытые задания."""
+    """Забрать готовые блюда и поставить в очередь нужные заданиям и деталям построек."""
     if not config.cook:
         return []
     events: list[Event] = []
@@ -854,6 +905,9 @@ def plan_cooks(state: State, catalog: Catalog, config: Config, needs: Needs) -> 
             if recipe:
                 left = task.get("count", 0) - done.get("count", 0) - coming.get(recipe["id"], 0)
                 orders.append((recipe, left))
+    for dish, count in part_chain(state, catalog, needs)[0].items():
+        recipe = needs.recipe_for[dish]
+        orders.append((recipe, count - coming.get(recipe["id"], 0)))
     for grave in graves:
         for dish in grave.get("materials", []):
             events.append(item_event("pick", objId=grave["id"], itemId=ref(dish)))

@@ -22,6 +22,7 @@ from autozf.planner import (
     has_full_tree,
     knockers,
     next_wakeup,
+    part_chain,
     plan,
     plan_buildings,
     plan_bury,
@@ -1181,3 +1182,43 @@ def test_guest_table_puts_payers_first():
     paid = {"name": "Боря", "days": {"1": 1}, "gifts": 10, "paid": 1, "cash": 5}
     lines = guest_table({"1.103.7": free, "1.103.8": paid}).splitlines()
     assert "Боря" in lines[1] and lines[1].endswith("/players/8") and "Аня" in lines[2]
+
+
+PAINT = Catalog(
+    [
+        {"id": "TOWER", "type": "building", "upgrades": [{"materials": [
+            {"item": "@PAINT", "count": 2}, {"item": "@LOG", "count": 30}]}]},
+        {"id": "CRYPT", "type": "building", "crafts": [
+            {"id": "K", "level": 3, "result": "@PAINT",
+             "materials": [{"item": "@TEQUILA", "count": 1}, {"item": "@COINS", "count": 1000}]}]},
+        {"id": "PAINT", "type": "storage", "gift": True},
+        {"id": "LOG", "type": "storageMaterial", "gift": True},
+        {"id": "COOK", "type": "cookGrave"},
+        {"id": "R", "type": "recipe", "result": "@TEQUILA",
+         "ingridients": [{"item": "@MUSH", "count": 2}, {"item": "@CACTUS", "count": 2}]},
+        {"id": "HAND", "type": "collection", "items": [], "prizes": [{"item": "@MUSH", "count": 1}]},
+        {"id": "SHOE", "type": "collection", "items": [], "prizes": [{"item": "@XP", "count": 1}]},
+        {"id": "FREE_GIFTS", "freeGifts": [{"item": "@CR_44"}]},
+    ]
+)  # fmt: skip
+
+
+def test_missing_part_is_traced_to_dish_and_collection():
+    needs = Needs(PAINT)
+    farm = [plot(1, "TOWER"), plot(2, "CRYPT", level=3), plot(3, "COOK")]
+    state = make_state(farm, storage={"PAINT": 1})
+    assert part_chain(state, PAINT, needs) == ({"TEQUILA": 1}, {"HAND"})
+    assert plan_cooks(state, PAINT, Config(), needs) == []  # продуктов ещё нет
+    stocked = make_state(farm, storage={"PAINT": 1, "MUSH": 2, "CACTUS": 2})
+    assert plan_cooks(stocked, PAINT, Config(), needs)[0]["itemId"] == "R"
+    low = make_state([plot(1, "TOWER"), plot(2, "CRYPT", level=2)], storage={"PAINT": 1})
+    assert part_chain(low, PAINT, needs) == ({}, set())  # делать краску пока негде
+
+
+def test_rare_part_takes_one_wish_slot():
+    farm = [plot(1, "TOWER")]
+    state = make_state(farm, storage={"PAINT": 1}, wishlist=["CR_44", "CR_44"])
+    wish = {"type": "wishlist", "action": "add", "itemId": "PAINT", "index": 0}
+    assert plan_wishlist(state, PAINT, Config()) == [wish]  # брёвна не просим
+    done = make_state(farm, storage={"PAINT": 2}, wishlist=["PAINT", None])
+    assert plan_wishlist(done, PAINT, Config()) == []

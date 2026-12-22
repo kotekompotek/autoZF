@@ -128,7 +128,7 @@
   const norm = (t) => String(t).toLowerCase().replace(/ё/g, 'е').replace('коллекция', '').split(/\s+/).filter(Boolean).join(' ');
   function digTips() {
     const names = [], kinds = new Set(), generic = { деревья: 'woodTree', камни: 'stone', грядки: 'seed' };
-    for (const c of openTasks('collect').flatMap((t) => t.items)) for (const sp of DIG_SPOTS[norm((IT[c] || {}).name || '')] || []) if (generic[sp]) kinds.add(generic[sp]); else names.push(norm(sp));
+    for (const c of new Set([...openTasks('collect').flatMap((t) => t.items), ...partChain().collections])) for (const sp of DIG_SPOTS[norm((IT[c] || {}).name || '')] || []) if (generic[sp]) kinds.add(generic[sp]); else names.push(norm(sp));
     return { names, kinds };
   }
   function wantedItems() { // предметы коллекций, которые попросят незавершённые задания (wanted_collection_items)
@@ -308,10 +308,26 @@
 
   const openTasks = (type) => activeMissions().flatMap((q) => needs().missions[bare(q.item)].tasks.filter((t) => t.type === type).map((t) => { const d = (q.tasks || {})[t.id] || {}; return { items: (t.item || []).map(bare), left: d.finished ? 0 : (t.count || 0) - (d.count || 0) }; })).filter((t) => t.left > 0);
   const stock = () => Object.fromEntries(S.storageItems.map((x) => [bare(x.item), x.count]));
+  function missingParts() { // чего не хватает на следующие улучшения (missing_parts)
+    const need = {}, st = stock();
+    for (const o of G) for (const m of (((IT[bare(o.item)] || {}).upgrades || [])[o.level || 0] || {}).materials || []) if (m.item !== '@COINS' && m.item !== '@CASH') need[bare(m.item)] = (need[bare(m.item)] || 0) + m.count;
+    return Object.fromEntries(Object.entries(need).map(([i, n]) => [i, n - (st[i] || 0)]).filter(([, n]) => n > 0));
+  }
+  function partChain() { // деталь → блюдо → редкие продукты → коллекции, которые их дают (part_chain)
+    const st = stock(), lack = missingParts(), seen = new Set(Object.keys(lack)), queue = Object.entries(lack), dishes = {};
+    while (queue.length) {
+      const [it, n] = queue.pop(), r = needs().recipe[it], from = r ? r.ingridients.map((x) => [x.item, x.count || 1]) : [];
+      if (r) dishes[it] = n;
+      for (const o of G) for (const c of (IT[bare(o.item)] || {}).crafts || []) if (bare(c.result) === it && (o.level || 0) >= (c.level || 0) && !c.delayTime) from.push(...(c.materials || []).map((m) => [m.item, m.count]));
+      for (const [p, each] of from) { const id = bare(p), left = each * n - (st[id] || 0); if (left > 0 && !seen.has(id) && id !== 'COINS' && id !== 'CASH') { seen.add(id); queue.push([id, left]); } }
+    }
+    return { dishes, collections: items.filter((i) => i.type === 'collection' && (i.prizes || []).some((p) => seen.has(bare(p.item || '')))).map((i) => i.id) };
+  }
   function cooks() { // забрать блюда и поставить в очередь те, что просят задания (plan_cooks)
     const ev = [], have = stock(), graves = G.filter((o) => T(o) === 'cookGrave'), coming = {};
     for (const g of graves) for (const r of [g.currentRecipe, ...(g.pendingRecipes || [])]) if (r) coming[bare(r)] = (coming[bare(r)] || 0) + 1;
     const orders = openTasks('cook').map((t) => { const r = needs().recipe[t.items[0]]; return r && { r, left: t.left - (coming[r.id] || 0) }; }).filter(Boolean);
+    for (const [d, n] of Object.entries(partChain().dishes)) { const r = needs().recipe[d]; orders.push({ r, left: n - (coming[r.id] || 0) }); }
     for (const g of graves) {
       for (const m of g.materials || []) ev.push(item('pick', { objId: g.id, itemId: bare(m) }));
       let queued = (g.pendingRecipes || []).length;
@@ -639,12 +655,14 @@
   }
   async function wishlist() { // пустые слоты желаний: бесплатные подарки, которые задания просят принять (plan_wishlist)
     const free = new Set(((IT.FREE_GIFTS || {}).freeGifts || []).filter((g) => !g.startDate && !g.endDate && !g.limit && !g.mission).map((g) => bare(g.item)));
-    const have = (S.wishlist || []).map((w) => (w ? bare(w) : null)), want = [], miss = {}, st = stock();
+    const have = (S.wishlist || []).map((w) => (w ? bare(w) : null)), want = [], lack = missingParts();
     for (const q of S.allMissions || []) if (!q.finished && !q.disabled) for (const t of (IT[bare(q.item)] || {}).tasks || []) if (t.type === 'applyGift' && !((q.tasks || {})[t.id] || {}).finished) want.push(...(t.item || []).map(bare));
-    for (const o of G) for (const m of (((IT[bare(o.item)] || {}).upgrades || [])[o.level || 0] || {}).materials || []) miss[bare(m.item)] = (miss[bare(m.item)] || 0) + m.count;
-    want.push(...Object.entries(miss).map(([i, n]) => [i, n - (st[i] || 0)]).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).map(([i]) => i));
-    const best = [...new Set(want)].filter((x) => free.has(x)).slice(0, have.length), todo = best.filter((x) => !have.includes(x));
-    const slots = have.map((w, i) => [w, i]).filter(([w]) => !w || (free.has(w) && !best.includes(w))).sort((a, b) => !!a[0] - !!b[0]).map(([, i]) => i);
+    want.push(...Object.entries(lack).sort((a, b) => b[1] - a[1]).map(([i]) => i));
+    // один слот под редкую деталь, которой не хватает меньше всего: друг может подарить её со своего склада
+    const parts = new Set(G.flatMap((o) => ((IT[bare(o.item)] || {}).upgrades || []).flatMap((u) => u.materials || [])).map((m) => bare(m.item)).filter((i) => (IT[i] || {}).type === 'storage' && IT[i].gift && !free.has(i)));
+    const rare = Object.entries(lack).filter(([i]) => parts.has(i)).sort((a, b) => a[1] - b[1]).slice(0, 1).map(([i]) => i);
+    const best = [...[...new Set(want)].filter((x) => free.has(x)).slice(0, have.length - rare.length), ...rare], todo = best.filter((x) => !have.includes(x));
+    const slots = have.map((w, i) => [w, i]).filter(([w]) => !w || ((free.has(w) || parts.has(w)) && !best.includes(w))).sort((a, b) => !!a[0] - !!b[0]).map(([, i]) => i);
     const ev = todo.slice(0, slots.length).map((itemId, k) => ({ type: 'wishlist', action: 'add', itemId, index: slots[k] }));
     if (!ev.length) return 0;
     await act(ev);

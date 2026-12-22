@@ -19,6 +19,7 @@ from .planner import (
     has_full_tree,
     knockers,
     next_wakeup,
+    part_chain,
     plan,
     plan_bury,
     plan_free_gifts,
@@ -215,7 +216,10 @@ class Bot:
                 fed = user in state.fertilized
                 stats = self.memory.data.setdefault("dig_stats", {})
                 wanted = frozenset(self.needs.wanted_collection_items(state))
-                collections = frozenset(self.needs.wanted_collections(state, only_open=True))
+                collections = frozenset(
+                    self.needs.wanted_collections(state, only_open=True)
+                    | part_chain(state, self.catalog, self.needs)[1]
+                )
                 events = plan_visit(
                     farm,
                     self.catalog,
