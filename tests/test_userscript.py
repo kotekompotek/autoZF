@@ -564,6 +564,35 @@ def test_promo_code_is_entered_only_when_allowed(web):
     assert [d["code"] for p, d in site.posts if p == "/promo"] == [["SORRY-1412"]]
 
 
+def test_error_note_goes_away_with_the_next_try(web):
+    slow = "    const text = await (await request('/zombiesp/items'"
+    assert SOURCE.count(slow) == 1
+    wait = (
+        "    if (window.again) await new Promise((r) => setTimeout(r, 3000)); window.again = 1;\n"
+    )
+    browser = web(SOURCE.replace(slow, wait + slow))
+    browser.site.broken = 1
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    note = page.locator(".panel .note:not(.rules)")
+    wait_state(page, "s.problem.includes('502') && s.nextAt")
+    assert note.is_visible()
+    note.get_by_role("button").click()
+    note.wait_for(state="hidden", timeout=2500)  # справочник ещё грузится, а ошибки уже нет
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert not note.is_visible() and any("502" in line["text"] for line in state(page)["log"])
+
+
+def test_catalog_is_downloaded_once(web):
+    browser = web()
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    page.reload()
+    wait_state(page, "s.cycles === 2 && s.nextAt")
+    assert browser.site.paths.count("/zombiesp/items") == 1
+
+
 def test_guest_name_is_text_and_payers_come_first(web):
     browser = web()
     page = browser.open(**{"autozf.guests.1.103.777": busy_day()})

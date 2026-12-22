@@ -71,6 +71,7 @@ class FakeSite:
         self.key, self.keys, self.events, self.posts, self.paths, self.other = 1, 0, [], [], [], []
         self.dug, self.missions, self.talk, self.news = [], [], [], ""
         self.swaps, self.level, self.wishes = "", 3, {}
+        self.broken = 0  # столько раз справочник ответит ошибкой
         self.trees, self.packs, self.limit = [], [], 100  # что уже подарено; предел сервера
         self.coins, self.xp, self.storage = 1000, 40, {}
         self.objects = [
@@ -108,6 +109,9 @@ class FakeSite:
         self.paths.append(url.path)
         if url.path in FILES:
             return route.fulfill(body=FILES[url.path])
+        if url.path == "/zombiesp/items" and self.broken:
+            self.broken -= 1
+            return route.fulfill(status=502, body="")
         if url.path == "/zombiesp/items":
             return route.fulfill(json=ITEMS)
         if url.path == "/zombiesp/go":

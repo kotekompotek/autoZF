@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.4.0
+// @version      1.4.1
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -21,7 +21,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.4.0';
+  const VERSION = '1.4.1';
   if (window.top !== window || document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -175,10 +175,10 @@
     if (wait > 0) await nap(wait);
     store.set('last', Date.now());
   }));
-  async function request(url, options = {}) {
+  async function request(url, options = {}, limit = 60e3) { // limit: на весь ответ вместе с телом
     await pace();
     let r;
-    try { r = await fetch(url, { ...options, signal: AbortSignal.timeout(60e3) }); } catch (e) { throw new Trouble('net', 'Сайт игры не отвечает.'); }
+    try { r = await fetch(url, { ...options, signal: AbortSignal.timeout(limit) }); } catch (e) { throw new Trouble('net', 'Сайт игры не отвечает.'); }
     if (r.redirected && new URL(r.url).pathname.startsWith('/login')) throw LOGIN();
     if (!r.ok) throw r.status === 401 ? LOGIN() : new Trouble('net', 'Сайт игры ответил ошибкой ' + r.status + '.');
     return r;
@@ -532,9 +532,19 @@
     const t = await go({ type: 'TIME', clientVersion: 1464934649 });
     reqId = t.time;
   }
+  // Справочник весит 5 МБ, а сайт бывает медленным: держим копию в браузере, чтобы не качать её после каждого обновления страницы.
+  async function catalog() {
+    const place = '/autozf-catalog', shelf = await caches.open('autozf').catch(() => null);
+    const copy = shelf && (await shelf.match(place).catch(() => null)), age = copy ? Date.now() - Number(copy.headers.get('x-saved')) : Infinity;
+    const list = (x) => { if (!Array.isArray(x) || !x.length) throw new Trouble('server', 'Сайт прислал пустой справочник игры.'); return x; };
+    if (age < 12 * 36e5) try { return list(await copy.json()); } catch (e) { /* копия испорчена: скачаем заново */ }
+    const text = await (await request('/zombiesp/items', { method: 'POST' }, 5 * 60e3)).text(), fresh = list(JSON.parse(text));
+    if (shelf) await shelf.put(place, new Response(text, { headers: { 'x-saved': String(Date.now()) } })).catch(() => {});
+    return fresh;
+  }
   async function loadFiles() { // справочник, размеры объектов, карта
     doing('Загружает справочник игры');
-    items = await (await request('/zombiesp/items', { method: 'POST' })).json();
+    items = await catalog();
     IT = Object.fromEntries(items.map((i) => [i.id, i])); N = null; onSale = null;
     const R = '/zf/res-sp/', dg = await (await request(R + FV.digestVer + 'digests.txt')).text();
     const DG = Object.fromEntries(dg.split('\n').filter((l) => l && l[0] !== '!').map((l) => l.trim().split('=')));
@@ -1016,7 +1026,7 @@
       if (!used.includes(code) && !mine.includes(code) && !codes.some((c) => c.code === code)) codes.push({ code, prize: prize ? prize[1] : '' });
     }
     const known = store.get('promo.' + user, []).map((c) => c.code);
-    for (const c of codes) if (!known.includes(c.code)) say('в новостях новый промокод ' + c.code + ': кнопка на главной вкладке');
+    for (const c of codes) if (!known.includes(c.code) && !settings.promoAuto) say('в новостях новый промокод ' + c.code + ': кнопка на главной вкладке');
     keep('promo', codes);
     if (settings.promoAuto) for (const c of codes) say('промокод ' + c.code + ': ' + (await usePromo(c.code)));
   }
@@ -1029,7 +1039,8 @@
     const who = store.get('user', ''), told = d.querySelector('[role=alert], [role=status], .flash, .alert, .notice, .error');
     store.set('promoDone.' + who, [...store.get('promoDone.' + who, []), code].slice(-50));
     store.set('promo.' + who, store.get('promo.' + who, []).filter((c) => c.code !== code));
-    return told ? told.textContent.replace(/\s+/g, ' ').trim() : 'Код отправлен. Что ответил сайт, видно на странице «Промокод».';
+    const lines = told ? [...(told.querySelectorAll('*').length ? told.querySelectorAll('*') : [told])].filter((x) => !x.children.length).map((x) => x.textContent.replace(/\s+/g, ' ').trim()).filter((t) => t.length > 1) : [];
+    return lines.length ? lines.map((t) => t.replace(/[.\s]+$/, '')).join('. ') : 'Код отправлен. Что ответил сайт, видно на странице «Промокод».';
   }
   // Обмены игроков (/obmen): что из предложенного нужно нам и чем можно заплатить, не отняв у заданий.
   let tradesAt = 0;
@@ -1237,6 +1248,7 @@
   let strikes = 0, connected = 0, screenedAt = 0;
 
   async function open() { // открыть игровую сессию, если её нет
+    if (shared.trouble && shared.trouble !== 'login') { shared.trouble = shared.problem = ''; publish(); } // новая попытка: прежняя ошибка уже не важна, в журнале она осталась
     if (key === null || Date.now() - connected > 12 * 60 * MINUTE) { doing('Открывает игру'); await connect(); connected = Date.now(); }
     await restart();
     if (step && before && before.user === user) tally(step);
@@ -1244,6 +1256,7 @@
   }
   function trouble(e, again) { // запомнить беду человеческими словами и сказать, сколько ждать
     key = null;
+    if (['TimeoutError', 'AbortError'].includes(e.name)) e = new Trouble('net', 'Сайт игры отвечает слишком медленно.'); // оборвалось посреди ответа
     const kind = e instanceof Trouble ? e.kind : 'bug';
     if (kind === 'bug') console.error('autoZF:', e);
     shared.trouble = kind;
