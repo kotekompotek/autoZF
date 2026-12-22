@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.12.0
+// @version      1.12.1
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -23,7 +23,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.12.0';
+  const VERSION = '1.12.1';
   if (document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -2029,10 +2029,17 @@
   const shareChoice = () => { const v = store.get('share', null); return v === false || (v === true && store.get('shareTerms', 1) === SHARE_TERMS) ? v : null; };
   const b64 = (buf) => { let t = ''; for (const x of new Uint8Array(buf)) t += String.fromCharCode(x); return btoa(t); };
   const unb64 = (t) => Uint8Array.from(atob(t), (c) => c.charCodeAt(0));
-  const remote = (key, text) => new Promise((ok, no) => GM_xmlhttpRequest({
-    method: text === undefined ? 'GET' : 'POST', url: REPORT_SITE + key, data: text, headers: text === undefined ? {} : { 'content-type': 'text/plain' }, anonymous: true, timeout: 30e3,
-    onload: (x) => (x.status === 200 ? ok(x.responseText) : no(new Error('textdb.dev ответил ' + x.status))), onerror: () => no(new Error('нет связи с textdb.dev')), ontimeout: () => no(new Error('textdb.dev не отвечает')),
+  const ask = (key, data) => new Promise((ok, no) => GM_xmlhttpRequest({
+    method: data === undefined ? 'GET' : 'POST', url: REPORT_SITE + key, data, headers: data === undefined ? {} : { 'content-type': 'text/plain' }, anonymous: true, timeout: 30e3,
+    onload: (x) => ok(x), onerror: () => no(new Error('нет связи с textdb.dev')), ontimeout: () => no(new Error('textdb.dev не отвечает')),
   }));
+  // Сайт отвечает 500, если тип не ровно «text/plain», а расширение может приписать к нему кодировку. Тогда шлём тот же текст файлом: у него тип не меняется.
+  async function remote(key, text) {
+    let x = await ask(key, text);
+    if (text !== undefined && x.status === 500) x = await ask(key, new Blob([text], { type: 'text/plain' }));
+    if (x.status !== 200) throw new Error('textdb.dev ответил ' + x.status);
+    return x.responseText;
+  }
   async function signer() { // ключ подписи этой установки; номер установки — отпечаток открытого ключа
     const kind = { name: 'ECDSA', namedCurve: 'P-256' };
     let pair = store.get('signKey', null);
@@ -2056,7 +2063,8 @@
   async function shareReport(gap = 0) { // раз в 6 часов; gap: раньше срока, но не чаще, чем раз в столько минут
     if (!canShare || shareChoice() !== true || sharing) return;
     const last = store.get('shareLast', 0);
-    if (Date.now() < (gap ? last + gap * MINUTE : store.get('shareNext', 0))) return;
+    // после неудачи повторяем через 5 минут, а не через 6 часов
+    if (Date.now() < (store.get('shareFail', '') ? last + 5 * MINUTE : gap ? last + gap * MINUTE : store.get('shareNext', 0))) return;
     sharing = true;
     store.set('shareLast', Date.now()); store.set('shareNext', Date.now() + REPORT_EVERY); // и при неудаче не долбим чужой сайт
     try {

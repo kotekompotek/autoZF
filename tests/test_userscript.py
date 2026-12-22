@@ -877,7 +877,12 @@ def with_mail(source=SOURCE):
     return (
         """const GM_xmlhttpRequest = ({ method, url, data, onload, onerror }) => {
       if (localStorage.mailDown) return setTimeout(onerror);
+      if (localStorage.mailPicky && typeof data === 'string') return setTimeout(() => onload({ status: 500 }));
       const all = JSON.parse(localStorage.mail || '{}');
+      if (data instanceof Blob) {
+        if (data.type !== 'text/plain') return setTimeout(() => onload({ status: 500 }));
+        return data.text().then((t) => { all[url] = t; localStorage.mail = JSON.stringify(all); onload({ status: 200, responseText: t }); });
+      }
       if (method === 'POST') { all[url] = data; localStorage.mail = JSON.stringify(all); }
       setTimeout(() => onload({ status: 200, responseText: all[url] || '' }));
     };\n"""
@@ -953,6 +958,13 @@ def test_report_is_sealed_signed_and_can_be_erased(web):
     assert mail(page)[f"https://textdb.dev/api/data/{slot}"] == "deleted"
     page.get_by_role("button", name="Больше не отправлять").click()
     assert page.evaluate("localStorage['autozf.share']") == "false"
+
+
+def test_report_goes_as_a_file_when_the_manager_spoils_the_type(web):
+    page = web(with_mail()).open(**{"autozf.share": True, "autozf.shareTerms": 2})
+    page.evaluate("localStorage.mailPicky = 1")
+    launch(page)
+    page.wait_for_function("Object.keys(JSON.parse(localStorage.mail || '{}')).length === 2")
 
 
 def test_failed_report_does_not_stop_the_game(web):
