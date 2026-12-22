@@ -29,6 +29,20 @@ class Catalog:
             if item.get("type") == "bellBox" and item.get("item") and _costs_nothing(item)
         }
 
+        # витрина магазина: чего в ней нет, сервер не продаёт, даже если у предмета есть цена
+        shop = self._items.get("shop", {})
+        self.on_sale = {
+            ref(entry)
+            for section in shop.values()
+            if isinstance(section, list)
+            for entry in section
+            if isinstance(entry, str)
+        }
+
+    def sold(self, item_id: str) -> bool:
+        """Продаётся ли предмет. Грядок на витрине нет, но покупаются они всегда."""
+        return not self.on_sale or ref(item_id) in self.on_sale or self.type_of(item_id) == "ground"
+
     def all(self) -> list[Item]:
         return list(self._items.values())
 

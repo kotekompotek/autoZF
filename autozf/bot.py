@@ -14,7 +14,15 @@ from .friends import Friends
 from .layout import Layout
 from .memory import Memory
 from .needs import Needs
-from .planner import next_wakeup, plan, plan_bury, plan_free_gifts, plan_visit, record_dig
+from .planner import (
+    next_wakeup,
+    plan,
+    plan_bury,
+    plan_free_gifts,
+    plan_quest_gifts,
+    plan_visit,
+    record_dig,
+)
 from .protocol import ProtocolError
 from .state import Catalog, State, ref
 
@@ -46,6 +54,7 @@ class Bot:
         events = plan(state, self.catalog, self.config, self.layout, self.needs)
         names = [*self.config.neighbours, *self.memory.data.get("friends", [])]
         gifts = plan_free_gifts(state, self.catalog, self.config, [f"{prefix}.{n}" for n in names])
+        gifts += plan_quest_gifts(state, self.catalog, self.config, self.needs, prefix)
         return events + plan_bury(state, self.config, prefix) + gifts
 
     def read(self) -> State:
@@ -123,11 +132,14 @@ class Bot:
         users = [f"{prefix}.{name}" for name in [*config.neighbours, *today.get("friends", [])]]
         todo = [user for user in users if user not in today["visited"]][: config.visits_per_cycle]
         total: Counter[str] = Counter()
+        # сверх дневного лимита каждая копка тратит супер-лопату со склада
+        shovels = state.storage.get("SHOVEL_EXTRA", 0) if config.use_shovels else 0
+        limit = max(config.digs_per_day, today["digs"]) + shovels
         for user in todo:
             farm = self.client.visit(user)
             today["visited"].append(user)
             if farm is not None:
-                digs = min(config.digs_per_friend, config.digs_per_day - today["digs"])
+                digs = min(config.digs_per_friend, limit - today["digs"])
                 done = frozenset(
                     str(gift.get("treeId") or gift.get("item", "")).removeprefix("@")
                     for gift in state.gifted
@@ -136,7 +148,7 @@ class Bot:
                 fed = user in state.fertilized
                 stats = self.memory.data.setdefault("dig_stats", {})
                 wanted = frozenset(self.needs.wanted_collection_items(state))
-                collections = frozenset(self.needs.wanted_collections(state))
+                collections = frozenset(self.needs.wanted_collections(state, only_open=True))
                 events = plan_visit(
                     farm,
                     self.catalog,

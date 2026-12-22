@@ -29,6 +29,9 @@ ALLOWED = {
     ("gifts", "sendFreeGifts"),
     ("wishlist", "add"),
     ("item", "upgrade"),
+    ("item", "cook"),
+    ("item", "start"),
+    ("item", "craft"),
     ("item", "remoteFertilizeFruitTree"),
 }
 

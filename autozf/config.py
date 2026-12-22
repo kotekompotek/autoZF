@@ -29,6 +29,11 @@ class Config:
     hire_workers: bool = True  # нанимать дровосеков и камнетёсов, пока есть свободные мозги
     free_gifts: bool = True  # раз в сутки дарить друзьям и соседям бесплатный подарок
     free_gift: str = "CR_44"  # что дарить («Мир»); если его нет в списке бесплатных, первое оттуда
+    quest_gifts: bool = True  # дарить соседям-ботам со склада то, что просят подарить задания
+    cook: bool = True  # варить блюда, которые просят открытые задания
+    craft: bool = True  # изготавливать в постройках то, что просят открытые задания
+    buy_buildings: bool = True  # покупать постройки для открытых заданий и из списка buildings
+    buildings: list[str] = field(default_factory=lambda: ["B_LIGHTHOUSE", "B_MILL", "B_PYRAMID"])
     upgrade_buildings: bool = True  # улучшать постройки, когда всё нужное есть на складе
     wishlist: bool = True  # ставить в пустые слоты желаний бесплатные подарки, нужные заданиям
     # мусор: дешёвые украшения на поле продаются; продажа необратима, поэтому выключено
@@ -50,6 +55,7 @@ class Config:
     neighbours: list[str] = field(default_factory=lambda: [f"b{n}" for n in range(1, 11)])
     digs_per_friend: int = 5
     digs_per_day: int = 100
+    use_shovels: bool = True  # сверх бесплатных копок тратить супер-лопаты со склада
     open_boxes: bool = True
     new_year_gifts: bool = True
     knock_towers: bool = True

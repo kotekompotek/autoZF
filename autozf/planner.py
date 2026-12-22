@@ -228,11 +228,12 @@ class Build:
         return item_event("buy", objId=obj["id"], itemId=ref(obj["item"]), x=obj["x"], y=obj["y"])
 
 
-def coin_priced(item: Item, state: State) -> bool:
-    """Можно купить за монеты прямо сейчас: без зомбаксов, по уровню, не сезонное."""
+def coin_priced(item: Item, state: State, catalog: Catalog) -> bool:
+    """Можно купить за монеты прямо сейчас: на витрине, без зомбаксов, по уровню, не сезонное."""
     places = item.get("locations")
     return (
-        item.get("buyCoins", 0) > 0
+        catalog.sold(item.get("id", ""))
+        and item.get("buyCoins", 0) > 0
         and not item.get("buyCash")
         and not item.get("buyReal")
         and item.get("level", 0) <= state.level
@@ -286,7 +287,7 @@ def plan_field(build: Build) -> list[Event]:
     ground = catalog.get(GROUND)
     size = build.layout.size(GROUND) if build.layout else None
     count = config.max_plots - len(plots)
-    if not config.expand or not plots or count <= 0 or not coin_priced(ground, state):
+    if not config.expand or not plots or count <= 0 or not coin_priced(ground, state, catalog):
         return events
     if size is None or size[2] != size[3]:
         return events
@@ -313,7 +314,8 @@ def plan_quest_decor(build: Build) -> list[Event]:
         options = [
             catalog.get(item)
             for item in sorted(task.items)
-            if catalog.type_of(item) == "decoration" and coin_priced(catalog.get(item), state)
+            if catalog.type_of(item) == "decoration"
+            and coin_priced(catalog.get(item), state, catalog)
         ]
         if not options:
             continue
@@ -355,7 +357,7 @@ def plan_hire(build: Build) -> list[Event]:
         offers = [
             item
             for item in catalog.all()
-            if item.get("type") == worker_type and coin_priced(item, state)
+            if item.get("type") == worker_type and coin_priced(item, state, catalog)
         ]
         team = [obj for obj in state.objects if catalog.type_of(obj["item"]) == worker_type]
         targets = [
@@ -441,7 +443,7 @@ def plan_upgrade(build: Build) -> list[Event]:
         item = catalog.get(obj["item"])
         upgrades = item.get("upgrades") or []
         level = obj.get("level", 0)
-        if item.get("type") != "building" or level >= len(upgrades):
+        if level >= len(upgrades):  # постройки, а ещё пристани и мосты: они открывают острова
             continue
         need = {ref(m["item"]): m["count"] for m in upgrades[level].get("materials", [])}
         coins = need.pop("COINS", 0)
@@ -453,11 +455,77 @@ def plan_upgrade(build: Build) -> list[Event]:
     return []
 
 
-def plan_wishlist(state: State, catalog: Catalog, config: Config) -> list[Event]:
-    """Заполнить пустые слоты списка желаний подарками, которые задания просят принять.
+def plan_buildings(build: Build) -> list[Event]:
+    """Купить одну постройку за цикл: сначала то, что просит открытое задание, потом список
+    из настроек (buildings).
 
-    Берёт только постоянные бесплатные подарки: их друзья могут дарить каждый день. Занятые
-    слоты не трогает: их мог поставить владелец.
+    «Купить» засчитывается, только пока задание открыто, поэтому постройку, которую попросит
+    купить ещё не открытое задание, бот заранее не берёт.
+    """
+    state, catalog, config = build.state, build.catalog, build.config
+    if not config.buy_buildings:
+        return []
+    owned = {ref(obj["item"]) for obj in state.objects}
+    quest, later = [], set()
+    finished = {ref(m["item"]) for m in state.missions if m.get("finished")}
+    active = {mission["id"]: progress for mission, progress in build.needs.active(state)}
+    for mission_id, mission in build.needs.missions.items():
+        for task in mission["tasks"]:
+            names = [ref(i) for i in task.get("item", [])]
+            if task.get("type") != "buy" or mission_id in finished:
+                continue
+            houses = [i for i in names if catalog.type_of(i) == "building"]
+            if mission_id not in active:
+                later.update(houses if len(names) <= 5 else [])
+            elif not active[mission_id].get(task["id"], {}).get("finished"):
+                quest += houses if len(names) <= 5 else []
+    wish = [i for i in config.buildings if i not in owned and i not in later]
+    plots = [obj for obj in state.objects if catalog.type_of(obj["item"]) in PLOT_TYPES]
+    anchor = (plots[0]["x"], plots[0]["y"]) if plots else (0, 0)
+    for item_id in [*quest, *wish]:
+        item = catalog.get(item_id)
+        if not coin_priced(item, state, catalog) or item["buyCoins"] > build.budget:
+            continue
+        spots = build.spots(item_id, anchor, step=1)
+        if spots:
+            return [build.buy_event(build.place(item_id, spots[0]))]
+    return []
+
+
+def plan_quest_gifts(
+    state: State, catalog: Catalog, config: Config, needs: Needs, prefix: str
+) -> list[Event]:
+    """Подарить со склада то, что просят открытые задания «подари».
+
+    Получатель — сосед-бот: заданию этого достаточно, а настоящих игроков бот не беспокоит.
+    Зомбаксы и покупные подарки не тратятся: уходит только то, что уже лежит на складе.
+    """
+    if not config.quest_gifts or not config.neighbours:
+        return []
+    storage, events = dict(state.storage), []
+    for mission, progress in needs.active(state):
+        for task in mission["tasks"]:
+            done = progress.get(task["id"], {})
+            items = [ref(item) for item in task.get("item", [])]
+            if task.get("type") != "sendGift" or done.get("finished") or len(items) != 1:
+                continue
+            left = task.get("count", 0) - done.get("count", 0)
+            count = min(left, storage.get(items[0], 0))
+            if count > 0:
+                storage[items[0]] -= count
+                gift = {"item": f"@{items[0]}", "count": 1, "msg": ""}
+                gift["user"] = f"{prefix}.{config.neighbours[0]}"
+                events += [{"type": "gift", "action": "sendGift", "gift": gift}] * count
+    return events
+
+
+def plan_wishlist(state: State, catalog: Catalog, config: Config) -> list[Event]:
+    """Держать в списке желаний то, что сейчас полезнее всего получить от друзей.
+
+    Сначала подарки, которые задания просят принять, потом материалы, которых не хватает
+    на следующие улучшения. Берёт только постоянные бесплатные подарки: их друзья могут
+    дарить каждый день. Отработавший бесплатный подарок заменяет, остальные занятые слоты
+    не трогает: их мог поставить владелец.
     """
     if not config.wishlist or not state.wishlist:
         return []
@@ -472,16 +540,28 @@ def plan_wishlist(state: State, catalog: Catalog, config: Config) -> list[Event]
             continue
         progress = mission.get("tasks", {})
         for task in catalog.get(mission["item"]).get("tasks", []):
-            done = progress.get(task["id"], {})
-            if task.get("type") != "applyGift" or done.get("finished"):
-                continue
-            for item in map(ref, task.get("item", [])):
-                if item in free and item not in wanted and item not in state.wishlist:
-                    wanted.append(item)
-    empty = [index for index, slot in enumerate(state.wishlist) if not slot]
+            if task.get("type") == "applyGift" and not progress.get(task["id"], {}).get("finished"):
+                wanted += [ref(item) for item in task.get("item", [])]
+    missing: dict[str, int] = {}
+    for obj in state.objects:
+        upgrades = catalog.get(obj["item"]).get("upgrades") or []
+        level = obj.get("level", 0)
+        for part in upgrades[level].get("materials", []) if level < len(upgrades) else []:
+            item = ref(part["item"])
+            missing[item] = missing.get(item, 0) + part["count"]
+    lack = {item: count - state.storage.get(item, 0) for item, count in missing.items()}
+    wanted += sorted((i for i, count in lack.items() if count > 0), key=lambda i: -lack[i])
+    best = [item for item in dict.fromkeys(wanted) if item in free][: len(state.wishlist)]
+    todo = [item for item in best if item not in state.wishlist]
+    slots = [
+        index
+        for index, slot in enumerate(state.wishlist)
+        if not slot or (slot in free and slot not in best)
+    ]
+    slots.sort(key=lambda index: bool(state.wishlist[index]))  # сначала пустые
     return [
         {"type": "wishlist", "action": "add", "itemId": item, "index": index}
-        for index, item in zip(empty, wanted, strict=False)
+        for index, item in zip(slots, todo, strict=False)
     ]
 
 
@@ -529,7 +609,7 @@ def plan_cleanup(state: State, catalog: Catalog, config: Config, needs: Needs) -
         price = item.get("sellCoins") or 0
         if item.get("type") != "decoration" or item["id"] in protected:
             continue
-        if config.keep_unbuyable and not coin_priced(item, state):
+        if config.keep_unbuyable and not coin_priced(item, state, catalog):
             continue  # обратно не купить: не продаётся за монеты или уровень ещё не тот
         if 0 < price <= config.junk_max_price:
             events.append(item_event("sell", objId=obj["id"]))
@@ -543,7 +623,12 @@ def plan_daily_bonus(state: State, config: Config) -> list[Event]:
 
 
 def plan_workers(state: State, catalog: Catalog) -> list[Event]:
-    """Забрать добытое и отправить свободных работников к ближайшей цели."""
+    """Забрать добытое и отправить свободных работников за материалом.
+
+    Время работы от расстояния не зависит, поэтому цель та, где осталось меньше всего:
+    срубленное до основания дерево или камень засчитывается достижениям, оставляет сундук
+    и освобождает место.
+    """
     events: list[Event] = []
     busy = {obj["target"]["id"] for obj in state.objects if (obj.get("target") or {}).get("id")}
     for grave in state.objects:
@@ -566,6 +651,7 @@ def plan_workers(state: State, catalog: Catalog) -> list[Event]:
             target = min(
                 targets,
                 key=lambda obj: (
+                    obj["materialCount"],
                     obj["id"] != own,
                     hypot(obj["x"] - grave["x"], obj["y"] - grave["y"]),
                 ),
@@ -575,10 +661,111 @@ def plan_workers(state: State, catalog: Catalog) -> list[Event]:
     return events
 
 
+def plan_own_boxes(state: State, catalog: Catalog) -> list[Event]:
+    """Открыть сундуки на своей ферме: они остаются от срубленных деревьев и камней."""
+    return [
+        item_event("pick", objId=obj["id"])
+        for obj in state.objects
+        if catalog.type_of(obj["item"]) == "pickupBox"
+    ]
+
+
+COOK_QUEUE = 2  # сколько блюд сервер держит в очереди сверх текущего
+
+
+def plan_cooks(state: State, catalog: Catalog, config: Config, needs: Needs) -> list[Event]:
+    """Забрать готовые блюда и поставить в очередь те, что просят открытые задания."""
+    if not config.cook:
+        return []
+    events: list[Event] = []
+    storage = dict(state.storage)
+    graves = [obj for obj in state.objects if catalog.type_of(obj["item"]) == "cookGrave"]
+    coming: dict[str, int] = {}  # блюда, которые уже варятся или ждут очереди
+    for grave in graves:
+        for recipe in [grave.get("currentRecipe"), *grave.get("pendingRecipes", [])]:
+            if recipe:
+                coming[ref(recipe)] = coming.get(ref(recipe), 0) + 1
+    orders: list[tuple[Item, int]] = []
+    for mission, progress in needs.active(state):
+        for task in mission["tasks"]:
+            done = progress.get(task["id"], {})
+            if task.get("type") != "cook" or done.get("finished") or not task.get("item"):
+                continue
+            recipe = needs.recipe_for.get(ref(task["item"][0]))
+            if recipe:
+                left = task.get("count", 0) - done.get("count", 0) - coming.get(recipe["id"], 0)
+                orders.append((recipe, left))
+    for grave in graves:
+        for dish in grave.get("materials", []):
+            events.append(item_event("pick", objId=grave["id"], itemId=ref(dish)))
+        queued = len(grave.get("pendingRecipes", []))
+        added = 0
+        for index, (recipe, left) in enumerate(orders):
+            parts = {ref(p["item"]): p.get("count", 1) for p in recipe.get("ingridients", [])}
+            while (
+                left > 0
+                and queued + added < COOK_QUEUE
+                and all(storage.get(item, 0) >= count for item, count in parts.items())
+            ):
+                for item, count in parts.items():
+                    storage[item] -= count
+                events.append(
+                    item_event(
+                        "cook", objId=grave["id"], itemId=recipe["id"], extraId=None, repeat=False
+                    )
+                )
+                left -= 1
+                added += 1
+            orders[index] = (recipe, left)
+        # очередь сама не начинается: поваров надо поднять
+        if not grave.get("isUp") and queued + added:
+            events.append(item_event("start", objId=grave["id"]))
+    return events
+
+
+def plan_crafts(build: Build) -> list[Event]:
+    """Изготовить в своих постройках то, что просят открытые задания «создай».
+
+    Засчитывается само изготовление, поэтому запас готового на складе не в счёт.
+    """
+    state, catalog, config = build.state, build.catalog, build.config
+    if not config.craft:
+        return []
+    storage = dict(state.storage)
+    events: list[Event] = []
+    for mission, progress in build.needs.active(state):
+        for task in mission["tasks"]:
+            done = progress.get(task["id"], {})
+            left = task.get("count", 0) - done.get("count", 0)
+            if task.get("type") != "craftItem" or done.get("finished"):
+                continue
+            wanted_items = {ref(item) for item in task.get("item", [])}
+            for obj in state.objects:
+                for craft in catalog.get(obj["item"]).get("crafts") or []:
+                    if ref(craft.get("result", "")) not in wanted_items:
+                        continue
+                    if obj.get("level", 0) < craft.get("level", 0) or craft.get("delayTime"):
+                        continue
+                    need = {ref(m["item"]): m["count"] for m in craft.get("materials", [])}
+                    coins = need.pop("COINS", 0)
+                    while (
+                        left > 0
+                        and "CASH" not in need
+                        and coins <= build.budget
+                        and all(storage.get(i, 0) >= n for i, n in need.items())
+                    ):
+                        for i, n in need.items():
+                            storage[i] -= n
+                        build.budget -= coins
+                        left -= craft.get("resultCount") or 1
+                        events.append(item_event("craft", objId=obj["id"], itemId=craft["id"]))
+    return events
+
+
 DIG_TYPES = ("woodTree", "stone", "decoration")
 # Где копать: под постройками и украшениями лежат коллекции (у каждой свои места), секретный
 # клад закапывается под случайный объект. Деревья и камни идут последними.
-DIG_PRIORITY = {"building": 0, "decoration": 1, "woodTree": 2, "stone": 2}
+DIG_PRIORITY = {"building": 0, "decoration": 1, "woodTree": 3, "stone": 3}
 
 
 DIG_SPOTS: dict[str, list[str]] = json.loads(
@@ -604,15 +791,20 @@ def dig_tips(catalog: Catalog, collections: Iterable[str]) -> tuple[list[str], s
     return names, kinds
 
 
-def dig_value(stats: dict[str, Any] | None, wanted: set[str]) -> float:
-    """Чего ждать от копки под предметом по прошлым копкам: нужные коллекции и опыт.
+DIG_AVERAGE = 5.0  # средний балл копки: 99 копок 22.12.2026 дали 316 опыта, 5048 монет, 57 находок
 
-    Неизвестный предмет получает средний балл, чтобы бот его тоже пробовал.
+
+def dig_value(stats: dict[str, Any] | None, wanted: set[str]) -> float:
+    """Чего ждать от копки под предметом по прошлым копкам: нужные коллекции, опыт, монеты.
+
+    Две воображаемые средние копки сглаживают случайность и дают неизвестному предмету
+    средний балл, чтобы бот его тоже пробовал.
     """
-    if not stats or not stats.get("tries"):
-        return 1.0
-    hits = sum(count for item, count in stats.get("items", {}).items() if item in wanted)
-    return (10 * hits + stats.get("xp", 0) / 5 + len(stats.get("items", {}))) / stats["tries"]
+    stats = stats or {}
+    found = stats.get("items", {})
+    hits = sum(count for item, count in found.items() if item in wanted)
+    total = 10 * hits + stats.get("xp", 0) + stats.get("coins", 0) / 50 + sum(found.values())
+    return (total + 2 * DIG_AVERAGE) / (stats.get("tries", 0) + 2)
 
 
 def record_dig(stats: dict[str, Any], item: str, pickups: list[dict[str, Any]]) -> None:
@@ -650,9 +842,9 @@ def plan_visit(
     done: номера ёлок и наборы, которые этому игроку уже дарили (из своего состояния).
     fertilized: этому игроку сегодня уже удобряли дерево.
     dig_stats, wanted: что раньше выпадало под предметами и какие предметы коллекций нужны;
-    копать бот идёт под постройки и украшения разных видов, лучшие по прошлым копкам первыми.
-    collections: нужные заданиям коллекции; объекты, под которыми их по опыту игроков
-    находят (data/dig_spots.json), идут самыми первыми.
+    места копки упорядочены по ожидаемой добыче, постройки и украшения чуть впереди.
+    collections: коллекции, которые просят открытые задания; объекты, под которыми их
+    по опыту игроков находят (data/dig_spots.json), получают прибавку.
     """
     objects = farm.get("gameObjects", [])
     events: list[Event] = []
@@ -668,21 +860,21 @@ def plan_visit(
 
         names, kinds = dig_tips(catalog, collections)
 
-        def rank(obj: dict[str, Any]) -> tuple[int, int, float]:
+        def value(obj: dict[str, Any]) -> float:
             item = ref(obj["item"])
             kind = catalog.type_of(item)
             tipped = any(_norm(catalog.get(item).get("name", "")).startswith(n) for n in names)
-            value = dig_value(stats.get(item), set(wanted)) + (0.5 if kind in kinds else 0)
-            return (0 if tipped else 1), DIG_PRIORITY[kind], -value
+            tip = 4.0 if tipped else 0.5 if kind in kinds else 0.0
+            return dig_value(stats.get(item), set(wanted)) + tip - DIG_PRIORITY[kind]
 
-        spots, seen = [], set()
-        for obj in sorted(
-            candidates, key=rank
-        ):  # сначала по одной постройке и украшению каждого вида
-            if DIG_PRIORITY[catalog.type_of(obj["item"])] < 2 and obj["item"] not in seen:
-                seen.add(obj["item"])
-                spots.append(obj)
-        spots += [obj for obj in sorted(candidates, key=rank) if obj not in spots]
+        # второй такой же предмет у того же друга чуть менее интересен, чем новый
+        seen: dict[str, int] = {}
+        scored = []
+        for obj in candidates:
+            repeat = seen.get(obj["item"], 0)
+            seen[obj["item"]] = repeat + 1
+            scored.append((value(obj) - repeat, -len(scored), obj))
+        spots = [obj for _, _, obj in sorted(scored, key=lambda s: s[:2], reverse=True)]
         events += [
             item_event("remoteDig", objId=obj["id"], x=obj["x"], y=obj["y"]) for obj in spots[:digs]
         ]
@@ -726,7 +918,11 @@ def plan(
         + plan_quest_decor(build)
         + plan_hire(build)
         + plan_upgrade(build)
+        + plan_buildings(build)
+        + plan_crafts(build)
+        + plan_cooks(state, catalog, config, needs)
         + plan_workers(state, catalog)
+        + plan_own_boxes(state, catalog)
         + plan_collections(state, config, needs)
         + plan_cleanup(state, catalog, config, needs)
         + plan_wishlist(state, catalog, config)

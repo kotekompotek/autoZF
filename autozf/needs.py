@@ -100,13 +100,14 @@ class Needs:
                 found |= items
         return found
 
-    def wanted_collections(self, state: State) -> set[str]:
-        """Коллекции, которые попросят обменять незавершённые задания."""
+    def wanted_collections(self, state: State, only_open: bool = False) -> set[str]:
+        """Коллекции, которые просят обменять открытые задания или все незавершённые."""
         finished = self._finished(state)
+        opened = {mission["id"] for mission, _ in self.active(state)}
         return {
             ref(collection)
             for mission_id, mission in self.missions.items()
-            if mission_id not in finished
+            if (mission_id in opened if only_open else mission_id not in finished)
             for task in mission["tasks"]
             if task.get("type") == "collect"
             for collection in task.get("item", [])

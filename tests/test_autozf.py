@@ -15,15 +15,23 @@ from autozf.layout import Layout, LayoutError, parse_compositions, parse_world
 from autozf.memory import Memory
 from autozf.needs import Needs
 from autozf.planner import (
+    Build,
     achievement_bonus,
+    coin_priced,
     free_gift_item,
     next_wakeup,
     plan,
+    plan_buildings,
     plan_bury,
     plan_cleanup,
+    plan_cooks,
+    plan_crafts,
     plan_free_gifts,
+    plan_own_boxes,
+    plan_quest_gifts,
     plan_visit,
     plan_wishlist,
+    plan_workers,
     record_dig,
 )
 from autozf.protocol import ProtocolError, ServerError, decode, encode, md5, salt
@@ -800,6 +808,14 @@ def test_wishlist_gets_free_gifts_that_quests_want_to_receive():
     full = make_state([], missions=[quest], wishlist=["CR_44", "D_OWN", "CR_31", None])
     assert plan_wishlist(full, CATALOG, Config()) == []
     assert plan_wishlist(state, CATALOG, Config(wishlist=False)) == []
+    # задание закрыто: слот с отработавшим подарком отдаём тому, чего не хватает на улучшение
+    parts = [{"item": "@CR_31", "count": 5}, {"item": "@S_19", "count": 5}]
+    pier = {"id": "PIER", "type": "pier", "upgrades": [{"materials": parts}]}
+    gifts = Catalog([pier, CATALOG.get("FREE_GIFTS")])
+    old = make_state([plot(1, "PIER")], wishlist=["CR_44", "D_OWN"], storage={"CR_31": 1})
+    assert plan_wishlist(old, gifts, Config()) == [
+        {"type": "wishlist", "action": "add", "itemId": "CR_31", "index": 0}
+    ]
 
 
 def test_upgrade_one_building_when_materials_are_spare():
@@ -837,8 +853,8 @@ def test_digs_go_under_buildings_and_learn_what_lies_there():
                                 {"type": "collection", "item": "@C_5_1", "count": 1}])  # fmt: skip
     record_dig(stats, "LAMP", [{"type": "coins", "count": 40}])
     assert stats["BENCH"] == {"tries": 1, "coins": 40, "xp": 2, "items": {"C_5_1": 1}}
-    # под скамейкой нашлась нужная коллекция, под фонарём ничего: скамейка вперёд
-    assert dug(dig_stats=stats, wanted=frozenset({"C_5_1"})) == [4, 5, 2, 3]
+    # под скамейкой нашлась нужная коллекция: она обгоняет даже постройку
+    assert dug(dig_stats=stats, wanted=frozenset({"C_5_1"})) == [5, 4, 2, 1]
 
 
 def test_digs_follow_players_tips_for_needed_collections():
@@ -853,3 +869,108 @@ def test_digs_follow_players_tips_for_needed_collections():
     dug = plan_visit(farm, CATALOG, quiet, digs=4, collections=signs)
     assert [e["objId"] for e in dug] == [3, 1, 2, 4]
     assert [e["objId"] for e in plan_visit(farm, CATALOG, quiet, digs=4)] == [1, 2, 3, 4]
+
+
+def test_shop_window_decides_what_is_sold():
+    lamp = CATALOG.get("LAMP") | {"level": 0}
+    window = [lamp, {"id": "HEART", "type": "building", "buyCoins": 1000}]
+    window += [{"id": "PLOT", "type": "ground", "buyCoins": 15}]
+    window += [{"id": "shop", "type": "shop", "decorations": ["@LAMP"]}]
+    shop, state = Catalog(window), make_state([], coins=9**9)
+    assert coin_priced(shop.get("LAMP"), state, shop)
+    assert not coin_priced(shop.get("HEART"), state, shop)  # цена есть, но на витрине нет
+    assert coin_priced(shop.get("PLOT"), state, shop)  # грядок на витрине нет, но они продаются
+    assert Catalog([lamp]).sold("LAMP")  # справочник без витрины ничего не запрещает
+
+
+KITCHEN = Catalog([
+    {"id": "SC", "type": "cookGrave"},
+    {"id": "R1", "type": "recipe", "result": "@DISH", "ingridients": [
+        {"item": "@A", "count": 1}, {"item": "@B", "count": 2}]},
+    {"id": "Q", "type": "gameMission", "tasks": [
+        {"id": "T", "type": "cook", "item": ["@DISH"], "count": 3}]},
+    {"id": "QC", "type": "gameMission", "tasks": [
+        {"id": "T", "type": "craftItem", "item": ["@PIPE"], "count": 2}]},
+    {"id": "QB", "type": "gameMission", "tasks": [
+        {"id": "T", "type": "buy", "item": ["@HUT"], "count": 1}]},
+    {"id": "QLATER", "type": "gameMission", "tasks": [
+        {"id": "T", "type": "buy", "item": ["@SWING"], "count": 1}]},
+    {"id": "MILL", "type": "building", "buyCoins": 500, "objAnim": ["rock"], "crafts": [
+        {"id": "1", "level": 3, "result": "@PIPE", "resultCount": 1, "delayTime": 0,
+         "materials": [{"item": "@IRON", "count": 1}, {"item": "@COINS", "count": 10}]}]},
+    {"id": "HUT", "type": "building", "buyCoins": 300, "objAnim": ["rock"]},
+    {"id": "SWING", "type": "building", "buyCoins": 100, "objAnim": ["rock"]},
+    {"id": "BOX", "type": "pickupBox"},
+    {"id": "WG", "type": "woodGrave"},
+    {"id": "OAK", "type": "woodTree"},
+])  # fmt: skip
+
+
+def quest(name):
+    return {"item": f"@{name}", "type": "gameMission", "tasks": {}}
+
+
+def test_cooks_fill_the_queue_for_quests_and_wake_up():
+    needs = Needs(KITCHEN)
+    idle = {"id": 1, "item": "@SC", "x": 0, "y": 0, "isUp": False, "materials": ["@DISH"]}
+    state = make_state([idle], missions=[quest("Q")], storage={"A": 9, "B": 9})
+    events = plan_cooks(state, KITCHEN, Config(), needs)
+    assert [e["action"] for e in events] == ["pick", "cook", "cook", "start"]
+    assert events[1] == {"type": "item", "action": "cook", "objId": 1, "itemId": "R1",
+                         "extraId": None, "repeat": False}  # fmt: skip
+    # два блюда уже готовятся: до трёх не хватает одного, будить поваров не нужно
+    busy = idle | {"isUp": True, "materials": [], "currentRecipe": "@R1", "pendingRecipes": ["@R1"]}
+    state = make_state([busy], missions=[quest("Q")], storage={"A": 9, "B": 9})
+    assert [e["action"] for e in plan_cooks(state, KITCHEN, Config(), needs)] == ["cook"]
+    poor = make_state([idle | {"materials": []}], missions=[quest("Q")], storage={"A": 9, "B": 1})
+    assert plan_cooks(poor, KITCHEN, Config(), needs) == []
+    assert plan_cooks(state, KITCHEN, Config(cook=False), needs) == []
+
+
+def test_crafts_for_open_quests_in_a_grown_building():
+    def crafts(level, missions, **extra):
+        mill = {"id": 5, "item": "@MILL", "x": 0, "y": 0, "level": level}
+        state = make_state([mill], missions=missions, storage={"IRON": 9}, **extra)
+        return plan_crafts(Build(state, KITCHEN, Config(), None))
+
+    one = {"type": "item", "action": "craft", "objId": 5, "itemId": "1"}
+    assert crafts(3, [quest("QC")]) == [one, one]
+    assert crafts(3, [quest("QC")], coins=15) == [one]  # на второе не хватает монет
+    assert crafts(2, [quest("QC")]) == []
+    assert crafts(3, []) == []
+
+
+def test_buildings_wait_for_the_quest_that_counts_the_purchase():
+    def bought(missions, coins=1000, **config):
+        config = Config(buildings=["SWING", "MILL"], **config)
+        layout = Layout(parse_compositions(SOC), parse_world(WORLD), KITCHEN)
+        build = Build(make_state([], coins=coins, missions=missions), KITCHEN, config, layout)
+        return [e["itemId"] for e in plan_buildings(build)]
+
+    assert bought([quest("QB")]) == ["HUT"]
+    # качели попросит купить будущее задание: берём мельницу
+    assert bought([]) == ["MILL"]
+    assert bought([quest("QLATER")]) == ["SWING"]
+    assert bought([], coins=400) == []
+    assert bought([quest("QB")], buy_buildings=False) == []
+
+
+def test_workers_finish_small_trees_and_boxes_are_opened():
+    worker = {"id": 1, "item": "@WG", "x": 0, "y": 0}
+    trees = [{"id": 2, "item": "@OAK", "x": 1, "y": 0, "materialCount": 9},
+             {"id": 3, "item": "@OAK", "x": 90, "y": 0, "materialCount": 1}]  # fmt: skip
+    state = make_state([worker, *trees, {"id": 4, "item": "@BOX", "x": 5, "y": 0}])
+    assert plan_workers(state, KITCHEN)[0]["extraId"] == 3
+    assert plan_own_boxes(state, KITCHEN) == [{"type": "item", "action": "pick", "objId": 4}]
+
+
+def test_quest_gifts_go_to_a_neighbour_bot_from_storage():
+    task = {"id": "T", "type": "sendGift", "item": ["@DISH"], "count": 5}
+    catalog = Catalog([{"id": "QG", "type": "gameMission", "tasks": [task]}])
+    started = {"item": "@QG", "type": "gameMission", "tasks": {"T": {"count": 1}}}
+    state = make_state([], missions=[started], storage={"DISH": 2})
+    events = plan_quest_gifts(state, catalog, Config(), Needs(catalog), "1.103")
+    gift = {"item": "@DISH", "count": 1, "msg": "", "user": "1.103.b1"}
+    assert events == [{"type": "gift", "action": "sendGift", "gift": gift}] * 2
+    empty = make_state([], missions=[started])
+    assert plan_quest_gifts(empty, catalog, Config(), Needs(catalog), "1.103") == []

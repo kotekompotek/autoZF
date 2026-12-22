@@ -119,14 +119,9 @@
   // где копать нужные коллекции: таблица игроков, копия autozf/data/dig_spots.json
   const DIG_SPOTS = {"звездная": ["Склеп", "Камнетёс", "Пара камнетёсов", "Дровосек", "Пара дровосеков", "Сторож", "Фонарь", "Пирс"], "луксорская": ["Пирамида", "Мельница", "Маяк", "Флаг БАТЭ", "Флаг ЦСКА"], "люксорская": ["Пирамида", "Мельница", "Маяк", "Флаг БАТЭ", "Флаг ЦСКА"], "байкерская": ["Машина", "Песок", "Бизнес-центр", "Бассейн", "Нефтяная вышка", "Цветик", "Кладоискатель", "Идол", "Глаз-алмаз", "Особняк", "Валентинка", "Вождь", "Столб-символ", "грядки"], "знаков": ["Песок", "Галька", "Мостовая", "Машина", "Бригада", "Глаз-алмаз", "Особняк", "Валентинка", "Нефтяная вышка", "Вождь", "Бассейн", "Кладоискатель", "деревья", "камни", "грядки"], "ручная": ["Кладоискатель", "Рука терминатора", "Бассейн", "Бригада Элвиса", "Пирс", "Забор", "Столб-символ", "деревья", "камни", "грядки"], "обувная": ["Чучело Санты", "Кладоискатель", "Беседка", "Забор", "Мост", "деревья", "камни", "грядки"], "очень страшная": ["Пирамида", "Мельница", "Маяк", "Медвезомби", "Медвежонок", "Медвед", "Клоун", "Ожившая рука", "Айти", "Замок", "Бригада Элвиса", "Часовня", "Рука терминатора"], "строительная": ["Башня", "Маяк", "Айти", "Дровосек", "деревья", "камни"], "столовая": ["Пара дровосеков", "Часовня", "Башня", "Вождь", "Камнетёс"], "редкая": ["Склеп", "Камнетёс", "Дровосек", "Фонарь", "Сторож", "Пирс", "Ваза", "Волшебный кролик", "Лилии"], "автомобильная": ["Песок", "Галька", "Машина", "Нефтяная вышка", "Глаз-алмаз", "Цветик", "Валентинка", "Вождь", "Особняк", "Бизнес-центр", "Мостовая"], "туристическая": ["Лилии", "Зомбоящик", "Идол", "Университет", "Волшебный кролик"], "домашняя": ["Клоун", "Университет", "Медвезомби", "Медвежонок", "Медвед", "Ожившая рука", "Замок", "Бригада Элвиса", "Идол", "Зомбоящик", "Шалаш"], "игрушек": ["Клоун", "Медвезомби", "Медвежонок", "Медвед", "Ожившая рука", "Лилии", "Замок", "Бригада Элвиса", "Горгулья"], "елочная": ["Ёлка", "Пирамида Майя", "Снеговик", "Бригада", "Фонтан", "Часовня", "Рука терминатора"], "белого кролика": ["Ёлка", "Снеговик", "Бригада", "Чучело Санты", "Дерево и филин"], "цветов": ["Папоротник", "Повара", "Куст", "Лилии", "Фиалки", "Волшебный кролик", "Пальма", "Японский храм", "Башня", "Ваза", "Ограда", "Скамейка", "Беседка"], "деда мороза": ["Бригада", "Зимний папоротник", "Снежный забор", "Чучело Санты", "Дерево и филин"], "анти-зомби": ["Валентинка", "Вождь", "Сторож", "Особняк", "Букет", "Часовня", "Рука терминатора", "Японский храм", "Ограда", "Кактус", "Снежный куст", "Карусель", "Бассейн", "Пирамида", "Столб", "Фонтан", "Забор", "Лилии"], "брендов": ["Бизнес-центр", "Белый дом", "Фиалки", "Бассейн", "Кладоискатель"], "весенняя": ["Валентинка", "Особняк", "Вождь", "Сторож", "Букет", "Фонтан", "Кладоискатель"], "тинейджерская": ["Японский храм", "Ёлка", "Дуб", "Пальма", "камни"], "компа": ["камни"], "морская": ["Ракета", "Буква Ю", "Буква Р", "Буква А", "камни", "деревья"], "пляжная": ["Ракета", "Буква Ю", "Буква Р", "Буква А", "Ёлка", "Папоротник", "Ограда", "камни", "деревья"], "майя": ["Каменное сердце", "Слоник", "Японский храм", "На остров Майя"], "секретная": ["Каменное сердце", "Мрамор"], "гипер": ["Каменное сердце", "Пальма", "Секвойя", "Японский храм", "Плюшевое сердце", "Мрамор", "На остров Майя"], "президентская": ["Зимний папоротник", "Ледяной забор", "Снежный забор", "Снежное дерево", "Хижина", "Мобильный телефон", "Лавочка в снегу", "Костёр"], "зимняя": ["Ограда", "Снежная башня", "Снежный куст", "Кактус", "Карусель"], "школьная": ["Буква М", "Буква Н", "Буква Р", "Буква Я", "Буква Ш", "Кактус", "Марафонец", "Флаг марафонца"], "японская": ["Буква Е"], "военная": ["Танк", "Рука терминатора", "Марафонец", "Флаг марафонца"], "футбольная": ["Флаг Милана"], "изумрудная": ["Бамбук"]};
   const norm = (t) => String(t).toLowerCase().replace(/ё/g, 'е').replace('коллекция', '').split(/\s+/).filter(Boolean).join(' ');
-  function wantedCollections() {
-    const done = new Set((S.allMissions || []).filter((q) => q.finished).map((q) => bare(q.item))), out = new Set();
-    for (const [id, m] of Object.entries(needs().missions)) if (!done.has(id)) for (const t of m.tasks) if (t.type === 'collect') for (const c of t.item || []) out.add(bare(c));
-    return out;
-  }
   function digTips() {
     const names = [], kinds = new Set(), generic = { деревья: 'woodTree', камни: 'stone', грядки: 'seed' };
-    for (const c of wantedCollections()) for (const sp of DIG_SPOTS[norm((IT[c] || {}).name || '')] || []) if (generic[sp]) kinds.add(generic[sp]); else names.push(norm(sp));
+    for (const c of openTasks('collect').flatMap((t) => t.items)) for (const sp of DIG_SPOTS[norm((IT[c] || {}).name || '')] || []) if (generic[sp]) kinds.add(generic[sp]); else names.push(norm(sp));
     return { names, kinds };
   }
   function wantedItems() { // предметы коллекций, которые попросят незавершённые задания (wanted_collection_items)
@@ -187,7 +182,7 @@
     return out;
   }
   function chooseSeed(budget, tasks) {
-    const ok = seeds().filter((i) => !i.buyCash && !i.buyReal && i.buyCoins > 0 && i.buyCoins <= budget && (i.level || 0) <= S.level && i.harvestTime > 0 && (!i.locations || i.locations.includes('main')));
+    const ok = seeds().filter((i) => canBuy(i, budget) && i.harvestTime > 0);
     const wanted = new Set(tasks.filter((t) => t.left > 0).flatMap((t) => [...t.seeds]));
     const best = (list, key) => list.reduce((a, b) => { if (!a) return b; const x = key(b), y = key(a); return x[0] > y[0] || (x[0] === y[0] && x[1] > y[1]) ? b : a; }, null);
     const quest = ok.filter((i) => wanted.has(i.id));
@@ -198,6 +193,10 @@
     const bonus = achBonus();
     return best(ok.filter((i) => profit(i) > 0), (i) => [((i.xp || 0) + 1 + (bonus[i.id] || 0)) * 3600 / i.harvestTime, profit(i) / i.buyCoins]); // +1: опыт за сам сбор, см. HARVEST_XP в planner.py
   }
+  // витрина магазина: чего в ней нет, сервер не продаёт (Catalog.sold); грядки продаются и без неё
+  let onSale = null;
+  const sold = (id) => { if (!onSale) onSale = new Set(Object.values(IT.shop || {}).filter(Array.isArray).flat().filter((x) => typeof x === 'string').map(bare)); return !onSale.size || onSale.has(id); };
+  const canBuy = (i, budget) => i && sold(i.id) && !i.buyCash && !i.buyReal && i.buyCoins > 0 && i.buyCoins <= budget && (i.level || 0) <= S.level && !i.startSellingDate && !i.endSellingDate && (!i.locations || i.locations.includes('main'));
   const rectOf = (o) => { const it = IT[o.item.slice(1)], c = it && it.objAnim && SOC[it.objAnim[o.rotate || 0] || it.objAnim[0]]; return c && c[2] > 0 ? [o.x + c[0], o.y + c[1], c[2], c[3]] : null; };
   function farSpot() { // свободная клетка 1×1 на основном участке, самая дальняя от грядок
     if (G.some((o) => !rectOf(o))) return null;
@@ -267,6 +266,53 @@
     reqId = t.time;
   }
 
+  const openTasks = (type) => activeMissions().flatMap((q) => needs().missions[bare(q.item)].tasks.filter((t) => t.type === type).map((t) => { const d = (q.tasks || {})[t.id] || {}; return { items: (t.item || []).map(bare), left: d.finished ? 0 : (t.count || 0) - (d.count || 0) }; })).filter((t) => t.left > 0);
+  const stock = () => Object.fromEntries(S.storageItems.map((x) => [bare(x.item), x.count]));
+  function cooks() { // забрать блюда и поставить в очередь те, что просят задания (plan_cooks)
+    const ev = [], have = stock(), graves = G.filter((o) => T(o) === 'cookGrave'), coming = {};
+    for (const g of graves) for (const r of [g.currentRecipe, ...(g.pendingRecipes || [])]) if (r) coming[bare(r)] = (coming[bare(r)] || 0) + 1;
+    const orders = openTasks('cook').map((t) => { const r = needs().recipe[t.items[0]]; return r && { r, left: t.left - (coming[r.id] || 0) }; }).filter(Boolean);
+    for (const g of graves) {
+      for (const m of g.materials || []) ev.push(item('pick', { objId: g.id, itemId: bare(m) }));
+      let queued = (g.pendingRecipes || []).length;
+      for (const o of orders) while (o.left > 0 && queued < 2 && o.r.ingridients.every((x) => (have[bare(x.item)] || 0) >= (x.count || 1))) {
+        for (const x of o.r.ingridients) have[bare(x.item)] -= x.count || 1;
+        ev.push(item('cook', { objId: g.id, itemId: o.r.id, extraId: null, repeat: false }));
+        o.left--; queued++;
+      }
+      if (!g.isUp && queued) ev.push(item('start', { objId: g.id })); // очередь сама не начинается
+    }
+    return ev;
+  }
+  function crafts(budget) { // изготовить в своих постройках то, что просят задания (plan_crafts)
+    const ev = [], have = stock();
+    for (const t of openTasks('craftItem')) for (const o of G) for (const c of (IT[bare(o.item)] || {}).crafts || []) {
+      if (!t.items.includes(bare(c.result)) || (o.level || 0) < (c.level || 0) || c.delayTime) continue;
+      const need = Object.fromEntries((c.materials || []).map((m) => [bare(m.item), m.count])), coins = need.COINS || 0;
+      delete need.COINS;
+      while (t.left > 0 && !need.CASH && coins <= budget && Object.entries(need).every(([i, n]) => (have[i] || 0) >= n)) {
+        for (const [i, n] of Object.entries(need)) have[i] -= n;
+        budget -= coins; t.left -= c.resultCount || 1;
+        ev.push(item('craft', { objId: o.id, itemId: c.id }));
+      }
+    }
+    return [ev, budget];
+  }
+  // одна постройка за цикл: что просит купить открытое задание, потом список BUILDINGS (plan_buildings).
+  // Покупка засчитывается, только пока задание открыто, поэтому нужное будущим заданиям заранее не берём.
+  const BUILDINGS = ['B_LIGHTHOUSE', 'B_MILL', 'B_PYRAMID'];
+  function buildingPlan(budget, placed, objId) {
+    const owned = new Set(G.map((o) => bare(o.item))), done = new Set((S.allMissions || []).filter((q) => q.finished).map((q) => bare(q.item))), open = new Set(activeMissions().map((q) => bare(q.item)));
+    const house = (x) => (IT[x] || {}).type === 'building', later = new Set();
+    for (const [id, m] of Object.entries(needs().missions)) if (!done.has(id) && !open.has(id)) for (const t of m.tasks) if (t.type === 'buy' && (t.item || []).length <= 5) (t.item || []).map(bare).filter(house).forEach((x) => later.add(x));
+    const quest = openTasks('buy').filter((t) => t.items.length <= 5).flatMap((t) => t.items.filter(house)), plot = G.find((o) => ['seed', 'slag', 'ground'].includes(T(o))) || { x: 60, y: 60 };
+    for (const id of [...quest, ...BUILDINGS.filter((x) => !owned.has(x) && !later.has(x))]) {
+      const spot = canBuy(IT[id], budget) && nearSpot(id, plot.x, plot.y, placed);
+      if (spot) { say('строю ' + nm(id)); return item('buy', { objId, itemId: id, x: spot[0], y: spot[1] }); }
+    }
+    return null;
+  }
+
   async function field() {
     await restart();
     const t = now(), ev = [];
@@ -277,15 +323,20 @@
       if (T(o) === 'seed' && o.jobFinishTime <= t) ev.push(item('pick', { objId: o.id }), item('dig', { objId: o.id }));
       else if (T(o) === 'slag') ev.push(item('dig', { objId: o.id }));
     }
+    for (const o of G) if (T(o) === 'pickupBox') ev.push(item('pick', { objId: o.id })); // сундуки от срубленных деревьев и камней
+    // закопать соседей-ботов в свободные слоты: каждый даёт мозг (настоящих игроков не трогаем)
+    const buried = new Set((S.burySlots || []).map((x) => x.user).filter(Boolean)), bots = Array.from({ length: 10 }, (_, i) => FV.channelid + '.' + FV.siteid + '.b' + (i + 1)).filter((u) => !buried.has(u));
+    (S.burySlots || []).forEach((x, slot) => { if (x.enabled && !x.user && bots.length) ev.push({ type: 'bury', action: 'bury', user: bots.shift(), slot }); });
     const busy = new Set(G.map((o) => o.target && o.target.id).filter(Boolean));
     for (const g of G.filter((o) => ['woodGrave', 'stoneGrave'].includes(T(o)))) {
       for (const mat of g.materials || []) ev.push(item('pick', { objId: g.id, itemId: mat.slice(1) }));
       if (g.jobEndTime > t) continue;
       const kind = T(g) === 'woodGrave' ? 'woodTree' : 'stone', own = g.target && g.target.id;
       const c = G.filter((o) => T(o) === kind && o.materialCount > 0 && (o.id === own || !busy.has(o.id)))
-        .sort((a, b) => (a.id !== own) - (b.id !== own) || Math.hypot(a.x - g.x, a.y - g.y) - Math.hypot(b.x - g.x, b.y - g.y))[0];
+        .sort((a, b) => a.materialCount - b.materialCount || (a.id !== own) - (b.id !== own) || Math.hypot(a.x - g.x, a.y - g.y) - Math.hypot(b.x - g.x, b.y - g.y))[0];
       if (c) { busy.add(c.id); ev.push(item('gain', { objId: g.id, extraId: c.id })); }
     }
+    ev.push(...cooks());
     for (const [id, n] of Object.entries(collectionPlan())) ev.push(item('collect', { itemId: id, count: n }));
     if (ev.length) { await take(await act(ev)); await restart(); }
 
@@ -325,7 +376,7 @@
     if (hire) buy.push(hire);
     // одно улучшение постройки за цикл, если всё есть на складе и запас под задания цел (plan_upgrade)
     const have = Object.fromEntries(S.storageItems.map((x) => [bare(x.item), x.count]));
-    for (const o of G.filter((x) => T(x) === 'building')) {
+    for (const o of G) { // постройки, пристани и мосты
       const ups = (IT[bare(o.item)] || {}).upgrades || [], next = ups[o.level || 0];
       if (!next) continue;
       const need = Object.fromEntries((next.materials || []).map((m) => [bare(m.item), m.count])), coins = need.COINS || 0;
@@ -336,6 +387,13 @@
       say('улучшаю ' + nm(o.item) + ' до ' + ((o.level || 0) + 1) + '-го уровня');
       break;
     }
+    const [made, left] = crafts(budget);
+    buy.push(...made); budget = left;
+    const house = buy.some((e) => e.itemId === 'D_FLOWER1') ? null : buildingPlan(budget, hire ? [...placed, { item: '@' + hire.itemId, x: hire.x, y: hire.y }] : placed, hire ? nextId + 1 : nextId);
+    if (house) buy.push(house);
+    // подарить со склада то, что просят задания; получатель — сосед-бот (plan_quest_gifts)
+    const inStock = stock();
+    for (const t of openTasks('sendGift')) if (t.items.length === 1) for (let n = Math.min(t.left, inStock[t.items[0]] || 0); n > 0; n--) buy.push({ type: 'gift', action: 'sendGift', gift: { item: '@' + t.items[0], count: 1, user: FV.channelid + '.' + FV.siteid + '.b1', msg: '' } });
     if (buy.length) { await act(buy); await restart(); }
     let extra = await freeGifts() + await wishlist();
     for (const step of L.steps) extra += (await step(ctx)) || 0; // шаги, добавленные снаружи: zfLoop.steps.push(async (ctx) => …)
@@ -348,6 +406,30 @@
     L.friends = [...new Set([...d.querySelectorAll('form[action^="/profile/friends/remove"] input[name=id]')].map((f) => f.value))];
     L.friendsDay = mskDay();
     return L.friends;
+  }
+  // принять входящие заявки и отправить новые со страниц /players; сайт, не игра. Не чаще одной в 6,5 с (меньше 10 в минуту)
+  async function friendSync() {
+    if (L.syncing) return;
+    L.syncing = true;
+    try {
+      const load = async (u) => new DOMParser().parseFromString(await (await fetch(u)).text(), 'text/html');
+      const send = async (f) => { const fd = new URLSearchParams(); for (const i of f.querySelectorAll('input')) fd.append(i.name, i.value); if (f.getAttribute('action').includes('/answer')) fd.set('accept', '1'); const r = await fetch(f.getAttribute('action'), { method: 'POST', body: fd }); await sleep(6500); return r.ok; };
+      let took = 0, asked = 0, left = 10;
+      for (const f of (await load('/profile?tab=friends')).querySelectorAll('form[action^="/profile/friends/answer"]')) { if (left <= 0 || !L.running) break; left--; if (await send(f)) took++; }
+      let url = L.players || '/players?sort=id';
+      try { url = localStorage.getItem('zfPlayers') || url; } catch (e) { /* без хранилища */ }
+      for (let page = 0; page < 3 && left > 0 && L.running; page++) {
+        const d = await load(url), forms = [...d.querySelectorAll('form[action^="/profile/friends/add"]')];
+        for (const f of forms.slice(0, left)) { if (!L.running) break; left--; if (await send(f)) asked++; }
+        if (forms.length && left <= 0) break; // на этой странице могли остаться незаявленные
+        const next = [...d.querySelectorAll('a')].find((a) => a.textContent.trim().startsWith('Дальше'));
+        url = next ? next.getAttribute('href') : '/players?sort=id';
+      }
+      L.players = url;
+      try { localStorage.setItem('zfPlayers', url); } catch (e) { /* без хранилища */ }
+      if (took) L.friendsDay = ''; // перечитать список друзей
+      if (took || asked) say('друзья: принял ' + took + ', отправил заявок ' + asked);
+    } catch (e) { say('друзья: ' + e.message); } finally { L.syncing = false; }
   }
   async function freeGifts() { // бесплатный подарок соседям и друзьям раз в сутки; со склада ничего не берёт
     const ok = ((IT.FREE_GIFTS || {}).freeGifts || []).filter((g) => (g.level || 0) <= S.level && !g.startDate && !g.endDate && !g.limit && !g.mission).map((g) => bare(g.item));
@@ -365,12 +447,13 @@
   }
   async function wishlist() { // пустые слоты желаний: бесплатные подарки, которые задания просят принять (plan_wishlist)
     const free = new Set(((IT.FREE_GIFTS || {}).freeGifts || []).filter((g) => !g.startDate && !g.endDate && !g.limit && !g.mission).map((g) => bare(g.item)));
-    const have = (S.wishlist || []).map((w) => (w ? bare(w) : null)), want = [];
-    for (const q of S.allMissions || []) {
-      if (q.finished || q.disabled) continue;
-      for (const t of (IT[bare(q.item)] || {}).tasks || []) if (t.type === 'applyGift' && !((q.tasks || {})[t.id] || {}).finished) for (const x of (t.item || []).map(bare)) if (free.has(x) && !have.includes(x) && !want.includes(x)) want.push(x);
-    }
-    const ev = have.map((w, i) => [w, i]).filter(([w]) => !w).map(([, i]) => i).slice(0, want.length).map((index, k) => ({ type: 'wishlist', action: 'add', itemId: want[k], index }));
+    const have = (S.wishlist || []).map((w) => (w ? bare(w) : null)), want = [], miss = {}, st = stock();
+    for (const q of S.allMissions || []) if (!q.finished && !q.disabled) for (const t of (IT[bare(q.item)] || {}).tasks || []) if (t.type === 'applyGift' && !((q.tasks || {})[t.id] || {}).finished) want.push(...(t.item || []).map(bare));
+    for (const o of G) for (const m of (((IT[bare(o.item)] || {}).upgrades || [])[o.level || 0] || {}).materials || []) miss[bare(m.item)] = (miss[bare(m.item)] || 0) + m.count;
+    want.push(...Object.entries(miss).map(([i, n]) => [i, n - (st[i] || 0)]).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).map(([i]) => i));
+    const best = [...new Set(want)].filter((x) => free.has(x)).slice(0, have.length), todo = best.filter((x) => !have.includes(x));
+    const slots = have.map((w, i) => [w, i]).filter(([w]) => !w || (free.has(w) && !best.includes(w))).sort((a, b) => !!a[0] - !!b[0]).map(([, i]) => i);
+    const ev = todo.slice(0, slots.length).map((itemId, k) => ({ type: 'wishlist', action: 'add', itemId, index: slots[k] }));
     if (!ev.length) return 0;
     await act(ev);
     await restart();
@@ -383,20 +466,18 @@
     const prefix = FV.channelid + '.' + FV.siteid + '.';
     const users = [...Array.from({ length: 10 }, (_, i) => 'b' + (i + 1)), ...(await friendIds())].map((u) => prefix + u);
     L.digs = 0;
+    const limit = 100 + ((S.storageItems.find((x) => x.item === '@SHOVEL_EXTRA') || {}).count || 0); // сверх 100 копок уходят супер-лопаты
     for (const u of users) {
       if (!L.running) return;
       const v = (await act([{ type: 'gameState', action: 'gameState', locationId: 'main', user: u, objId: null, travelId: null }])).find((e) => e.type === 'gameState');
       if (!v) continue;
       const o = v.gameObjects, ev = o.filter((x) => T(x) === 'pickupBox').map((x) => item('pick', { objId: x.id }));
-      if (v.haveTreasure && !v.isAway && L.digs < 100) {
-        // сначала постройки, потом украшения (по одному каждого вида, лучшие по прошлым копкам), деревья и камни последними
-        const pri = { building: 0, decoration: 1, woodTree: 2, stone: 2 }, want = wantedItems();
-        const tips = digTips(), tipped = (x) => tips.names.some((n) => norm((IT[bare(x.item)] || {}).name || '').startsWith(n));
-        const value = (x) => { const st = L.digStats[bare(x.item)], extra = tips.kinds.has(T(x)) ? 0.5 : 0; if (!st || !st.tries) return 1 + extra; const hits = Object.entries(st.items).filter(([k]) => want.has(k)).reduce((a, [, n]) => a + n, 0); return (10 * hits + st.xp / 5 + Object.keys(st.items).length) / st.tries + extra; };
-        // подсказки игроков для нужных заданиям коллекций идут самыми первыми (dig_tips в planner.py)
-        const cand = o.filter((x) => T(x) in pri).sort((a, b) => tipped(b) - tipped(a) || pri[T(a)] - pri[T(b)] || value(b) - value(a)), seen = new Set(), first = [];
-        for (const x of cand) if (pri[T(x)] < 2 && !seen.has(x.item)) { seen.add(x.item); first.push(x); }
-        const spots = [...first, ...cand.filter((x) => !first.includes(x))].slice(0, Math.min(5, 100 - L.digs));
+      if (v.haveTreasure && !v.isAway && L.digs < limit) {
+        // места по ожидаемой добыче: прошлые копки, подсказки игроков, постройки и украшения чуть впереди (plan_visit)
+        const pri = { building: 0, decoration: 1, woodTree: 3, stone: 3 }, want = wantedItems(), tips = digTips(), again = {};
+        const tipped = (x) => tips.names.some((n) => norm((IT[bare(x.item)] || {}).name || '').startsWith(n));
+        const value = (x) => { const st = L.digStats[bare(x.item)] || { tries: 0, coins: 0, xp: 0, items: {} }, found = Object.entries(st.items), hits = found.filter(([k]) => want.has(k)).reduce((a, [, n]) => a + n, 0); return (10 * hits + st.xp + st.coins / 50 + found.reduce((a, [, n]) => a + n, 0) + 10) / (st.tries + 2) + (tipped(x) ? 4 : tips.kinds.has(T(x)) ? 0.5 : 0) - pri[T(x)]; };
+        const spots = o.filter((x) => T(x) in pri).map((x) => { const n = again[x.item] || 0; again[x.item] = n + 1; return [value(x) - n, x]; }).sort((a, b) => b[0] - a[0]).slice(0, Math.min(5, limit - L.digs)).map(([, x]) => x);
         L.digs += spots.length;
         for (const x of spots) ev.push(item('remoteDig', { objId: x.id, x: x.x, y: x.y }));
       }
@@ -449,6 +530,7 @@
       L.busy = false;
     }
     L.timer = setTimeout(cycle, delay);
+    if (L.running) friendSync();
   }
   // Разметка игры для агента: вместо скриншота — JSON, вместо клика по координатам — действие над объектом по его id.
   const nm = (id) => (IT[bare(id)] || {}).name || bare(id);
