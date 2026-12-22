@@ -136,6 +136,11 @@
     for (const [id, m] of Object.entries(needs().missions)) if (!done.has(id)) for (const t of m.tasks) if (t.type === 'collect') for (const c of t.item || []) for (const x of (IT[bare(c)] || {}).items || []) out.add(bare(x));
     return out;
   }
+  function soon() { // что просят открытые задания и те, что откроются сразу за ними (Needs.soon)
+    const n = needs(), out = new Set();
+    for (const q of activeMissions()) for (const id of [bare(q.item), ...(n.missions[bare(q.item)].open || [])]) for (const x of n.byMission[id] || []) out.add(x);
+    return out;
+  }
   function collectionPlan() { // сколько раз какую коллекцию можно обменять без потерь для заданий
     const cols = items.filter((i) => i.type === 'collection'), have = {}, plan = {};
     for (const c of cols) have[c.id] = Math.min(...(c.items || [0]).map((x) => S.collectionItems[bare(x)] || 0));
@@ -145,7 +150,7 @@
       if (t.type !== 'collect' || d.finished) continue;
       for (const x of t.item || []) { const id = bare(x), n = Math.min(left, (have[id] || 0) - (plan[id] || 0)); if (n > 0) { plan[id] = (plan[id] || 0) + n; left -= n; } }
     }
-    const keep = later();
+    const keep = soon(); // под далёкие задания не копим: опыт и награды обмена нужны сейчас
     for (const c of cols) if (have[c.id] > 0 && !keep.has(c.id) && !(c.items || []).some((x) => keep.has(bare(x)))) plan[c.id] = have[c.id];
     return plan;
   }
@@ -205,12 +210,13 @@
   function achBonus() { // опыт из незакрытых достижений «посадить N» и «собрать N» на одну посадку (achievement_bonus в planner.py)
     const out = {};
     for (const q of S.allMissions || []) {
-      if (q.type !== 'achievementGameMission' || q.finished) continue;
+      if (!String(q.type).startsWith('achievement') || q.finished) continue; // в состоянии игры тип «achievement»
       const a = IT[bare(q.item)] || {}, xp = (a.achievementPrizes || []).flatMap((b) => b.prizes || []).filter((p) => bare(p.item) === 'XP').reduce((s, p) => s + p.count, 0);
       for (const t of a.tasks || []) {
         const d = (q.tasks || {})[t.id] || {}, list = new Set((t.item || []).map(bare));
-        if (!xp || d.finished || (d.count || 0) >= t.count) continue;
-        for (const i of seeds()) if ((t.type === 'buy' && list.has(i.id)) || (t.type === 'pick' && list.has(bare(i.storageItem)))) out[i.id] = (out[i.id] || 0) + xp / t.count;
+        const byCrop = t.type === 'pick' || t.type === 'sell', sown = byCrop ? G.filter((o) => T(o) === 'seed' && list.has(bare((IT[bare(o.item)] || {}).storageItem || ''))).length : 0;
+        if (!xp || d.finished || (d.count || 0) + sown >= t.count) continue; // уже растёт достаточно
+        for (const i of seeds()) if ((t.type === 'buy' && list.has(i.id)) || (byCrop && list.has(bare(i.storageItem)))) out[i.id] = (out[i.id] || 0) + xp / t.count;
       }
     }
     return out;
@@ -413,9 +419,12 @@
     }
     let nextId = Math.max(...G.map((o) => o.id)) + 1 + buy.filter((e) => e.itemId === 'D_FLOWER1').length;
     const placed = [], plots = G.filter((o) => ['seed', 'slag', 'ground'].includes(T(o))), size = SOC[IT.GROUND.objAnim[0]];
-    // новые грядки на сетке имеющихся, ближайшие первыми; не больше 20 за цикл и MAX_PLOTS всего
+    // место под постройки, которых ещё нет: грядки его не занимают
+    const held = [];
+    for (const id of BUILDINGS) if (plots.length && !G.some((o) => bare(o.item) === id)) { const s = nearSpot(id, plots[0].x, plots[0].y, held); if (s) held.push({ item: '@' + id, x: s[0], y: s[1] }); }
+    // новые грядки на сетке имеющихся, потом в любом свободном месте, ближайшие первыми; не больше 20 за цикл и MAX_PLOTS всего
     for (let n = Math.min(MAX_PLOTS - plots.length, 20); n > 0 && plots.length && !buy.some((e) => e.itemId === 'D_FLOWER1'); n--) {
-      const seed = chooseSeed(budget - IT.GROUND.buyCoins, tasks), spot = seed && nearSpot('GROUND', plots[0].x, plots[0].y, placed, size[2]);
+      const seed = chooseSeed(budget - IT.GROUND.buyCoins, tasks), at = [plots[0].x, plots[0].y, [...held, ...placed]], spot = seed && (nearSpot('GROUND', ...at, size[2]) || nearSpot('GROUND', ...at, 1));
       if (!spot) break;
       for (const t of tasks) if (t.seeds.has(seed.id)) t.left--;
       budget -= IT.GROUND.buyCoins + seed.buyCoins;

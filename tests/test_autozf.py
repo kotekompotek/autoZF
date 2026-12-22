@@ -629,18 +629,17 @@ def test_quest_decor_is_bought_for_coins_and_placed_far_from_plots():
 def test_collections_wait_for_their_quest():
     have = {"C_4_1": 2, "C_4_2": 3, "C_5_1": 4, "C_5_2": 4, "C_6_1": 9, "C_7_1": 5}
     idle = make_state([], collection=have, daily_from=900)
-    # без открытых заданий меняем только C_4: она не нужна ни одному заданию
-    assert plan(idle, CATALOG, Config()) == [
-        {"type": "dailyBonus", "action": "play"},
-        {"type": "item", "action": "collect", "itemId": "C_4", "count": 2},
-    ]
+    # без открытых заданий меняем всё: под далёкие задания не копим
+    assert plan(idle, CATALOG, Config())[0] == {"type": "dailyBonus", "action": "play"}
+    everything = {"C_4": 2, "C_5": 4, "C_6": 9, "C_7": 5}
+    assert Needs(CATALOG).collection_plan(idle) == everything
     quest = {"item": "@QC", "type": "gameMission", "tasks": {"T1": {"count": 1}}}
     busy = make_state([], collection=have, missions=[quest])
     plan_now = Needs(CATALOG).collection_plan(busy)
-    # заданию осталось 2 обмена: берём их из C_5; C_6 и C_7 ждут своих заданий
+    # заданию осталось 2 обмена: берём их из C_5; C_7 ждёт следующего задания
     assert plan_now == {"C_5": 2, "C_4": 2}
     finished = make_state([], collection=have, missions=[{**quest, "finished": True}])
-    assert Needs(CATALOG).collection_plan(finished) == {"C_4": 2, "C_5": 4, "C_6": 9}
+    assert Needs(CATALOG).collection_plan(finished) == everything
     later = make_state([], collection=have, daily_from=1001)
     assert plan(later, CATALOG, Config(exchange_collections=False)) == []
 
@@ -811,13 +810,17 @@ def test_free_gifts_once_a_day_to_everyone_in_batches():
 
 
 def test_achievements_add_experience_to_their_crop():
-    open_ = {"item": "@ACH_PUMPKIN", "type": "achievementGameMission", "tasks": {}}
-    paid = {"item": "@ACH_COINS", "type": "achievementGameMission"}
+    open_ = {"item": "@ACH_PUMPKIN", "type": "achievement", "tasks": {}}
+    paid = {"item": "@ACH_COINS", "type": "achievement"}
     field = [plot(1, "GROUND")]
     state = make_state(field, coins=1000, missions=[open_, paid])
     # монетная награда опыт не добавляет; тыквам 350 опыта на 100 сборов
     assert achievement_bonus(state, CATALOG) == {"P_14R": 3.5, "P_01": 3.5, "P_47": 3.5}
     assert plan(state, CATALOG, Config(expand=False))[0]["itemId"] == "P_14R"
+    # последние тыквы уже растут: надбавка больше не нужна
+    last = open_ | {"tasks": {"ACH_PUMPKIN": {"count": 99}}}
+    grown = make_state([*field, plot(2, "P_14R", 9999)], missions=[last])
+    assert achievement_bonus(grown, CATALOG) == {}
     done = open_ | {"tasks": {"ACH_PUMPKIN": {"count": 100, "finished": True}}}
     state = make_state(field, coins=1000, missions=[done])
     assert achievement_bonus(state, CATALOG) == {}

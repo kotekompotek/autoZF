@@ -152,7 +152,8 @@ def achievement_bonus(state: State, catalog: Catalog) -> dict[str, float]:
     """
     bonus: dict[str, float] = {}
     for mission in state.missions:
-        if mission.get("type") != "achievementGameMission" or mission.get("finished"):
+        # в состоянии игры тип «achievement», в справочнике «achievementGameMission»
+        if not mission.get("type", "").startswith("achievement") or mission.get("finished"):
             continue
         info = catalog.get(mission["item"])
         prizes = [p for block in info.get("achievementPrizes", []) for p in block.get("prizes", [])]
@@ -162,9 +163,14 @@ def achievement_bonus(state: State, catalog: Catalog) -> dict[str, float]:
             if done.get("finished") or not xp or done.get("count", 0) >= task.get("count", 0):
                 continue
             items = {ref(item) for item in task.get("item", [])}
+            by_crop = task.get("type") in ("pick", "sell")
+            crops = [ref(catalog.get(o["item"]).get("storageItem", "")) for o in state.objects]
+            sown = sum(crop in items for crop in crops) if by_crop else 0
+            if done.get("count", 0) + sown >= task.get("count", 0):
+                continue  # уже растёт достаточно
             for seed in catalog.seeds:
                 if (task.get("type") == "buy" and seed["id"] in items) or (
-                    task.get("type") == "pick" and ref(seed.get("storageItem", "")) in items
+                    by_crop and ref(seed.get("storageItem", "")) in items
                 ):
                     bonus[seed["id"]] = bonus.get(seed["id"], 0) + xp / task["count"]
     return bonus
@@ -274,10 +280,16 @@ class Build:
         self._next_id = max((obj["id"] for obj in state.objects), default=0) + 1
         self._placed: list[dict[str, Any]] = []
 
-    def spots(self, item_id: str, anchor: tuple[int, int], step: int) -> list[tuple[int, int]]:
+    def spots(
+        self,
+        item_id: str,
+        anchor: tuple[int, int],
+        step: int,
+        held: list[dict[str, Any]] | None = None,
+    ) -> list[tuple[int, int]]:
         if self.layout is None or self.state.location != "main":
             return []
-        farm = replace(self.state, objects=[*self.state.objects, *self._placed])
+        farm = replace(self.state, objects=[*self.state.objects, *self._placed, *(held or [])])
         return self.layout.free_spots(farm, item_id, anchor, step)
 
     def place(self, item_id: str, spot: tuple[int, int]) -> dict[str, Any]:
@@ -305,6 +317,17 @@ def coin_priced(item: Item, state: State, catalog: Catalog) -> bool:
         and not item.get("endSellingDate")
         and (not places or state.location in places)
     )
+
+
+def held_places(build: Build, anchor: tuple[int, int]) -> list[dict[str, Any]]:
+    """Места под постройки из настроек, которых ещё нет: грядки их не занимают."""
+    owned = {ref(obj["item"]) for obj in build.state.objects}
+    held: list[dict[str, Any]] = []
+    for item_id in build.config.buildings if build.config.buy_buildings else []:
+        spots = build.spots(item_id, anchor, 1, held) if item_id not in owned else []
+        if spots:
+            held.append({"id": 0, "item": f"@{item_id}", "x": spots[0][0], "y": spots[0][1]})
+    return held
 
 
 def plan_field(build: Build) -> list[Event]:
@@ -356,7 +379,15 @@ def plan_field(build: Build) -> list[Event]:
     if size is None or size[2] != size[3]:
         return events
     anchor = (plots[0]["x"], plots[0]["y"])  # новые грядки встают на сетку имеющихся
-    for spot in build.spots(GROUND, anchor, step=size[2])[:count]:
+    held = held_places(build, anchor)
+    for _ in range(count):
+        # сначала сетка имеющихся грядок, потом любое свободное место
+        free_spots = build.spots(GROUND, anchor, size[2], held) or build.spots(
+            GROUND, anchor, 1, held
+        )
+        if not free_spots:
+            break
+        spot = free_spots[0]
         seed = seed_for(extra_cost=ground["buyCoins"])
         if seed is None:
             break

@@ -100,6 +100,14 @@ class Needs:
                 found |= items
         return found
 
+    def soon(self, state: State) -> set[str]:
+        """Что просят открытые задания и те, что откроются сразу за ними."""
+        found: set[str] = set()
+        for mission, _ in self.active(state):
+            for mission_id in (mission["id"], *mission.get("open", [])):
+                found |= set(self.by_mission.get(ref(mission_id), ()))
+        return found
+
     def wanted_collections(self, state: State, only_open: bool = False) -> set[str]:
         """Коллекции, которые просят обменять открытые задания или все незавершённые."""
         finished = self._finished(state)
@@ -126,8 +134,8 @@ class Needs:
 
         Обмен засчитывается, только пока открыто задание «собери коллекцию». Поэтому
         меняем ровно столько, сколько просит открытое задание, а коллекции, которые
-        понадобятся позже, не трогаем. Коллекцию, которой нет ни в одном задании,
-        меняем всю.
+        попросят сразу следом, не трогаем. Остальные меняем все: под далёкие задания
+        не копим, опыт и награды обмена нужнее сейчас.
         """
         have = {
             c["id"]: min((state.collection.get(ref(p), 0) for p in c.get("items", [])), default=0)
@@ -145,10 +153,10 @@ class Needs:
                     if count > 0:
                         plan[ref(item)] = plan.get(ref(item), 0) + count
                         left -= count
-        later = self.later(state)
+        soon = self.soon(state)
         for collection in self.catalog.collections:
             parts = {collection["id"], *(ref(p) for p in collection.get("items", []))}
-            if not parts & later and have[collection["id"]] > 0:
+            if not parts & soon and have[collection["id"]] > 0:
                 plan[collection["id"]] = have[collection["id"]]
         return plan
 
