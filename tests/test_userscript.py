@@ -820,6 +820,22 @@ def test_bargain_building_is_bought_and_raised_even_while_saving(web):
     assert len(site.did("upgrade")) == 1
 
 
+def test_unanswered_guests_wait_for_the_limit_and_the_next_day(web):
+    old = {"day": "2020-01-01", "users": [], "digs": 0}
+    old |= {"came": ["1.103.21", "1.103.20"], "answered": ["1.103.20"]}
+    source = SOURCE.replace("it.type === 'newYearTree' && treePack(it)", "false", 1)
+    browser = web(source)
+    site = browser.site
+    site.limit, site.friends = 0, [20, 21]
+    page = browser.open(**{"autozf.guests.1.103.777": old, "autozf.settings": {"visits": False}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    day = page.evaluate("JSON.parse(localStorage['autozf.guests.1.103.777'])")
+    assert "1.103.21" in day["came"] and "1.103.20" not in day["came"]  # долг перешёл
+    assert not {"1.103.21", "1.103.8", "1.103.9"} & set(day["answered"])  # никому не засчитано
+    assert any("ждут ответа" in line["text"] for line in state(page)["log"])
+
+
 def test_catalog_is_downloaded_once(web):
     browser = web()
     page = browser.open(**{"autozf.guests.1.103.777": busy_day()})

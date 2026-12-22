@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.9.1
+// @version      1.9.2
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -21,7 +21,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.9.1';
+  const VERSION = '1.9.2';
   if (window.top !== window || document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -542,7 +542,11 @@
   const keep = (name, value) => store.set(name + '.' + user, value);
   const saveBook = () => keep('book', guestBook), saveGuests = () => keep('guests', guests());
   // у кого сегодня уже были и сколько раз копали; новые игровые сутки начинают счёт заново
-  const guests = () => { if (!guestDay || guestDay.day !== mskDay()) guestDay = { day: mskDay(), users: [], digs: 0 }; return guestDay; };
+  const guests = () => { if (!guestDay || guestDay.day !== mskDay()) {
+    const owed = guestDay ? (guestDay.came || []).filter((u) => !(guestDay.answered || []).includes(u)) : []; // кому вчера не ответили: лимит кончился
+    guestDay = { day: mskDay(), users: [], digs: 0, ...(owed.length ? { came: owed.slice(-100) } : {}) };
+  }
+  return guestDay; };
 
   async function connect() { // свежий ключ со страницы игры и новая сессия
     const html = await (await request('/play')).text();
@@ -884,7 +888,10 @@
     if (on('cook')) ev.push(...cooks());
     if (on('collections')) for (const [id, n] of Object.entries(collectionPlan())) ev.push(item('collect', { itemId: id, count: n }));
     if (on('answer')) invited(S.gifts || []);
-    if ((S.gifts || []).length && on('takeGifts')) say('принял подарков из окна подарков: ' + S.gifts.length);
+    if ((S.gifts || []).length && on('takeGifts')) {
+      const thanks = S.gifts.filter((g) => /спасибо/i.test(g.msg || '')).length; // такие шлёт сама игра, когда хозяин забирает наш пряник
+      say('принял подарков из окна подарков: ' + S.gifts.length + (thanks ? ', из них в благодарность за наш стук ' + thanks : ''));
+    }
     if (reap.length) { await take(await act(reap)); await restart(); }
     tally('crops'); step = 'works';
     if (ev.length) { await take(await act(ev)); await restart(); }
@@ -1146,9 +1153,16 @@
     say('подарки: ' + todo.length + ', по желаниям ' + pleased);
     return todo.length;
   }
-  // Стук. Сервер принимает не больше 100 бесплатных наборов каждого вида и 150 пряников под ёлки, а что уже
+  // Стук. Сервер принимает в сутки не больше 100 бесплатных наборов каждого вида и 150 пряников под ёлки (newYear.dayLimit), а что уже
   // подарено, перечисляет в состоянии. Запись пропала из списка — туда снова можно стучать.
-  const LIMIT = { kind: 100, tree: 150 }, RESERVE = 15; // запас для ответа тем, кто постучит к нам позже
+  const LIMIT = { kind: 100, tree: 150 };
+  // Запас для ответа тем, кто постучит к нам позже: столько, сколько гостей бывает за день (по книге гостей), но не меньше 15.
+  function reserved() {
+    const days = {};
+    for (const r of Object.values(guestBook)) for (const d of Object.keys(r.days || {})) days[d] = (days[d] || 0) + 1;
+    const usual = Math.max(0, ...Object.entries(days).sort(([a], [b]) => (a < b ? 1 : -1)).slice(0, 3).map(([, n]) => n));
+    return Math.min(70, Math.max(15, usual - (guests().came || []).length));
+  }
   let spent = {}, posts = null; // подарено после последнего restart(); праздничные постройки друзей
   let accepted = 0; // сколько подарков сервер засчитал между двумя последними restart()
   const refused = () => store.get('refused.' + user, {}); // вид подарка → до какого времени сервер его не принимает; переживает обновление страницы
@@ -1205,7 +1219,7 @@
     for (const [u, p] of Object.entries(postBook())) {
       if (!mates.has(idOf(u)) && !/^b\d+$/.test(idOf(u))) continue;
       const guest = (guestBook[u] || {}).last > Date.now() - 7 * 864e5;
-      const n = p.k.filter((kind) => !gave(u, kind) && quota(kind, guest ? 0 : RESERVE) > 0).length + (p.again <= Date.now() && quota('tree') > 0 ? p.t.filter((id) => !gave(u, 'tree', id)).length : 0);
+      const n = p.k.filter((kind) => !gave(u, kind) && quota(kind, guest ? 0 : reserved()) > 0).length + (p.again <= Date.now() && quota('tree') > 0 ? p.t.filter((id) => !gave(u, 'tree', id)).length : 0);
       if (n) todo.push({ u, guest, rank: (guest ? 100 : 0) + (asks.has(idOf(u)) ? 50 : 0) + n });
     }
     if (settings.order === 'level') { const level = await levelOf(todo.map((x) => x.u)); todo.sort((a, b) => level(b.u) - level(a.u)); }
@@ -1215,7 +1229,7 @@
       if (!alive()) break;
       doing('Стучит в праздничные постройки: ' + ++farms + ' из ' + Math.min(todo.length, 30));
       const v = (await goTo(u)).find((e) => e.type === 'gameState');
-      const ev = v ? knocks(u, v.gameObjects, guest ? 0 : RESERVE) : [];
+      const ev = v ? knocks(u, v.gameObjects, guest ? 0 : reserved()) : [];
       if (ev.length) { await take(await act(ev)); gifts += ev.length; }
     }
     if (!farms) return 0;
@@ -1364,17 +1378,23 @@
     answered.push(...open.filter((u) => done.has(u))); // сегодня у него уже стучали
     const todo = open.filter((u) => !done.has(u) && !(wait[u] > Date.now()));
     let gifts = 0;
+    const sentTo = [];
     for (const u of todo) {
       if (!alive()) break;
       const v = (await goTo(u)).find((e) => e.type === 'gameState'), ev = v ? knocks(u, v.gameObjects, 0) : [];
       const p = postBook()[u];
+      if (ev.length) sentTo.push(u);
       if (ev.length || !p) answered.push(u); else wait[u] = Date.now() + 36e5; // мест или лимита нет: зайдём через час
       if (ev.length) { await take(await act(ev)); gifts += ev.length; }
     }
     saveGuests();
     if (!todo.length) return;
     await goTo(user); await restart();
-    say('ответный стук: зашёл к ' + todo.length + (gifts ? ', сервер принял подарков ' + accepted + ' из ' + gifts : ', подарки сегодня уже были или лимит исчерпан'));
+    const got = new Set([...(S.remoteTrickTreating || []), ...(S.remoteNewYear || [])].map((e) => e.user));
+    for (const u of sentTo) if (!got.has(u)) { answered.splice(answered.indexOf(u), 1); wait[u] = Date.now() + 36e5; } // сервер не засчитал: ответ ещё за нами
+    saveGuests();
+    const owe = (g.came || []).filter((u) => !answered.includes(u)).length;
+    say('ответный стук: зашёл к ' + todo.length + ', сервер принял подарков ' + accepted + ' из ' + gifts + (owe ? '; ждут ответа, когда обновится лимит: ' + owe : ''));
   }
   async function wishlist() { // пустые слоты желаний: бесплатные подарки, которые задания просят принять (plan_wishlist)
     const free = new Set(((IT.FREE_GIFTS || {}).freeGifts || []).filter((g) => !g.startDate && !g.endDate && !g.limit && !g.mission).map((g) => bare(g.item)));
@@ -1459,7 +1479,7 @@
       if (!v) { saveGuests(); continue; }
       const o = v.gameObjects, ev = !on('boxes') ? [] : o.filter((x) => T(x) === 'pickupBox').map((x) => item('pick', { objId: x.id }));
       if (on('digs') && v.haveTreasure && !v.isAway) { const spots = digSpots(o); if (spots.length) today.plan[u] = spots; }
-      if (on('treats')) ev.push(...knocks(u, o, (guestBook[u] || {}).last ? 0 : RESERVE));
+      if (on('treats')) ev.push(...knocks(u, o, (guestBook[u] || {}).last ? 0 : reserved()));
       // удобрить плодовое дерево друга (раз в день у каждого; дерево сервер выбирает сам)
       if (on('fertilize') && o.some((x) => x.fertilized === false) && !(S.remoteFertilizeFruitTree || []).some((e) => e.user === u)) ev.push({ type: 'item', action: 'remoteFertilizeFruitTree' });
       if (ev.length) await take(await act(ev));
