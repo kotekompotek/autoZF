@@ -31,6 +31,6 @@ jobs:
         env:
           BASE: ${{ github.ref == 'refs/heads/main' && github.event.before || 'origin/main' }}
       - run: node --check userscript/autozf.user.js
-      - run: pip install -e ".[dev,browser]"
+      - run: pip install -e ".[dev,browser,reports]"
       - run: playwright install --with-deps chromium
       - run: pytest -q tests/test_userscript.py

@@ -1,28 +1,30 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.10.0
+// @version      1.11.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
 // @match        https://zombiefarm.top/*
 // @run-at       document-idle
 // @noframes
-// @grant        none
+// @grant        GM_xmlhttpRequest
+// @connect      textdb.dev
 // @homepageURL  https://github.com/kotekompotek/autoZF
 // @supportURL   https://github.com/kotekompotek/autoZF/issues
 // @updateURL    https://raw.githubusercontent.com/kotekompotek/autoZF/main/userscript/autozf.user.js
 // @downloadURL  https://raw.githubusercontent.com/kotekompotek/autoZF/main/userscript/autozf.user.js
 // ==/UserScript==
 
-// Ходит в тот же API, что и сама игра, и только на zombiefarm.top. Зомбаксы не тратит.
+// Играет через тот же API, что и сама игра, на zombiefarm.top. Зомбаксы не тратит.
+// Единственный другой адрес, textdb.dev: отчёты автору, только если человек сам согласился. См. docs/reports.md.
 // Себя не скрывает: если сайт покажет предупреждение о стороннем скрипте, остановится.
 // Правила игры — те же, что в tools/browser-loop.js и autozf/planner.py.
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.10.0';
-  if (window.top !== window || document.getElementById('autozf')) return;
+  const VERSION = '1.11.0';
+  if (document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
 
@@ -1533,7 +1535,7 @@
     key = null;
     if (['TimeoutError', 'AbortError'].includes(e.name)) e = new Trouble('net', 'Сайт игры отвечает слишком медленно.'); // оборвалось посреди ответа
     const kind = e instanceof Trouble ? e.kind : 'bug';
-    if (kind === 'bug') { console.error('autoZF:', e); store.set('errors', [...store.get('errors', []), { t: Date.now(), v: VERSION, phase: shared.phase, text: String(e.stack || e.message).replace(/https?:\/\/\S+?(?=:\d+:\d+)/g, '').slice(0, 600) }].slice(-10)); }
+    if (kind === 'bug') { console.error('autoZF:', e); store.set('errors', [...store.get('errors', []), { t: Date.now(), v: VERSION, phase: shared.phase, text: String(e.stack || e.message).replace(/https?:\/\/\S+?(?=:\d+:\d+)/g, '').slice(0, 600) }].slice(-10)); shareReport(true); }
     shared.trouble = kind;
     if (kind === 'other') {
       step = ''; // в другом окне играет человек: его прирост не наш
@@ -1570,6 +1572,7 @@
     const t = now(), ripe = settings.crops && G.some((o) => T(o) === 'seed' && o.jobFinishTime <= t);
     const times = ripe ? [t] : G.map((o) => o.jobFinishTime || o.jobEndTime).filter((x) => x > t), signed = (n) => (n >= 0 ? '+' : '−') + Math.abs(n).toLocaleString('ru');
     say('круг закончен: опыт ' + signed(S.experience - was.xp) + ', монеты ' + signed(S.gameMoney - was.coins));
+    shareReport();
     return Math.min(Math.max((times.length ? Math.min(...times) - t : 15 * MINUTE) + 5e3, MINUTE), 15 * MINUTE);
   }
 
@@ -1647,7 +1650,13 @@
     finish();
   }
   let asking = null; // что сделать, когда человек подтвердит разрешение поддержки
-  function permitted(then) { if (!allowed()) { asking = then; show('home'); } return allowed(); }
+  let choosing = null; // что сделать, когда человек решит насчёт отчётов
+  function permitted(then) {
+    if (!allowed()) { asking = then; show('home'); return false; }
+    if (canShare && shareChoice() === null) { choosing = then; show('home'); return false; }
+    return true;
+  }
+  function choose(yes) { const then = choosing; store.set('share', yes); choosing = null; if (yes) store.set('shareNext', 0); if (then) then(); draw(); }
   function confirmed() { const then = asking; store.set('allowed', true); asking = null; then(); draw(); }
   const HOME = '/about'; // лёгкая страница «Об игре»: сама игра на ней не запущена и сессию не занимает
   function start() {
@@ -1817,6 +1826,7 @@
     .preset { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
     .sow { display: flex; flex-direction: column; gap: 6px; } .sow label { display: flex; flex-direction: column; gap: 6px; } .sow select { width: 100%; }
     textarea { width: 100%; font: 12px/1.4 ui-monospace, monospace; color: inherit; background: var(--bg); border: 1px solid var(--off); border-radius: 8px; padding: 8px; }
+    .share { display: flex; flex-direction: column; gap: 10px; } .share .row { flex-wrap: wrap; } .task .row { flex-wrap: wrap; }
     .past { margin-top: 14px; }
     .quest { padding: 14px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
     .quest ul { list-style: none; margin: 0; padding: 0; font-size: 14px; }
@@ -1848,7 +1858,7 @@
     const modeName = h('b'), modeWhy = h('p', { className: 'soft' });
     const modeLine = h('div', { className: 'mode' }, h('div', {}, modeName, modeWhy), h('button', { type: 'button', className: 'second', textContent: 'Сменить', onclick: () => { show('settings'); fields.mode.focus(); } }));
     const mySelf = h('button', { type: 'button', className: 'second', onclick: () => { mySelf.disabled = true; mySelf.textContent = 'Открываю игру'; playMyself(); } });
-    const el = h('div', { className: 'home' }, h('div', {}, title, sub), note, rules, big, onScreen ? h('div', { className: 'row' }, mySelf, h('button', { type: 'button', className: 'second', textContent: 'Настройки', onclick: () => show('settings') })) : null, modeLine, sowView(), h('div', {}, stats, session), promoView(), dayView(), journal);
+    const el = h('div', { className: 'home' }, h('div', {}, title, sub), note, rules, canShare ? shareQuestion() : null, big, onScreen ? h('div', { className: 'row' }, mySelf, h('button', { type: 'button', className: 'second', textContent: 'Настройки', onclick: () => show('settings') })) : null, modeLine, sowView(), h('div', {}, stats, session), promoView(), dayView(), journal);
     big.onclick = () => { if (wanted()) stop(); else if (working()) cancel(); else start(); };
     let drawn = '';
     views.push(() => {
@@ -1859,7 +1869,7 @@
       big.textContent = busy && !run && !task ? 'Останавливается' : run || busy ? 'Остановить' : 'Запустить';
       big.className = run || busy ? 'big stop' : 'big';
       big.disabled = blocked || !navigator.locks || (busy && !run && (!task || cancelled));
-      rules.hidden = !asking; big.hidden = !!asking;
+      rules.hidden = !asking; big.hidden = !!(asking || choosing);
       note.hidden = !bad && !blocked && navigator.locks;
       noteText.textContent = !navigator.locks ? 'Браузер устарел: обновите его, чтобы autoZF заработал.' : blocked ? 'Сайт сообщил о стороннем скрипте, поэтому autoZF ничего не делает. Напишите в поддержку игры (раздел «Поддержка» на сайте) и спросите, можно ли вам им пользоваться. Чтобы играть самому, выключите autoZF в Tampermonkey и обновите страницу.' : bad;
       enter.hidden = shared.trouble !== 'login'; again.hidden = !(busy && run && shared.trouble && shared.nextAt);
@@ -1912,7 +1922,7 @@
     const buttons = Object.entries(TASKS).map(([name, [title, hint]]) => { const b = h('button', { type: 'button', className: 'second', textContent: title, onclick: () => { command(name); if (!onPlay) show('home'); } }); b.dataset.task = name; return h('div', { className: 'task' }, b, h('p', { className: 'soft', textContent: hint })); });
     const hint = h('p', { className: 'soft' });
     views.push(() => { const no = blocked || !!shared.task && working() || !!pending; for (const b of buttons) b.firstChild.disabled = no; hint.textContent = working() && wanted() ? 'autoZF сейчас играет. Выбранное действие он выполнит, когда закончит текущий круг.' : 'Разовые действия, без запуска постоянной игры.'; });
-    return h('div', {}, h('div', { className: 'stack' }, hint), ...buttons, reportView());
+    return h('div', {}, h('div', { className: 'stack' }, hint), ...buttons, shareView(), reportView());
   }
 
   // «2026-12-22» → «22 декабря»; игровые сутки идут по Москве, поэтому без пересчёта в местное время
@@ -1959,14 +1969,97 @@
     return h('div', { className: 'sow' }, h('label', {}, h('b', { textContent: 'Что сажать' }), pick), note);
   }
   // Отчёт для автора: человек видит его целиком и отправляет сам. Имена, номера игроков и подпись к подаркам не попадают.
-  function report() {
+  function report(rounded = false) { // rounded: для отправки, чтобы по точному опыту нельзя было найти игрока в рейтинге
     const who = store.get('user', ''), farm = store.get('farm.' + who, {}), own = Object.fromEntries(Object.entries(settings).filter(([k, v]) => k !== 'giftMsg' && v !== DEFAULTS[k]));
     const clean = (t) => t.replace(/^гости: .*?;/, 'гости: (имена скрыты);').replace(/\b\d+\.\d+\.\d+\b(?!\s*→)/g, (x) => (/^1\.\d{1,2}\.\d{1,2}$/.test(x) ? x : '(номер)'));
     const time = (t) => new Date(t).toLocaleString('ru', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
-    return ['Отчёт autoZF ' + VERSION, 'Браузер: ' + navigator.userAgent, 'Уровень, опыт, монеты: ' + (shared.me ? [shared.me.level, shared.me.xp, shared.me.coins].join(', ') : 'ещё не запускался'),
+    return ['Отчёт autoZF ' + VERSION, 'Браузер: ' + navigator.userAgent, 'Уровень, опыт, монеты: ' + (shared.me ? [shared.me.level, ...[shared.me.xp, shared.me.coins].map((x) => (rounded ? Math.round(x / 1000) * 1000 : x))].join(', ') : 'ещё не запускался'),
       'Изменённые настройки: ' + JSON.stringify(own), 'Режим: ' + (shared.mode ? shared.mode.name + ', ' + shared.mode.why : 'нет'), 'Ферма: ' + JSON.stringify(farm),
       'Сводка по дням: ' + JSON.stringify(store.get('days.' + who, []).slice(-3)), '', 'Ошибки:', ...store.get('errors', []).map((x) => time(x.t) + ' ' + x.v + ' ' + x.phase + '\n' + x.text), '', 'Журнал:',
       ...shared.log.map((l) => time(l.t) + (l.bad ? ' ! ' : ' ') + clean(l.text))].join('\n');
+  }
+  // Отчёты автору. Отправляются, только если человек ответил «Отправлять»; без ответа — нет.
+  // Текст сжат, зашифрован ключом автора и подписан ключом этой установки. Чем подпись является и чем нет: docs/reports.md.
+  const REPORT_KEY = 'MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAs25ZbW9zvlLlc6WgLObD8Di01Hsfd3vNL13s6n+vvDUSnXklk9kzrIRMEMAWLl8HehacXJKLkLySIOmISbSXncboglkg4J9x+i9nja8yj3CsJYAqN3z1XpjaB1XcaE2u1rbtKwlhyyFi9hL51eXFSgHrQ2n7hBCbIi/mM2XmgimJL7z6VLvfleHAVJ3O/lpZNWIYFsijy7vNEQPYirVYWMYhQ2t+K6qwYIOr1XxI+Wu82cto0/6M5kHDwAC2FXmy0uRBy5hC2cW51Ibe3jZhEl1c0f/1/XKQbIV076Iote1kvZyaRKOLbEqFrGK+ei0bBztPff60BioxBAmZG62hBHJERdSFXtmYdv+x54wCkhsUIvfEsesw9VAT+xXoz7wER2jRzO1zumKBF2J9Q6mPQUuBEBhLGoJGhug6/YK43sCJm2gpd7lBJdU6Tv/vVwyJMjl5GKyzwmyMEQhVUXbEK8aZJXwgX4ClEcY5JIWAwYW73hfls3XjJruCEL8+bvt5AgMBAAE=';
+  const REPORT_SITE = 'https://textdb.dev/api/data/', REPORT_INDEX = 'autozf-reports-1', REPORT_EVERY = 6 * 60 * MINUTE;
+  const canShare = typeof GM_xmlhttpRequest === 'function' && !!(window.crypto && crypto.subtle && window.CompressionStream);
+  const shareChoice = () => { const v = store.get('share', null); return typeof v === 'boolean' ? v : null; };
+  const b64 = (buf) => { let t = ''; for (const x of new Uint8Array(buf)) t += String.fromCharCode(x); return btoa(t); };
+  const unb64 = (t) => Uint8Array.from(atob(t), (c) => c.charCodeAt(0));
+  const remote = (key, text) => new Promise((ok, no) => GM_xmlhttpRequest({
+    method: text === undefined ? 'GET' : 'POST', url: REPORT_SITE + key, data: text, headers: text === undefined ? {} : { 'content-type': 'text/plain' }, anonymous: true, timeout: 30e3,
+    onload: (x) => (x.status === 200 ? ok(x.responseText) : no(new Error('textdb.dev ответил ' + x.status))), onerror: () => no(new Error('нет связи с textdb.dev')), ontimeout: () => no(new Error('textdb.dev не отвечает')),
+  }));
+  async function signer() { // ключ подписи этой установки; номер установки — отпечаток открытого ключа
+    const kind = { name: 'ECDSA', namedCurve: 'P-256' };
+    let pair = store.get('signKey', null);
+    if (!pair) {
+      const made = await crypto.subtle.generateKey(kind, true, ['sign', 'verify']);
+      pair = { secret: await crypto.subtle.exportKey('jwk', made.privateKey), open: b64(await crypto.subtle.exportKey('raw', made.publicKey)) };
+      store.set('signKey', pair);
+    }
+    const secret = await crypto.subtle.importKey('jwk', pair.secret, kind, false, ['sign']);
+    const id = [...new Uint8Array(await crypto.subtle.digest('SHA-256', unb64(pair.open)))].slice(0, 10).map((x) => x.toString(16).padStart(2, '0')).join('');
+    return { id, open: pair.open, sign: async (text) => b64(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, secret, new TextEncoder().encode(text))) };
+  }
+  async function pack(text, slot, me) {
+    const zipped = await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+    const aes = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt']), iv = crypto.getRandomValues(new Uint8Array(12));
+    const author = await crypto.subtle.importKey('spki', unb64(REPORT_KEY), { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
+    const body = [await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, author, await crypto.subtle.exportKey('raw', aes)), iv, await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aes, zipped)].map(b64).join('.');
+    return JSON.stringify({ v: 1, slot, open: me.open, body, sign: await me.sign(slot + '\n' + body) });
+  }
+  let sharing = false;
+  async function shareReport(urgent = false) { // раз в 6 часов; после внутренней ошибки раньше, но не чаще раза в час
+    if (!canShare || shareChoice() !== true || sharing) return;
+    const last = store.get('shareLast', 0);
+    if (Date.now() < (urgent ? last + 60 * MINUTE : store.get('shareNext', 0))) return;
+    sharing = true;
+    store.set('shareLast', Date.now()); store.set('shareNext', Date.now() + REPORT_EVERY); // и при неудаче не долбим чужой сайт
+    try {
+      const me = await signer(), slot = 'autozf-' + me.id + '-' + new Date().toISOString().slice(0, 10), text = report(true);
+      const sealed = await pack(text, slot, me);
+      if (shareChoice() !== true) return; // передумал, пока шифровали
+      await remote(slot, sealed);
+      store.set('shareSent', { at: Date.now(), text }); store.set('shareSlots', [...new Set([...store.get('shareSlots', []), slot])]);
+      const list = (await remote(REPORT_INDEX)).split('\n').filter((x) => /^autozf-[0-9a-f]{20}-\d{4}-\d\d-\d\d$/.test(x));
+      if (!list.includes(slot)) await remote(REPORT_INDEX, [...list, slot].slice(-5000).join('\n'));
+      store.set('shareFail', '');
+    } catch (e) { store.set('shareFail', String(e.message).slice(0, 120)); } finally { sharing = false; draw(); }
+  }
+  async function eraseReports() { // затирает всё, что отправила эта установка
+    const slots = store.get('shareSlots', []);
+    while (slots.length) { await remote(slots[0], 'deleted'); slots.shift(); store.set('shareSlots', slots); }
+    store.set('shareSent', null); store.set('signKey', null);
+  }
+  const SHARE_TEXT = [
+    'Отчёт уходит раз в 6 часов и после внутренней ошибки, пока autoZF играет. В нём журнал, ошибки, настройки, состав фермы, сводка по дням, уровень, округлённые опыт и монеты, версия браузера.',
+    'Имён, номеров игроков, подписи к подаркам и пароля в нём нет.',
+    'Отчёт зашифрован, прочитать его может только автор. Хранится он на чужом открытом сайте textdb.dev, срок хранения там не указан. Этот сайт видит ваш IP-адрес, как любой сайт.',
+    'Без отчётов autoZF работает точно так же. Передумать можно в любой момент на вкладке «Действия».',
+  ];
+  function shareQuestion() {
+    const text = h('textarea', { readOnly: true, rows: 10, hidden: true, ariaLabel: 'Пример отчёта' }), button = (textContent, onclick) => h('button', { type: 'button', className: 'second', textContent, onclick });
+    const el = h('div', { className: 'note rules share', role: 'status' }, h('b', { textContent: 'Отправлять автору отчёты о работе скрипта?' }), ...SHARE_TEXT.map((textContent) => h('p', { textContent })),
+      h('div', { className: 'row' }, button('Отправлять', () => choose(true)), button('Не отправлять', () => choose(false)), button('Показать, что уйдёт', () => { text.value = report(true); text.hidden = !text.hidden; })), text);
+    views.push(() => { el.hidden = !choosing; });
+    return el;
+  }
+  function shareView() { // вкладка «Действия»: включить, выключить, посмотреть отправленное, удалить
+    if (!canShare) return null;
+    const button = (textContent) => h('button', { type: 'button', className: 'second', textContent }), told = h('p', { className: 'soft', role: 'status' });
+    const flip = button(''), look = button('Показать последний'), wipe = button('Удалить отправленные'), text = h('textarea', { readOnly: true, rows: 10, hidden: true, ariaLabel: 'Отправленный отчёт' });
+    flip.onclick = () => { if (shareChoice()) choose(false); else { choosing = () => {}; show('home'); } };
+    look.onclick = () => { text.value = (store.get('shareSent', null) || {}).text || ''; text.hidden = !text.hidden; };
+    wipe.onclick = async () => { wipe.disabled = true; try { await eraseReports(); text.hidden = true; told.textContent = 'Отправленные отчёты затёрты.'; } catch (e) { told.textContent = 'Удалить не получилось: ' + e.message + '. Попробуйте ещё раз.'; } wipe.disabled = false; draw(); };
+    const state = h('p', { className: 'soft' });
+    views.push(() => {
+      const yes = shareChoice() === true, sent = store.get('shareSent', null), fail = store.get('shareFail', '');
+      flip.textContent = yes ? 'Больше не отправлять отчёты' : 'Отправлять отчёты автору';
+      state.textContent = (yes ? 'Отчёты отправляются раз в 6 часов, пока autoZF играет.' : 'Отчёты не отправляются.') + (sent ? ' Последний ушёл ' + new Date(sent.at).toLocaleString('ru', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) + '.' : '') + (yes && fail ? ' Не отправился: ' + fail + '.' : '');
+      look.hidden = !sent; wipe.hidden = !store.get('shareSlots', []).length;
+    });
+    return h('div', { className: 'task' }, h('div', { className: 'row' }, flip, look, wipe), state, text, told);
   }
   function reportView() {
     const text = h('textarea', { readOnly: true, rows: 10, hidden: true, ariaLabel: 'Отчёт' }), told = h('p', { className: 'soft', role: 'status' });

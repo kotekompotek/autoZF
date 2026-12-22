@@ -4,6 +4,7 @@
 playwright install chromium. Без них она пропускается.
 """
 
+import base64
 import importlib.util
 import json
 import re
@@ -29,7 +30,7 @@ def header(name):
 def test_header_allows_one_click_install_and_updates():
     assert SOURCE.startswith("// ==UserScript==\n")
     assert header("updateURL") == header("downloadURL") == [RAW]
-    assert header("match") == [f"{SITE}/*"] and header("grant") == ["none"]
+    assert header("match") == [f"{SITE}/*"] and header("grant") == ["GM_xmlhttpRequest"]
     assert not header("require") and not header("resource")
     assert re.search(r"const VERSION = '(.+)'", SOURCE).group(1) == header("version")[0]
     assert RAW in (ROOT / "README.md").read_text(encoding="utf-8")
@@ -49,7 +50,11 @@ def test_changed_script_needs_a_higher_version():
 def test_script_loads_nothing_from_elsewhere():
     assert not re.search(r"\beval\(|new Function|innerHTML|insertAdjacentHTML|sendBeacon", SOURCE)
     code = SOURCE.split("==/UserScript==")[1]
-    assert set(re.findall(r"https?://[\w.]+", code)) == {"https://github.com"}  # ссылка на справку
+    assert set(re.findall(r"https?://[\w.]+", code)) == {
+        "https://github.com",  # ссылка на справку
+        "https://textdb.dev",  # отчёты, только с согласия
+    }
+    assert code.count("GM_xmlhttpRequest(") == 1 and header("connect") == ["textdb.dev"]
 
 
 def test_dig_spots_match_the_python_bot():
@@ -594,8 +599,8 @@ def test_error_note_goes_away_with_the_next_try(web):
 def test_header_changes_would_ask_the_player_again():
     """Tampermonkey обновляет молча, пока не меняются права и адреса: менять эти строки только всерьёз."""
     rights = {name: header(name) for name in ("match", "include", "grant", "require", "connect")}
-    empty = {"include": [], "require": [], "connect": []}
-    assert rights == {"match": [f"{SITE}/*"], "grant": ["none"]} | empty
+    asked = {"grant": ["GM_xmlhttpRequest"], "connect": ["textdb.dev"]}  # с 1.11.0
+    assert rights == {"match": [f"{SITE}/*"], "include": [], "require": []} | asked
 
 
 def test_page_refreshes_itself_to_pick_up_a_new_version(web):
@@ -865,6 +870,98 @@ def test_new_objects_get_numbers_above_other_islands(web):
     wait_state(page, "s.cycles === 1 && s.nextAt")
     fresh = [e["objId"] for e in site.did("buy") if e["itemId"] == "GROUND"]
     assert fresh and min(fresh) > 7000
+
+
+def with_mail(source=SOURCE):
+    """Скрипт с поддельной почтой: что ушло на textdb.dev, лежит в localStorage под «mail»."""
+    return (
+        """const GM_xmlhttpRequest = ({ method, url, data, onload, onerror }) => {
+      if (localStorage.mailDown) return setTimeout(onerror);
+      const all = JSON.parse(localStorage.mail || '{}');
+      if (method === 'POST') { all[url] = data; localStorage.mail = JSON.stringify(all); }
+      setTimeout(() => onload({ status: 200, responseText: all[url] || '' }));
+    };\n"""
+        + source
+    )
+
+
+def mail(page):
+    return page.evaluate("JSON.parse(localStorage.mail || '{}')")
+
+
+def test_reports_need_a_clear_yes_before_the_start(web):
+    browser = web(with_mail())
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    panel = page.locator(".panel")
+    panel.get_by_text("Отправлять автору отчёты").wait_for()
+    page.wait_for_timeout(200)
+    assert not browser.site.did("pick")  # без ответа не играет
+    panel.get_by_role("button", name="Показать, что уйдёт").click()
+    assert "Отчёт autoZF" in panel.get_by_label("Пример отчёта").input_value()
+    panel.get_by_role("button", name="Не отправлять", exact=True).click()
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    page.reload()  # второй раз не спрашивает
+    wait_state(page, "s.cycles === 2 && s.nextAt")
+    assert mail(page) == {}
+
+
+def test_running_script_sends_nothing_until_asked(web):
+    page = web(with_mail()).open(**{"autozf.on": True, "autozf.guests.1.103.777": busy_day()})
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    page.wait_for_timeout(300)
+    assert mail(page) == {}
+
+
+def test_report_is_sealed_signed_and_can_be_erased(web):
+    pytest.importorskip("cryptography")
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    spec = importlib.util.spec_from_file_location("reader", ROOT / "tools/read_reports.py")
+    reader = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reader)
+    secret = rsa.generate_private_key(65537, 2048)
+    form = serialization.PublicFormat.SubjectPublicKeyInfo
+    public = secret.public_key().public_bytes(serialization.Encoding.DER, form)
+    key = base64.b64encode(public).decode()
+    source, count = re.subn(r"const REPORT_KEY = '.*?'", f"const REPORT_KEY = '{key}'", SOURCE)
+    assert count == 1
+    browser = web(with_mail(source))
+    browser.site.xp = 13991
+    page = browser.open(**{"autozf.settings": {"giftMsg": "Секретная подпись"}})
+    launch(page)
+    page.locator(".panel").get_by_role("button", name="Отправлять", exact=True).click()
+    page.wait_for_function("localStorage['autozf.shareFail'] === '\"\"'")
+    sent = {url.rsplit("/", 1)[1]: text for url, text in mail(page).items()}
+    slot = sent.pop(reader.INDEX)
+    sealed = sent.pop(slot)
+    assert not sent and "Отчёт" not in sealed
+    text = reader.decrypt(reader.verify(slot, sealed), secret)
+    assert "Отчёт autoZF " in text and "круг закончен" in text and ", 14000, " in text
+    for private in ("Аня", "Вася", "1.103.", "Секретная", "13991"):
+        assert private not in text
+    fake = json.loads(sealed)
+    fake["body"] = fake["body"][:-8] + "AAAAAAA="
+    with pytest.raises(ValueError, match="подпись"):
+        reader.verify(slot, json.dumps(fake))
+    with pytest.raises(ValueError, match="не от этой"):
+        reader.verify(slot[:-2] + "99", sealed)
+    tab(page, "Действия")
+    page.get_by_role("button", name="Удалить отправленные").click()
+    page.get_by_text("Отправленные отчёты затёрты").wait_for()
+    assert mail(page)[f"https://textdb.dev/api/data/{slot}"] == "deleted"
+    page.get_by_role("button", name="Больше не отправлять").click()
+    assert page.evaluate("localStorage['autozf.share']") == "false"
+
+
+def test_failed_report_does_not_stop_the_game(web):
+    browser = web(with_mail())
+    page = browser.open(**{"autozf.share": True, "autozf.guests.1.103.777": busy_day()})
+    page.evaluate("localStorage.mailDown = 1")
+    launch(page)
+    page.wait_for_function("(localStorage['autozf.shareFail'] || '').includes('нет связи')")
+    wait_state(page, "s.cycles === 1 && s.nextAt && !s.problem")
 
 
 def test_report_is_shown_to_the_player_and_has_no_names(web):
