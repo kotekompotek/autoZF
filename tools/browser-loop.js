@@ -455,7 +455,7 @@
     const inStock = stock();
     for (const t of openTasks('sendGift')) if (t.items.length === 1) for (let n = Math.min(t.left, inStock[t.items[0]] || 0); n > 0; n--) buy.push({ type: 'gift', action: 'sendGift', gift: { item: '@' + t.items[0], count: 1, user: FV.channelid + '.' + FV.siteid + '.b1', msg: '' } });
     if (buy.length) { await act(buy); await restart(); }
-    let extra = await freeGifts() + await wishlist();
+    let extra = await wishlist();
     for (const step of L.steps) extra += (await step(ctx)) || 0; // шаги, добавленные снаружи: zfLoop.steps.push(async (ctx) => …)
     return ev.length + sell.length + buy.length + extra;
   }
@@ -474,7 +474,8 @@
     L.friendFlow = true;
     const load = async (u) => new DOMParser().parseFromString(await (await fetch(u)).text(), 'text/html');
     const idOf = (f) => (f.querySelector('input[name=id]') || {}).value;
-    const send = async (f) => { const fd = new URLSearchParams(); for (const i of f.querySelectorAll('input')) fd.append(i.name, i.value); if (f.getAttribute('action').includes('/answer')) fd.set('accept', '1'); const r = await fetch(f.getAttribute('action'), { method: 'POST', body: fd }); await sleep(6500); return r.ok; };
+    const send = async (f) => { const fd = new URLSearchParams(); for (const i of f.querySelectorAll('input')) fd.append(i.name, i.value); if (f.getAttribute('action').includes('/answer')) fd.set('accept', '1'); const r = await fetch(f.getAttribute('action'), { method: 'POST', body: fd }), page = await r.text(); await sleep(6500); return r.ok && (f.getAttribute('action').includes('/answer') || page.includes('Заявка в друзья отправлена')); };
+    let refused = 0, fresh = 0; // отказы сайта подряд; когда последний раз смотрели новичков
     let asked = new Set(), url = '/players?sort=id';
     try { asked = new Set(JSON.parse(localStorage.getItem('zfAsked') || '[]')); url = localStorage.getItem('zfPlayers') || url; } catch (e) { /* без хранилища */ }
     const F = (L.friendStat = { asked: 0, accepted: 0, passes: 0, last: null });
@@ -483,15 +484,18 @@
       L.friendsDay = ''; // кто-то мог принять нашу заявку: перечитать список друзей к следующему кругу
       try {
         for (const f of (await load('/profile?tab=friends')).querySelectorAll('form[action^="/profile/friends/answer"]')) { if (!L.running) break; if (await send(f)) { F.accepted++; L.friendsDay = ''; } }
-        const d = await load(url);
+        const news = Date.now() - fresh > 2 * 36e5; // раз в два часа первыми зовём только что зарегистрировавшихся
+        if (news) fresh = Date.now();
+        const d = await load(news ? '/players?sort=id-desc' : url);
         for (const f of d.querySelectorAll('form[action^="/profile/friends/add"]')) {
           if (!L.running) break;
           if (asked.has(idOf(f))) continue;
-          asked.add(idOf(f));
-          if (await send(f)) { F.asked++; F.last = new Date().toTimeString().slice(0, 8); }
+          if (await send(f)) { asked.add(idOf(f)); refused = 0; F.asked++; F.last = new Date().toTimeString().slice(0, 8); } else if (++refused >= 3) break; // похоже на лимит сайта
           try { localStorage.setItem('zfAsked', JSON.stringify([...asked])); } catch (e) { /* без хранилища */ }
         }
         if (!L.running) break;
+        if (refused >= 3) { refused = 0; F.limited = new Date().toTimeString().slice(0, 8); say('друзья: сайт не принимает заявки, пауза 30 минут'); await sleep(18e5); continue; }
+        if (news) continue;
         const next = [...d.querySelectorAll('a')].find((a) => a.textContent.trim().startsWith('Дальше'));
         url = next ? next.getAttribute('href') : '/players?sort=id';
         try { localStorage.setItem('zfPlayers', url); } catch (e) { /* без хранилища */ }
@@ -502,13 +506,107 @@
     }
     L.friendFlow = false;
   }
-  // Ответный стук: к тем, кто отметился в наших постройках (users), и к друзьям, у кого под ёлкой не было места.
-  // Сами ёлки и дворцы в первый визит за день простукивает visits().
+  // Книга гостей: кто, когда и чем стучал в наши постройки. Хранится в браузере (zfBook).
+  const book = () => { if (!L.book) try { L.book = JSON.parse(localStorage.getItem('zfBook') || '{}'); } catch (e) { L.book = {}; } return L.book; };
+  const saveBook = () => { try { localStorage.setItem('zfBook', JSON.stringify(L.book)); } catch (e) { /* без хранилища */ } };
+  // имена и желания игроков: players/getInfo отдаёт карточки пачкой
+  const cards = async (c, ids) => { const out = []; for (let i = 0; i < ids.length; i += 100) out.push(...(await c.act([{ type: 'players', action: 'getInfo', players: ids.slice(i, i + 100) }])).flatMap((e) => e.players || [])); return new Map(out.map((p) => [p.id, p])); };
+  // Гости у нас: записать в книгу, принять подарки (дворцы: trick, ёлки: applyNewYearGift), улучшить дворец.
+  async function hostGuests(c) {
+    const g = guests(), came = (g.came = g.came || []), b = book(), ev = [], met = [];
+    for (const o of c.G) {
+      const type = c.T(o), list = (o.users || []).filter((u) => u.id && u.id !== c.user);
+      if (!['halloweenTower', 'newYearTree'].includes(type)) continue;
+      for (const u of list) {
+        const pack = c.IT[c.bare(u.itemId || '')] || {}, count = (u.gift || {}).count || pack.count || 1, paid = (pack.buyCash || 0) > 0 || count > 1;
+        const r = (b[u.id] = b[u.id] || { name: '', days: {}, free: 0, paid: 0, gifts: 0, cash: 0 });
+        r.days[g.day] = (r.days[g.day] || 0) + 1; r[paid ? 'paid' : 'free']++; r.gifts += count; r.cash += pack.buyCash || 0;
+        r.last = Date.now(); r.where = c.nm(o.item);
+        met.push(u.id);
+        if (!came.includes(u.id)) came.push(u.id);
+        ev.push(type === 'halloweenTower' ? c.item('trick', { objId: o.id, extraId: u.id, itemId: u.itemId }) : { type: 'newYearTree', action: 'applyNewYearGift', objId: o.id, index: 0 }); // после приёма список сдвигается, поэтому всегда первый
+      }
+    }
+    if (ev.length) {
+      saveBook(); saveGuests(); // сначала запись: после приёма гость из списка пропадает
+      const who = await cards(c, [...new Set(met)]);
+      for (const [id, p] of who) if (b[id]) { b[id].name = p.name || p.short_name || b[id].name; b[id].level = p.level; }
+      saveBook();
+      await c.take(await c.act(ev));
+      await c.restart();
+      c.say('гости: ' + [...new Set(met)].map((u) => b[u].name || u.split('.').pop()).join(', ') + '; принято подарков ' + ev.length);
+    }
+    // уровень дворца стоит tts[уровень] пряников со склада
+    for (const o of c.G.filter((x) => c.T(x) === 'halloweenTower')) {
+      const it = c.IT[c.bare(o.item)], price = (it.tts || [])[o.level || 0], has = (c.S.storageItems.find((x) => x.item === it.material) || {}).count || 0;
+      if (!price || has < price) continue;
+      await c.take(await c.act([c.item('upgrade', { objId: o.id })]));
+      await c.restart();
+      const now = c.G.find((x) => x.id === o.id) || {};
+      c.say((now.level || 0) > (o.level || 0) ? c.nm(o.item) + ': уровень ' + now.level : c.nm(o.item) + ': сервер не принял улучшение');
+    }
+    return ev.length;
+  }
+  // книга гостей по важности: сначала потратившие зомбаксы, потом те, кто ходит чаще
+  L.guestBook = () => Object.entries(book()).map(([id, r]) => ({ id: id.split('.').pop(), ...r, visits: r.free + r.paid, dayCount: Object.keys(r.days).length })).sort((x, y) => y.cash - x.cash || y.paid - x.paid || y.dayCount - x.dayCount || y.gifts - x.gifts);
+  function guestPanel() { // кнопка «Гости» на плашке: таблица со ссылками на профили
+    const bar = document.querySelector('[data-zfloop]');
+    if (!bar || bar.querySelector('[data-guests]')) return;
+    const open = document.createElement('button'), list = document.createElement('div');
+    open.dataset.guests = '1'; open.textContent = 'Гости'; open.style.cssText = 'margin:6px 0 0 6px';
+    list.style.cssText = 'display:none;margin-top:8px;max-height:300px;overflow:auto';
+    open.onclick = () => {
+      if (list.style.display !== 'none') { list.style.display = 'none'; return; }
+      const t = document.createElement('table'), line = (cells, tag) => { const tr = t.insertRow(); for (const x of cells) { const td = document.createElement(tag); td.style.cssText = 'padding:2px 8px;text-align:left;color:#fff'; td.append(x); tr.append(td); } return tr; };
+      line(['Игрок', 'Дней', 'Визитов', 'Подарков', 'Платных', 'Зомбаксов', 'Последний раз'], 'th');
+      for (const r of L.guestBook()) {
+        const a = document.createElement('a');
+        a.href = '/players/' + encodeURIComponent(r.id); a.target = '_blank'; a.style.color = '#8cf'; a.textContent = (r.name || 'игрок') + ' (' + r.id + ')';
+        const tr = line([a, String(r.dayCount), String(r.visits), String(r.gifts), String(r.paid), String(r.cash), new Date(r.last).toLocaleString('ru')], 'td');
+        if (r.paid) tr.style.background = '#5a4300';
+      }
+      if (t.rows.length === 1) line(['пока никого'], 'td');
+      list.replaceChildren(t); list.style.display = 'block';
+    };
+    bar.append(open, list);
+  }
+  // Бесплатный подарок каждому другу раз в сутки: то, что он сам просит в желаниях, иначе «Мир».
+  // Подпись берётся из localStorage.zfGiftMsg; пока её нет, подарки уходят без текста.
+  async function wishGifts(c) {
+    const all = L.freeList || ((c.IT.FREE_GIFTS || {}).freeGifts || []), t = Date.now(), prefix = c.user.split('.').slice(0, 2).join('.') + '.';
+    const ok = all.filter((g) => (g.level || 0) <= c.S.level && !g.mission && (!g.startDate || +g.startDate < t) && (!g.endDate || +g.endDate > t));
+    const sent = (c.S.freeGiftUsers || []).filter((g) => g.blockedUntil > c.now()), blocked = new Set(sent.map((g) => g.user));
+    const left = Object.fromEntries(ok.map((g) => [c.bare(g.item), (g.limit || 1e9) - sent.filter((x) => x.item === g.item).length]));
+    const plain = ok.filter((g) => !g.limit && !g.startDate && !g.endDate).map((g) => c.bare(g.item)), usual = plain.includes('CR_44') ? 'CR_44' : plain[0];
+    const todo = [...new Set([...Array.from({ length: 10 }, (_, i) => 'b' + (i + 1)), ...(L.friends || [])].map((u) => prefix + u))].filter((u) => !blocked.has(u));
+    if (!usual || !todo.length) return 0;
+    const who = await cards(c, todo.filter((u) => !/\.b\d+$/.test(u))), packs = {};
+    let pleased = 0;
+    for (const u of todo) {
+      const wish = (((who.get(u) || {}).liteGameState || {}).wishlist || []).filter(Boolean).map((x) => c.bare(x));
+      const hit = wish.filter((x) => left[x] > 0).sort((x, y) => left[x] - left[y])[0]; // редкое (шишки по лимиту) первым
+      if (hit) { left[hit]--; pleased++; }
+      (packs[hit || usual] = packs[hit || usual] || []).push(u);
+    }
+    let msg = '';
+    try { msg = localStorage.getItem('zfGiftMsg') || ''; } catch (e) { /* без хранилища */ }
+    const ev = [];
+    for (const [itemId, users] of Object.entries(packs)) for (let i = 0; i < users.length; i += 20) ev.push({ type: 'gifts', action: 'sendFreeGifts', itemId, userIds: users.slice(i, i + 20), msg });
+    await c.act(ev);
+    await c.restart();
+    c.say('подарки: ' + todo.length + ', по желаниям ' + pleased);
+    return ev.length;
+  }
+  // Ответный стук: к тем, кто стучал к нам (книга гостей), и к друзьям, у кого под ёлкой не было места.
+  // Если сегодня мы у гостя уже постучали, ответ засчитан без повторного визита. Наборы только бесплатные.
   async function answerKnocks(c) {
-    const g = L.guests, H3 = 3 * 36e5;
-    if (!g) return 0;
+    guestPanel();
+    const g = guests(), H3 = 3 * 36e5;
     const next = (g.knock = g.knock || {}), answered = (g.answered = g.answered || []);
-    const came = new Set(c.G.flatMap((o) => (o.users || []).map((u) => u.id)).filter((u) => u && u !== c.user && !answered.includes(u)));
+    const done = new Set([...(c.S.remoteTrickTreating || []), ...(c.S.remoteNewYear || [])].map((e) => e.user));
+    const open = (g.came || []).filter((u) => !answered.includes(u)), already = open.filter((u) => done.has(u));
+    answered.push(...already);
+    const came = new Set(open.filter((u) => !done.has(u)));
     for (const u of g.users) if (!(u in next)) next[u] = Date.now() + H3;
     const todo = [...new Set([...came, ...g.users.filter((u) => next[u] && next[u] <= Date.now())])];
     let gifts = 0;
@@ -537,20 +635,6 @@
     await c.restart();
     c.say('ответный стук: зашёл к ' + todo.length + ' (стучали к нам ' + came.size + '), подарков ' + gifts);
     return gifts;
-  }
-  async function freeGifts() { // бесплатный подарок соседям и друзьям раз в сутки; со склада ничего не берёт
-    const ok = ((IT.FREE_GIFTS || {}).freeGifts || []).filter((g) => (g.level || 0) <= S.level && !g.startDate && !g.endDate && !g.limit && !g.mission).map((g) => bare(g.item));
-    const gift = ok.includes('CR_44') ? 'CR_44' : ok[0];
-    const blocked = new Set((S.freeGiftUsers || []).filter((g) => g.blockedUntil > now()).map((g) => g.user));
-    const prefix = FV.channelid + '.' + FV.siteid + '.';
-    const todo = [...new Set([...Array.from({ length: 10 }, (_, i) => 'b' + (i + 1)), ...(await friendIds())].map((u) => prefix + u))].filter((u) => !blocked.has(u));
-    if (!gift || !todo.length) return 0;
-    const ev = [];
-    for (let i = 0; i < todo.length; i += 20) ev.push({ type: 'gifts', action: 'sendFreeGifts', itemId: gift, userIds: todo.slice(i, i + 20), msg: '' });
-    await act(ev);
-    await restart();
-    say('подарил ' + nm(gift) + ': ' + todo.length);
-    return ev.length;
   }
   async function wishlist() { // пустые слоты желаний: бесплатные подарки, которые задания просят принять (plan_wishlist)
     const free = new Set(((IT.FREE_GIFTS || {}).freeGifts || []).filter((g) => !g.startDate && !g.endDate && !g.limit && !g.mission).map((g) => bare(g.item)));
@@ -651,7 +735,7 @@
   const junk = () => { const keep = later(); return G.filter((o) => { const it = IT[bare(o.item)] || {}; return it.type === 'decoration' && it.sellCoins > 0 && it.sellCoins <= 1500 && !keep.has(it.id) && it.buyCoins > 0 && !it.buyCash && (it.level || 0) <= S.level; }); };
   // для отладки и добавленных шагов: состояние и действия цикла
   const ctx = { get S() { return S; }, get G() { return G; }, get IT() { return IT; }, get items() { return items; }, SOC, MAP, act, restart, take, item, now, T, bare, reserve, say, nm, needs, activeMissions, later, nearSpot, brains, wantedItems, get user() { return user; } };
-  L.steps = [answerKnocks];
+  L.steps = [hostGuests, answerKnocks, wishGifts];
   async function exclusive(f) { if (L.busy) throw new Error('занято: идёт другой цикл'); L.busy = true; try { return await f(); } finally { L.busy = false; } }
   L.view = (section, o) => exclusive(async () => {
     if (!S || (o && o.fresh)) await restart();

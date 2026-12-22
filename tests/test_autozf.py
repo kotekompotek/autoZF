@@ -28,6 +28,7 @@ from autozf.planner import (
     plan_cooks,
     plan_crafts,
     plan_free_gifts,
+    plan_host,
     plan_own_boxes,
     plan_quest_gifts,
     plan_visit,
@@ -341,6 +342,8 @@ PLAYERS_HTML = """
 
 
 class FakeSite:
+    flash = "Заявка в друзья отправлена."
+
     def __init__(self, pages):
         self.pages, self.posts, self.gets = pages, [], []
 
@@ -359,7 +362,9 @@ class FakeSite:
 
     def post(self, url, data=None, timeout=None):
         self.posts.append((url.removeprefix("https://zombiefarm.top"), data))
-        return self.get("https://zombiefarm.top/players?sort=id")
+        reply = self.get("https://zombiefarm.top/players?sort=id")
+        type(reply).text += self.flash
+        return reply
 
 
 def make_friends(site):
@@ -441,6 +446,55 @@ def test_bot_visits_each_friend_once_a_day(tmp_path):
     before = len(server.events)
     bot.cycle()
     assert not [e for e in server.events[before:] if e["action"] == "gameState"]
+
+
+def test_friends_sync_stops_at_the_site_limit():
+    first = "https://zombiefarm.top/players?sort=id"
+    site = FakeSite({first: PLAYERS_HTML})
+    site.flash = "Слишком много заявок"
+    result = make_friends(site)[0].sync(None, max_actions=10, max_pages=5)
+    assert (len(site.posts), result.added, result.asked, result.next_url) == (1, 0, set(), first)
+
+
+PALACE = Catalog(
+    [
+        {"id": "ICE", "type": "halloweenTower", "material": "@CAKE", "tts": [15, 50]},
+        {"id": "ELKA", "type": "newYearTree"},
+        {"id": "FREE", "type": "bellBox", "count": 1, "buyCash": 0},
+        {"id": "TEN", "type": "bellBox", "count": 10, "buyCash": 5},
+        {"id": "CAKE", "type": "storageMaterial"},
+    ]
+)
+
+
+def test_guest_gifts_are_accepted_and_payers_are_seen():
+    guests = [{"id": "me"}, {"id": "u1", "itemId": "FREE"}, {"id": "u2", "itemId": "TEN"}]
+    tree = plot(2, "ELKA", users=[{"id": "u3", "gift": {"item": "@CAKE", "count": 1}}])
+    state = make_state([plot(1, "ICE", users=guests), tree], storage={"CAKE": 15})
+    events, visits = plan_host(state, PALACE, "me")
+    assert events == [
+        {"type": "item", "action": "trick", "objId": 1, "extraId": "u1", "itemId": "FREE"},
+        {"type": "item", "action": "trick", "objId": 1, "extraId": "u2", "itemId": "TEN"},
+        {"type": "item", "action": "upgrade", "objId": 1},
+        {"type": "newYearTree", "action": "applyNewYearGift", "objId": 2, "index": 0},
+    ]
+    assert [(v["user"], v["count"], v["cash"]) for v in visits] == [
+        ("u1", 1, 0), ("u2", 10, 5), ("u3", 1, 0),
+    ]  # fmt: skip
+    poor = make_state([plot(1, "ICE", level=1)], storage={"CAKE": 49})
+    assert plan_host(poor, PALACE, "me") == ([], [])
+
+
+def test_free_gifts_follow_wishes_and_limits():
+    entries = [{"item": "@CR_44"}, {"item": "@CR_16"}, {"item": "@CONE", "limit": 1}]
+    gifts = Catalog([{"id": "FREE_GIFTS", "freeGifts": entries}])
+    wishes = {"a": ["CONE", "CR_16"], "b": ["CONE", "CR_16"], "c": ["GOLD"]}
+    config = Config(gift_message="привет")
+    events = plan_free_gifts(make_state([]), gifts, config, ["a", "b", "c"], wishes)
+    assert {e["itemId"]: e["userIds"] for e in events} == {
+        "CONE": ["a"], "CR_16": ["b"], "CR_44": ["c"],
+    }  # fmt: skip
+    assert {e["msg"] for e in events} == {"привет"}
 
 
 def test_bot_answers_a_knock_once(monkeypatch):

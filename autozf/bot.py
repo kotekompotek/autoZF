@@ -20,6 +20,7 @@ from .planner import (
     plan,
     plan_bury,
     plan_free_gifts,
+    plan_host,
     plan_quest_gifts,
     plan_visit,
     record_dig,
@@ -45,6 +46,7 @@ class Bot:
         self.layout = layout
         self.needs = Needs(catalog)
         self.friends, self.memory = friends, memory or Memory()
+        self.wishes: dict[str, list[str]] = {}
 
     def plan(self, state: State) -> list[Event]:
         if self.layout is not None and self.config.expand:
@@ -54,9 +56,39 @@ class Bot:
         prefix = self.client.user.rsplit(".", 1)[0]
         events = plan(state, self.catalog, self.config, self.layout, self.needs)
         names = [*self.config.neighbours, *self.memory.data.get("friends", [])]
-        gifts = plan_free_gifts(state, self.catalog, self.config, [f"{prefix}.{n}" for n in names])
+        users = [f"{prefix}.{n}" for n in names]
+        gifts = plan_free_gifts(state, self.catalog, self.config, users, self.wishes)
         gifts += plan_quest_gifts(state, self.catalog, self.config, self.needs, prefix)
-        return events + plan_bury(state, self.config, prefix) + gifts
+        host = plan_host(state, self.catalog, self.client.user)[0]
+        host = host if self.config.accept_guests else []
+        return events + host + plan_bury(state, self.config, prefix) + gifts
+
+    def look_at_friends(self) -> None:
+        """Списки желаний друзей: что из бесплатного кому дарить."""
+        prefix = self.client.user.rsplit(".", 1)[0]
+        users = [f"{prefix}.{name}" for name in self.memory.data.get("friends", [])]
+        if self.config.free_gifts and users:
+            self.wishes = {
+                user: [ref(i) for i in card.get("liteGameState", {}).get("wishlist", []) if i]
+                for user, card in self.client.players(users).items()
+            }
+
+    def write_guests(self, state: State) -> None:
+        """Книга гостей: кто, в какие дни и сколько дарил, потратил ли зомбаксы."""
+        visits = plan_host(state, self.catalog, self.client.user)[1]
+        if not visits or not self.config.accept_guests:
+            return
+        book, day = self.memory.data.setdefault("guests", {}), self.memory.today()["day"]
+        cards = self.client.players(sorted({visit["user"] for visit in visits}))
+        for visit in visits:
+            page = book.setdefault(visit["user"], {"days": {}, "gifts": 0, "paid": 0, "cash": 0})
+            page["name"] = cards.get(visit["user"], {}).get("name", page.get("name", ""))
+            page["days"][day] = page["days"].get(day, 0) + 1
+            page["gifts"] += visit["count"]
+            page["paid"] += bool(visit["cash"])
+            page["cash"] += visit["cash"]
+        self.memory.save()
+        log.info("гости: %s", ", ".join(sorted({book[v["user"]]["name"] for v in visits})))
 
     def read(self) -> State:
         message = self.client.snapshot()
@@ -82,6 +114,7 @@ class Bot:
 
     def cycle(self, dry_run: bool = False) -> State:
         before = self.read()
+        self.look_at_friends()
         events = self.plan(before)
         summary = Counter(event["action"] for event in events)
         log.info(
@@ -93,6 +126,7 @@ class Bot:
         )
         if dry_run:
             return before
+        self.write_guests(before)  # до приёма подарков: потом гостя в списке уже нет
         if events:
             self.collect(self.client.send(events))
         try:

@@ -138,6 +138,15 @@ class GameClient:
             replies += [e for e in reply.get("events", []) if set(e) - {"id"}]
         return replies
 
+    def players(self, users: list[str]) -> dict[str, Event]:
+        """Карточки игроков: имя, уровень, список желаний (`liteGameState.wishlist`)."""
+        found: dict[str, Event] = {}
+        for start in range(0, len(users), 100):
+            ask = {"type": "players", "action": "getInfo", "players": users[start : start + 100]}
+            for reply in self.send([ask]):
+                found |= {card["id"]: card for card in reply.get("players", [])}
+        return found
+
     def visit(self, user: str, location: str = "main") -> Event | None:
         """Перейти на ферму игрока (свой id = вернуться домой). Возвращает её состояние."""
         event = {"type": "gameState", "action": "gameState", "locationId": location}

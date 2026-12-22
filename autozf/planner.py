@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from importlib import resources
@@ -499,34 +500,91 @@ def free_gift_item(state: State, catalog: Catalog, wanted: str) -> str | None:
 
 
 def plan_free_gifts(
-    state: State, catalog: Catalog, config: Config, users: list[str]
+    state: State,
+    catalog: Catalog,
+    config: Config,
+    users: list[str],
+    wishes: dict[str, list[str]] | None = None,
 ) -> list[Event]:
     """Подарить бесплатный подарок всем из users, кому сегодня ещё не дарили.
 
-    Подарок бесплатный и со склада ничего не берёт. Одному игроку можно дарить раз в сутки:
-    сервер записывает его в state.freeGiftUsers с blockedUntil.
+    wishes: списки желаний игроков. Если желаемое есть среди бесплатных, дарим его (ограниченное
+    по числу, например шишки, в пределах limit), иначе обычный подарок. Со склада ничего не
+    берётся. Одному игроку можно дарить раз в сутки (state.freeGiftUsers, blockedUntil).
     """
     if not config.free_gifts:
         return []
-    gift = free_gift_item(state, catalog, config.free_gift)
-    blocked = {
-        entry.get("user")
-        for entry in state.free_gift_users
-        if entry.get("blockedUntil", 0) > state.now
-    }
+    usual = free_gift_item(state, catalog, config.free_gift)
+    sent = [e for e in state.free_gift_users if e.get("blockedUntil", 0) > state.now]
+    blocked = {entry.get("user") for entry in sent}
     todo = list(dict.fromkeys(user for user in users if user not in blocked))
-    if gift is None or not todo:
+    if usual is None or not todo:
         return []
+    today = time.time() * 1000
+    left: dict[str, float] = {}
+    for entry in catalog.get(FREE_GIFTS).get("freeGifts", []):
+        start, end = float(entry.get("startDate") or 0), float(entry.get("endDate") or 0)
+        if entry.get("level", 0) > state.level or entry.get("mission"):
+            continue
+        if start <= today and (not end or today < end):
+            used = sum(ref(e.get("item", "")) == ref(entry["item"]) for e in sent)
+            left[ref(entry["item"])] = (entry.get("limit") or float("inf")) - used
+    packs: dict[str, list[str]] = {}
+    for user in todo:
+        wanted = [item for item in (wishes or {}).get(user, []) if left.get(item, 0) > 0]
+        gift = min(wanted, key=left.__getitem__, default=usual)  # редкое раздаём первым
+        left[gift] = left.get(gift, 0) - 1
+        packs.setdefault(gift, []).append(user)
     return [
         {
             "type": "gifts",
             "action": "sendFreeGifts",
             "itemId": gift,
-            "userIds": todo[start : start + GIFT_BATCH],
-            "msg": "",
+            "userIds": group[start : start + GIFT_BATCH],
+            "msg": config.gift_message,
         }
-        for start in range(0, len(todo), GIFT_BATCH)
+        for gift, group in packs.items()
+        for start in range(0, len(group), GIFT_BATCH)
     ]
+
+
+def plan_host(state: State, catalog: Catalog, me: str) -> tuple[list[Event], list[dict[str, Any]]]:
+    """Принять подарки гостей в своих праздничных постройках.
+
+    Возвращает действия и записи для книги гостей (user, count, cash): после приёма сервер
+    убирает гостя из списка, поэтому записать его нужно до отправки. cash больше нуля значит,
+    что гость потратил зомбаксы.
+    """
+    events, visits = [], []
+    for obj in state.objects:
+        kind = catalog.type_of(obj["item"])
+        if kind not in ("halloweenTower", "newYearTree"):
+            continue
+        for guest in obj.get("users", []):
+            if not guest.get("id") or guest["id"] == me:
+                continue
+            pack = catalog.get(guest.get("itemId", ""))
+            count = guest.get("gift", {}).get("count") or pack.get("count") or 1
+            visits.append({"user": guest["id"], "count": count, "cash": pack.get("buyCash", 0)})
+            if kind == "halloweenTower":
+                got = {"extraId": guest["id"], "itemId": guest.get("itemId")}
+                events.append(item_event("trick", objId=obj["id"], **got))
+            else:  # после приёма список сдвигается, поэтому всегда первый
+                events.append(
+                    {
+                        "type": "newYearTree",
+                        "action": "applyNewYearGift",
+                        "objId": obj["id"],
+                        "index": 0,
+                    }
+                )
+        # уровень дворца стоит tts[уровень] пряников со склада
+        item, level = catalog.get(obj["item"]), obj.get("level", 0)
+        prices = item.get("tts", []) if kind == "halloweenTower" else []
+        stock = state.storage.get(ref(item.get("material", "")), 0)
+        if level < len(prices) and stock >= prices[level]:
+            events.append(item_event("upgrade", objId=obj["id"]))
+    return events, visits
 
 
 def plan_upgrade(build: Build) -> list[Event]:

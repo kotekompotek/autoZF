@@ -71,6 +71,9 @@ def parse_players(html: str) -> tuple[list[Form], str | None]:
     return page.forms, page.next_href
 
 
+SENT = "Заявка в друзья отправлена"  # ответ сайта на принятую заявку
+
+
 @dataclass
 class SyncResult:
     next_url: str | None = None
@@ -95,12 +98,13 @@ class Friends:
             raise AuthError("страница игроков требует входа")
         return response.text
 
-    def _act(self, form: Form, extra: dict[str, str] | None = None) -> None:
+    def _act(self, form: Form, extra: dict[str, str] | None = None) -> str:
         self._friend_limiter.wait()  # не больше friends_per_minute заявок в минуту
         self._limiter.wait()
         data = {**form.fields, **(extra or {})}
         response = self._http.post(f"{BASE_URL}{form.action}", data=data, timeout=30)
         response.raise_for_status()
+        return response.text
 
     def sync(
         self,
@@ -130,7 +134,9 @@ class Friends:
                     result.strangers.discard(form.player)
                     result.friends.add(form.player)
                 elif form.kind == "add" and done < max_actions and form.player not in result.asked:
-                    self._act(form)
+                    if SENT not in self._act(form):
+                        result.next_url = url  # сайт не принял: видимо, лимит заявок, ждём
+                        return result
                     result.asked.add(form.player)
                     result.added += 1
             if result.added + result.accepted >= max_actions:
