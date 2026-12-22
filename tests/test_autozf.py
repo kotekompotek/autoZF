@@ -819,7 +819,7 @@ def test_achievements_add_experience_to_their_crop():
     assert plan(state, CATALOG, Config(expand=False))[0]["itemId"] == "P_14R"
     # последние тыквы уже растут: надбавка больше не нужна
     last = open_ | {"tasks": {"ACH_PUMPKIN": {"count": 99}}}
-    grown = make_state([*field, plot(2, "P_14R", 9999)], missions=[last])
+    grown = make_state([*field, {**plot(2, "P_14R"), "jobFinishTime": 10**9}], missions=[last])
     assert achievement_bonus(grown, CATALOG) == {}
     done = open_ | {"tasks": {"ACH_PUMPKIN": {"count": 100, "finished": True}}}
     state = make_state(field, coins=1000, missions=[done])
