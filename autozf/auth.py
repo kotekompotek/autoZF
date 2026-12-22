@@ -10,10 +10,7 @@ from pathlib import Path
 
 import requests
 
-from . import __version__
-
 BASE_URL = "https://zombiefarm.top"
-USER_AGENT = f"autoZF/{__version__} (+https://github.com/kotekompotek/autoZF)"
 
 
 class AuthError(Exception):
@@ -42,7 +39,6 @@ def parse_flashvars(html: str) -> GameAuth:
 
 def new_session() -> requests.Session:
     session = requests.Session()
-    session.headers["User-Agent"] = USER_AGENT  # бот честно называет себя
     return session
 
 
