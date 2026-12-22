@@ -271,6 +271,8 @@
     await restart();
     const t = now(), ev = [];
     for (const g of S.gifts || []) ev.push({ type: 'gift', action: 'applyGift', gift: { id: g.id } });
+    // ежедневный бонус: рулетка раз в сутки, когда наступило dailyBonus.playFrom (plan_daily_bonus)
+    if (S.dailyBonus && S.dailyBonus.playFrom != null && S.dailyBonus.playFrom <= t) { ev.push({ type: 'dailyBonus', action: 'play' }); say('ежедневный бонус'); }
     for (const o of G) {
       if (T(o) === 'seed' && o.jobFinishTime <= t) ev.push(item('pick', { objId: o.id }), item('dig', { objId: o.id }));
       else if (T(o) === 'slag') ev.push(item('dig', { objId: o.id }));

@@ -74,7 +74,7 @@
 | `gifts/sendFreeGifts` ✓ | itemId, userIds, msg |
 | `bury/bury` ✓ | user, slot |
 | `bury/digOut` | user, slot (клиент шлёт slot = −1) — достижение «Откопать 50 друзей» |
-| `dailyBonus/play` | — |
+| `dailyBonus/play` ✓ | — |
 | `chop/chop` | instruments, objId |
 | `friend/confirm`, `reject`, `cancel`, `delete`, `outgoing` | user |
 | `favourites/addToFavourite`, `removeFromFavourite` | objId, userId |
@@ -115,7 +115,7 @@
 - **Изготовление** (`craft`): у построек поле `crafts` (материалы, монеты, нужный уровень постройки, результат). Цемент для задания «Производство» делает Мельница (с 9-го уровня игрока, 20 000 монет), но рецепту нужна постройка 3-го уровня улучшения.
 - **Список желаний** (`wishlist/add`, проверено): `{"type":"wishlist","action":"add","itemId":"CR_44","index":0}` поставил «Мир» в первый слот `state.wishlist`. Бот заполняет пустые слоты бесплатными подарками, которые задания просят принять (`applyGift`).
 - **Откопать друзей** (`bury/digOut`): достижение на 50 раз за 200 опыта.
-- **Ежедневный бонус** (`dailyBonus/play`): формат совпадает с тем, что уже есть в боте; проверить, когда наступит `dailyBonus.playFrom`.
+- **Ежедневный бонус** (`dailyBonus/play`, проверено 22.12.2026): игра шлёт это событие по кнопке «СТАРТ» в окне бонуса. Сервер отвечает событием `{"dailyBonus":{current, dayItemses, playFrom, prizes}, "pos":<номер выигрыша>}`: приз начисляется сразу (выпали 400 монет), `current` переходит на следующий день из пяти, `playFrom` сдвигается на сутки. Бот играет, как только наступает `playFrom`.
 - **NPC** (`npc/hi` и др.): `state.npcs`, ещё не изучено.
 
 ## Постройки

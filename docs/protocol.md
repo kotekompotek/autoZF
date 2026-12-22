@@ -173,6 +173,6 @@
 
 ## Найдено в клиенте, но не проверено
 
-`{"type":"dailyBonus","action":"play"}`: ежедневный бонус, доступен с момента `state.dailyBonus.playFrom`.
+`{"type":"dailyBonus","action":"play"}`: ежедневный бонус, доступен с момента `state.dailyBonus.playFrom`. Проверено 22.12.2026: в ответ приходит `{"dailyBonus":{…новое состояние…},"pos":0}`, приз (400 монет) начислен сразу, `playFrom` сдвинулся на сутки, `current` стал 2 → 3. Пять дней подряд дают растущие призы; пропуск дня, по описанию в окне игры, сбрасывает серию.
 
 `cook`, `craft`, `start`, `stop`, `fertilize`, `speedup`, `chop`, `upgrade`, `placeFromStorage`, `moveToStorage`, `skipTask`, `digOut`, `gameState` (переход между островами), `getMissions`.
