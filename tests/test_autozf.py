@@ -32,6 +32,7 @@ from autozf.planner import (
     plan_visit,
     plan_wishlist,
     plan_workers,
+    recipe_tasks,
     record_dig,
 )
 from autozf.protocol import ProtocolError, ServerError, decode, encode, md5, salt
@@ -974,3 +975,21 @@ def test_quest_gifts_go_to_a_neighbour_bot_from_storage():
     assert events == [{"type": "gift", "action": "sendGift", "gift": gift}] * 2
     empty = make_state([], missions=[started])
     assert plan_quest_gifts(empty, catalog, Config(), Needs(catalog), "1.103") == []
+
+
+def test_crops_are_planted_for_quest_recipes_only_when_all_are_available():
+    def kitchen(pea_level):
+        return Catalog([
+            {"id": "R", "type": "recipe", "result": "@DISH", "ingridients": [
+                {"item": "@CORN", "count": 10}, {"item": "@PEA", "count": 5}]},
+            {"id": "Q", "type": "gameMission", "tasks": [
+                {"id": "T", "type": "cook", "item": ["@DISH"], "count": 2}]},
+            {"id": "P_C", "type": "seed", "storageItem": "@CORN", "buyCoins": 1, "level": 1},
+            {"id": "P_P", "type": "seed", "storageItem": "@PEA", "buyCoins": 1,
+             "level": pea_level}])  # fmt: skip
+
+    state = make_state([plot(1, "P_C")], missions=[quest("Q")], storage={"CORN": 4})
+    ready, locked = kitchen(1), kitchen(14)
+    tasks = recipe_tasks(state, ready, Needs(ready))
+    assert [(t.items, t.left) for t in tasks] == [({"P_C"}, 15), ({"P_P"}, 10)]
+    assert recipe_tasks(state, locked, Needs(locked)) == []  # гороха ещё не купить

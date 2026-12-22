@@ -166,6 +166,20 @@
       const growing = G.filter((o) => ids.has(bare(o.item))).length;
       if (ids.size && left > growing) out.push({ seeds: ids, left: left - growing });
     }
+    // продукты для блюд, которые просят задания; блюдо пропускаем, если чего-то пока не посадить (recipe_tasks)
+    const have = stock();
+    for (const t of openTasks('cook')) {
+      const found = [];
+      let ok = true;
+      for (const g of (needs().recipe[t.items[0]] || {}).ingridients || []) {
+        const ids = new Set(seeds().filter((i) => bare(i.storageItem) === bare(g.item)).map((i) => i.id));
+        const lack = (g.count || 1) * t.left - (have[bare(g.item)] || 0) - G.filter((o) => ids.has(bare(o.item))).length;
+        if (lack <= 0) continue;
+        if (![...ids].some((x) => canBuy(IT[x], Infinity))) { ok = false; break; }
+        found.push({ seeds: ids, left: lack });
+      }
+      if (ok) out.push(...found);
+    }
     return out;
   }
   function achBonus() { // опыт из незакрытых достижений «посадить N» и «собрать N» на одну посадку (achievement_bonus в planner.py)

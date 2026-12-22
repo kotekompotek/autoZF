@@ -74,6 +74,36 @@ def quest_tasks(state: State, catalog: Catalog) -> list[QuestTask]:
     return tasks
 
 
+def recipe_tasks(state: State, catalog: Catalog, needs: Needs) -> list[QuestTask]:
+    """Что посадить для блюд, которые просят сварить открытые задания.
+
+    Если хоть один недостающий продукт сейчас не посадить (не тот уровень), блюдо
+    пропускается целиком: остальные продукты только зря заняли бы грядки.
+    """
+    tasks: list[QuestTask] = []
+    for mission, progress in needs.active(state):
+        for task in mission["tasks"]:
+            done = progress.get(task["id"], {})
+            left = task.get("count", 0) - done.get("count", 0)
+            if task.get("type") != "cook" or done.get("finished") or not task.get("item"):
+                continue
+            recipe = needs.recipe_for.get(ref(task["item"][0]), {})
+            found: list[QuestTask] = []
+            for part in recipe.get("ingridients", []):
+                crop = ref(part["item"])
+                seeds = {s["id"] for s in catalog.seeds if ref(s.get("storageItem", "")) == crop}
+                growing = sum(ref(obj["item"]) in seeds for obj in state.objects)
+                lack = part.get("count", 1) * left - state.storage.get(crop, 0) - growing
+                if lack <= 0:
+                    continue
+                if not any(coin_priced(catalog.get(s), state, catalog) for s in seeds):
+                    break
+                found.append(QuestTask(seeds, lack))
+            else:
+                tasks += found
+    return tasks
+
+
 def wanted(tasks: list[QuestTask]) -> set[str]:
     return {item for task in tasks if task.left > 0 for item in task.items}
 
@@ -207,6 +237,8 @@ class Build:
         self.needs = needs or Needs(catalog)
         self.budget = state.coins - config.coin_reserve
         self.tasks = quest_tasks(state, catalog) if config.quest_crops or config.quest_decor else []
+        if config.quest_crops and config.cook:
+            self.tasks += recipe_tasks(state, catalog, self.needs)
         self._next_id = max((obj["id"] for obj in state.objects), default=0) + 1
         self._placed: list[dict[str, Any]] = []
 
