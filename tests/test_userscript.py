@@ -884,7 +884,9 @@ def with_mail(source=SOURCE):
         return data.text().then((t) => { all[url] = t; localStorage.mail = JSON.stringify(all); onload({ status: 200, responseText: t }); });
       }
       if (method === 'POST') { all[url] = data; localStorage.mail = JSON.stringify(all); }
-      setTimeout(() => onload({ status: 200, responseText: all[url] || '' }));
+      // настоящий Tampermonkey на пустой ответ даёт undefined, а не пустую строку
+      if (localStorage.mailTorn && method === 'GET') return setTimeout(() => onload({ status: 200, responseHeaders: 'content-length: 38' }));
+      setTimeout(() => onload({ status: 200, responseText: all[url] || undefined, responseHeaders: 'content-length: ' + (all[url] || '').length }));
     };\n"""
         + source
     )
@@ -967,6 +969,14 @@ def test_report_goes_as_a_file_when_the_manager_spoils_the_type(web):
     page.wait_for_function("Object.keys(JSON.parse(localStorage.mail || '{}')).length === 2")
 
 
+def test_unread_report_list_is_not_wiped(web):
+    page = web(with_mail()).open(**{"autozf.share": True, "autozf.shareTerms": 2})
+    page.evaluate("localStorage.mailTorn = 1")
+    launch(page)
+    page.wait_for_function("(localStorage['autozf.shareFail'] || '').includes('не прочитан')")
+    assert [url for url in mail(page) if url.endswith("autozf-reports-1")] == []
+
+
 def test_failed_report_does_not_stop_the_game(web):
     browser = web(with_mail())
     page = browser.open(
@@ -1002,6 +1012,18 @@ def test_free_cooks_make_the_dish_that_pays_best(web, sale):
     wait_state(page, "s.cycles === 1 && s.nextAt")
     assert [e["itemId"] for e in site.did("cook")] == (["RECIPE_1"] * 2 if sale else [])
     assert ("S_9" in [e.get("itemId") for e in site.did("sell")]) == sale
+
+
+def test_server_refusals_are_written_to_the_journal(web):
+    browser = web()
+    browser.site.bury_slots = [{"enabled": True, "user": None} for _ in range(3)]
+    browser.site.bury_refusal = "SERVER_TOO_FAST_BURY"
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert [e["user"] for e in browser.site.did("bury")] == ["1.103.b1", "1.103.b2", "1.103.b3"]
+    lines = [line["text"] for line in state(page)["log"] if "отказал" in line["text"]]
+    assert lines == ["сервер отказал: SERVER_TOO_FAST_BURY (3)"]
 
 
 def test_worker_pairs_are_sent_to_work(web):

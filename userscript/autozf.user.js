@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.13.0
+// @version      1.13.1
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -23,7 +23,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.13.0';
+  const VERSION = '1.13.1';
   if (document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -276,10 +276,18 @@
     if (e.action === 'sendFreeGifts') return ((IT.FREE_GIFTS || {}).freeGifts || []).some((g) => bare(g.item) === e.itemId);
     return true;
   }
+  // Отказы сервера приходят событием alert, а не ошибкой. Раньше они терялись, и было не понять, почему действие не сработало.
+  let refusals = {};
+  function refusalNote() {
+    const list = Object.entries(refusals);
+    refusals = {};
+    if (list.length) say('сервер отказал: ' + list.map(([code, n]) => code + (n > 1 ? ' (' + n + ')' : '')).join(', '));
+  }
   async function act(evs) {
     const out = [], list = evs.filter(harmless);
     for (let i = 0; i < list.length; i += 20) {
       const r = await go({ type: 'EVT', events: list.slice(i, i + 20).map((e) => { if (e.action === 'remoteDig') sent.set(evId + 1, e); return { ...e, id: ++evId }; }), time: now() });
+      for (const e of r.events || []) if (e && e.type === 'alert' && /^SERVER_[A-Z_]+$/.test(e.msg)) refusals[e.msg] = (refusals[e.msg] || 0) + 1; // только код: текста игроков в нём нет
       out.push(...(r.events || []));
     }
     return out;
@@ -1118,7 +1126,7 @@
       if (empty && empty !== idle) say('свободных грядок: ' + empty + ', ' + (!cropPlan(user).list.length ? 'выберите растения под целью на главной вкладке' : 'план выполнен или на семена не хватает монет'));
       idle = empty;
     }
-    farmNote(); goalNote();
+    refusalNote(); farmNote(); goalNote();
     if (goal() === 'crops' && planted) { const done = store.get('grown.' + user, {}); for (const [id, n] of Object.entries(sownNow)) done[id] = (done[id] || 0) + n; keep('grown', done); }
     if (planted) say('посажено: ' + Object.entries(sownNow).map(([id, n]) => nm(id) + ' (' + n + ')').join(', '));
     if (buy.some((e) => e.itemId === TRADER)) {
@@ -1700,7 +1708,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     if (alive()) await stage('knocks', async () => { await patrol(); await helpTrees(); });
     if (alive()) await visits(); // только те, у кого сегодня ещё не были: новые друзья попадают сюда сразу
     await restart();
-    strikes = 0; shared.cycles++; goalNote();
+    refusalNote(); strikes = 0; shared.cycles++; goalNote();
     // пока обходили друзей, урожай мог созреть: тогда следующий круг через минуту
     const t = now(), ripe = on('crops') && G.some((o) => T(o) === 'seed' && o.jobFinishTime <= t);
     const times = ripe ? [t] : G.map((o) => o.jobFinishTime || o.jobEndTime).filter((x) => x > t), signed = (n) => (n >= 0 ? '+' : '−') + Math.abs(n).toLocaleString('ru');
@@ -2179,7 +2187,10 @@ const walk = guests().walk; // у кого не было мест или лим�
     let x = await ask(key, text);
     if (text !== undefined && x.status === 500) x = await ask(key, new Blob([text], { type: 'text/plain' }));
     if (x.status !== 200) throw new Error('textdb.dev ответил ' + x.status);
-    return x.responseText;
+    if (typeof x.responseText === 'string') return x.responseText;
+    // На пустой ответ Tampermonkey даёт undefined. Если же ответ не пуст, но не прочитался, список отчётов затирать нельзя.
+    if (/^content-length:\s*[1-9]/im.test(x.responseHeaders || '')) throw new Error('ответ textdb.dev не прочитан');
+    return '';
   }
   async function signer() { // ключ подписи этой установки; номер установки — отпечаток открытого ключа
     const kind = { name: 'ECDSA', namedCurve: 'P-256' };

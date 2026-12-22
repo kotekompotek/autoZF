@@ -75,6 +75,7 @@ class FakeSite:
         self.dug, self.missions, self.talk, self.news = [], [], [], ""
         self.swaps, self.level, self.wishes = "", 3, {}
         self.gifts, self.levels = [], {}
+        self.bury_slots, self.bury_refusal = [], ""  # места для соседей; чем сервер отказывает
         self.stored, self.brains, self.buffs, self.pits = (
             [],
             0,
@@ -189,6 +190,7 @@ class FakeSite:
                 "storageItems": [{"item": f"@{k}", "count": n} for k, n in self.storage.items()],
                 "remoteNewYear": self.trees, "remoteTrickTreating": self.packs,
                 "locationInfos": self.islands, "storageGameObjects": self.stored, "brainsCount": self.brains,
+                "burySlots": self.bury_slots,
                 "buffs": {"list": self.buffs}, "remoteMonsterPit": self.pits, "allMissions": self.missions, "gifts": self.gifts, "collectionItems": {},
             }  # fmt: skip
             place = {
@@ -243,6 +245,10 @@ class FakeSite:
                 self.packs.append({"item": pack, "user": self.here})
         elif action == "remoteNewYear":
             self.trees.append({"treeId": str(event["objId"]), "user": self.here})
+        if action == "bury":
+            if self.bury_refusal:
+                return {"id": event["id"], "type": "alert", "msg": self.bury_refusal}
+            self.bury_slots[event["slot"]]["user"] = event["user"]
         if action == "sell" and self.thief:
             self.cash -= 1
         if action == "placeFromStorage":
