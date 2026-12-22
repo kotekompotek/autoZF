@@ -771,6 +771,7 @@
       L.cycles++; L.strikes = 0;
       const t = now(), times = G.map((o) => o.jobFinishTime || o.jobEndTime).filter((x) => x > t);
       delay = Math.min(Math.max((times.length ? Math.min(...times) - t : 15 * 60e3) + 5e3, 60e3), 15 * 60e3);
+      if (G.some((o) => T(o) === 'seed' && o.jobFinishTime <= t)) delay = 60e3; // созрело, пока ходили по друзьям
       say('действий ' + acts + ', монет ' + S.gameMoney + (before ? ' (' + (S.gameMoney - before[0] >= 0 ? '+' : '') + (S.gameMoney - before[0]) + ')' : '') + ', опыт ' + S.experience + ', ур. ' + S.level + ', дальше через ' + Math.round(delay / 60e3) + ' мин');
     } catch (e) {
       L.lost = true; // после любой ошибки начинаем с новой сессии

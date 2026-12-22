@@ -1222,3 +1222,12 @@ def test_rare_part_takes_one_wish_slot():
     assert plan_wishlist(state, PAINT, Config()) == [wish]  # брёвна не просим
     done = make_state(farm, storage={"PAINT": 2}, wishlist=["PAINT", None])
     assert plan_wishlist(done, PAINT, Config()) == []
+
+
+def test_example_config_puts_settings_at_the_top_level():
+    from pathlib import Path
+
+    from autozf import config
+
+    example = config.load(Path(__file__).parent.parent / "config.example.toml")
+    assert example.other_window_wait == 900 and example.keep == {}
