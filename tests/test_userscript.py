@@ -198,7 +198,7 @@ def test_nothing_starts_until_support_permission_is_confirmed(web):
     game = {"/play", "/zombiesp/go", "/zombiesp/items", "/profile"}
     page = browser.open(allowed=False, **{"autozf.guests.1.103.777": busy_day()})
     launch(page)
-    agree = page.locator(".panel").get_by_role("button", name="Поддержка мне разрешила, запустить")
+    agree = page.locator(".panel").get_by_role("button", name="Разрешение есть, риск беру на себя")
     agree.wait_for()
     page.get_by_role("button", name="Отмена").click()
     tab(page, "Действия")
@@ -216,7 +216,7 @@ def test_nothing_starts_until_support_permission_is_confirmed(web):
 
 def test_requests_keep_the_pace(web):
     browser = web(fast=False)
-    page = browser.open()
+    page = browser.open("/about")
     page.evaluate(
         "() => { window.times = []; const old = fetch;"
         " window.fetch = (...a) => { times.push(Date.now()); return old(...a); }; }"
@@ -253,11 +253,13 @@ def test_play_page_shows_progress_instead_of_the_game(web):
     page = browser.open("/play", **{"autozf.guests.1.103.777": busy_day()})
     assert page.locator("#game").is_visible() and not page.locator(".screen").is_visible()
     launch(page)
-    wait_state(page, "s.cycles === 1")
+    page.wait_for_url(f"{SITE}/about")  # играет со страницы «Об игре», панель открыта сама
+    page.locator(".panel h2", has_text="Ждёт следующего круга").wait_for()
+    page.goto(f"{SITE}/play")
+    page.locator(".screen").wait_for()
     assert page.locator("#game").count() == 0 and page.locator(".screen").is_visible()
     page.evaluate("document.body.append(Object.assign(document.createElement('embed')))")
     page.wait_for_function("document.body.children.length === 0")
-    page.locator(".close").click()
     page.get_by_role("button", name="Остановить и играть самому").click()
     page.locator("#game").wait_for()
     assert not state(page)["active"] and not page.locator(".screen").is_visible()
@@ -369,13 +371,17 @@ def test_stops_when_the_site_objects(web):
     browser = web()
     page = browser.open("/play", **{"autozf.guests.1.103.777": busy_day()})
     launch(page)
+    page.wait_for_url(f"{SITE}/about")
     wait_state(page, "s.cycles === 1")
+    page.goto(f"{SITE}/play")
+    page.locator(".screen").wait_for()
     page.evaluate(
         "() => { const box = document.createElement('div'); box.className = 'play-other';"
         " box.innerHTML = '<h2 id=playclienth>Обнаружен сторонний скрипт</h2>';"
         " document.body.append(box); }"
     )
     wait_state(page, "!s.active")
+    page.locator(".pill").click()
     assert page.locator("#playclienth").is_visible() and not page.locator(".screen").is_visible()
     assert "Остановлен сайтом" in page.locator(".panel h2").inner_text()
     assert page.locator(".panel .big").is_disabled()

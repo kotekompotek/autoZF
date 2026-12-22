@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.0.0
+// @version      1.1.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @match        https://zombiefarm.top/*
@@ -20,7 +20,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.0.0';
+  const VERSION = '1.1.0';
   if (window.top !== window || document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -1064,10 +1064,12 @@
   let asking = null; // что сделать, когда человек подтвердит разрешение поддержки
   function permitted(then) { if (!allowed()) { asking = then; show('home'); } return allowed(); }
   function confirmed() { const then = asking; store.set('allowed', true); asking = null; then(); draw(); }
+  const HOME = '/about'; // лёгкая страница «Об игре»: сама игра на ней не запущена и сессию не занимает
   function start() {
     if (siteWarning() || !permitted(start)) return;
     store.set('state', { ...EMPTY, log: (store.get('state', EMPTY).log || []) }); // новый сеанс: прирост считаем заново
     store.set('on', true);
+    if (location.pathname !== HOME) { store.set('opened', true); location.assign(HOME); return; } // работает со страницы «Об игре», панель там откроется сама
     if (!working()) shared = { ...EMPTY, ...store.get('state', {}) };
     react();
   }
@@ -1236,8 +1238,8 @@
     const note = h('div', { className: 'note', role: 'status' }), noteText = h('p'), again = h('button', { type: 'button', className: 'second', textContent: 'Продолжить сейчас', onclick: resume });
     const enter = h('a', { href: '/login', textContent: 'Войти на сайт' });
     note.append(noteText, enter, again);
-    const agree = h('button', { type: 'button', className: 'second', textContent: 'Поддержка мне разрешила, запустить', onclick: confirmed });
-    const rules = h('div', { className: 'note rules', role: 'status' }, h('p', { textContent: 'Правила сайта запрещают ботов. Запускайте autoZF, только если поддержка игры письменно разрешила это вашему аккаунту: иначе его могут заблокировать. Спросить можно в разделе «Поддержка» на сайте.' }), h('div', { className: 'row' }, agree, h('button', { type: 'button', className: 'second', textContent: 'Отмена', onclick: () => { asking = null; draw(); } })));
+    const agree = h('button', { type: 'button', className: 'second', textContent: 'Разрешение есть, риск беру на себя', onclick: confirmed });
+    const rules = h('div', { className: 'note rules', role: 'status' }, h('p', { textContent: 'Правила сайта запрещают ботов и автоматическую игру. Без письменного разрешения поддержки для вашего аккаунта пользоваться autoZF нельзя: аккаунт могут заблокировать, а прогресс пропадёт. Весь риск вы берёте на себя, автор скрипта за последствия не отвечает. Спросить разрешение можно в разделе «Поддержка» на сайте.' }), h('div', { className: 'row' }, agree, h('button', { type: 'button', className: 'second', textContent: 'Отмена', onclick: () => { asking = null; draw(); } })));
     const cell = (name) => { const value = h('dd'), gain = h('dd', { className: 'gain' }); return { name, value, gain, el: h('div', {}, h('dt', { textContent: name }), value, gain) }; };
     const level = cell('Уровень'), xp = cell('Опыт'), coins = cell('Монеты');
     const stats = h('dl', { className: 'stats' }, level.el, xp.el, coins.el), session = h('p', { className: 'soft' });
@@ -1374,5 +1376,6 @@
   document.addEventListener('visibilitychange', () => draw());
   addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
   if (!siteWarning()) { if (working()) takeOver(); react(); }
+  if (store.get('opened', false)) { store.set('opened', false); if (location.pathname === HOME) show('home'); }
   draw();
 })();
