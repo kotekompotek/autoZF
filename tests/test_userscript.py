@@ -583,6 +583,33 @@ def test_error_note_goes_away_with_the_next_try(web):
     assert not note.is_visible() and any("502" in line["text"] for line in state(page)["log"])
 
 
+def test_header_changes_would_ask_the_player_again():
+    """Tampermonkey обновляет молча, пока не меняются права и адреса: менять эти строки только всерьёз."""
+    rights = {name: header(name) for name in ("match", "include", "grant", "require", "connect")}
+    empty = {"include": [], "require": [], "connect": []}
+    assert rights == {"match": [f"{SITE}/*"], "grant": ["none"]} | empty
+
+
+def test_page_refreshes_itself_to_pick_up_a_new_version(web):
+    source = SOURCE
+    for old, new in (
+        ("FRESH = 60 * MINUTE", "FRESH = 3000"),
+        ("touched < 2 * MINUTE", "touched < 1000"),
+        ("publish(true); renew(); }, 60e3)", "publish(true); renew(); }, 300)"),
+    ):
+        assert source.count(old) == 1
+        source = source.replace(old, new)
+    browser = web(source)
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day(), "autozf.version": "0.9"})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert "скрипт обновился: 0.9" in state(page)["log"][0]["text"]
+    page.evaluate("window.old = true")
+    page.wait_for_function("!window.old")  # страница обновилась сама
+    wait_state(page, "s.cycles === 2 && s.nextAt")
+    assert page.locator(".panel").is_visible() and browser.site.paths.count("/zombiesp/items") == 1
+
+
 def test_catalog_is_downloaded_once(web):
     browser = web()
     page = browser.open(**{"autozf.guests.1.103.777": busy_day()})

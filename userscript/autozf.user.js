@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.4.1
+// @version      1.5.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -21,7 +21,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.4.1';
+  const VERSION = '1.5.0';
   if (window.top !== window || document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -810,6 +810,7 @@
   // Дружба идёт своим потоком, не дожидаясь игровых кругов. Время следующей заявки хранится в браузере,
   // поэтому предел (одна в 6,5 с, меньше 10 в минуту) общий для вкладок и переживает перезагрузку.
   const FRIEND_GAP = 6500, FIRST_PAGE = '/players?sort=id';
+  let sending = false; // заявка уходит прямо сейчас: страницу не обновлять
   async function sendForm(f) { // null: просят остановиться, ничего не отправлено
     while (alive() && store.get('friendNext', 0) > Date.now()) await nap(Math.min(store.get('friendNext', 0) - Date.now(), 18e5) + 20, 'friends');
     if (!alive()) return null;
@@ -817,7 +818,9 @@
     const body = new URLSearchParams(), answer = f.getAttribute('action').includes('/answer');
     for (const i of f.querySelectorAll('input[name]')) body.append(i.name, i.value);
     if (answer) body.set('accept', '1');
-    const text = await (await request(f.getAttribute('action'), { method: 'POST', body })).text();
+    let text;
+    sending = true;
+    try { text = await (await request(f.getAttribute('action'), { method: 'POST', body })).text(); } finally { sending = false; }
     return answer || text.includes('Заявка в друзья отправлена');
   }
   async function friendFlow() {
@@ -1336,10 +1339,25 @@
     waiting = null;
     if (wanted()) lead(); // пока заканчивали, кнопку нажали снова
   }
+  // Новую версию ставит Tampermonkey, но открытая страница работает на старой. Поэтому раз в час, пока ждём следующего
+  // круга и человек ничего не делает, обновляем страницу «Об игре»: скрипт продолжит сам, уже новый.
+  const FRESH = 60 * MINUTE, started = Date.now();
+  let touched = 0; // когда человек последний раз что-то делал на странице
+  for (const kind of ['pointerdown', 'keydown', 'wheel']) addEventListener(kind, () => { touched = Date.now(); }, { capture: true, passive: true });
+  function renew() {
+    if (Date.now() - started < FRESH || Date.now() - touched < 2 * MINUTE || location.pathname !== HOME || sending || pending || !wanted()) return;
+    if (shared.nextAt - Date.now() < 15e3) return; // круг вот-вот начнётся
+    store.set('opened', !panel.hidden);
+    publish(true);
+    location.reload();
+  }
   async function loop() {
     if (!wanted()) return;
     begin(); strikes = 0;
-    const beat = setInterval(() => publish(true), 60e3);
+    const before = store.get('version', '');
+    if (before && before !== VERSION) say('скрипт обновился: ' + before + ' → ' + VERSION);
+    store.set('version', VERSION);
+    const beat = setInterval(() => { publish(true); renew(); }, 60e3);
     const flow = friendFlow();
     while (alive()) {
       if (pending) { const name = pending; pending = ''; await perform(name); if (!alive()) break; }
