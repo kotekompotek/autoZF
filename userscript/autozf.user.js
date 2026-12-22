@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.9.0
+// @version      1.9.1
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -21,7 +21,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.9.0';
+  const VERSION = '1.9.1';
   if (window.top !== window || document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -55,7 +55,7 @@
       ['upgrade', 'Улучшать постройки', 'Когда на складе есть всё нужное.', true],
       ['trader', 'Копить на Торговца', 'Первый стоит 50 000 монет, продаётся с 10-го уровня. Пока копим, деньги идут только на семена.', false],
       ['land', 'Копить на участок «За забором»', '400 000 монет. Прочие траты, кроме семян, грядок и работников, подождут. Открывать участок пока нужно самому.', false],
-      ['build', 'Покупать постройки', 'За монеты: те, что просят задания, а также Маяк, Мельницу и Пирамиду.', true],
+      ['build', 'Покупать постройки', 'За монеты: те, что просят задания, а также Маяк, Снеговика, Мельницу и Пирамиду.', true],
     ]],
     ['Задания и коллекции', [
       ['cook', 'Варить блюда', 'Для заданий и улучшений.', true],
@@ -95,7 +95,7 @@
       ['invitePace', 'Заявок в минуту, не больше', 'На 20 сайт отвечает «Слишком часто», на 16 принимает все.', 9, { min: 1, max: 15 }],
     ]],
     ['Необратимое', [
-      ['sellSpare', 'Продавать лишние бесплатные подарки', 'Цемент, доски, снежки и другое, что друзья дарят даром. Остаётся запас на все улучшения ваших построек и на задания. Брёвна и камни не продаются.', false, { danger: true }],
+      ['sellExtra', 'Продавать лишние бесплатные подарки', 'Цемент, доски, снежки и другое, что друзья дарят даром. Остаётся запас на улучшения ваших построек и тех, что откроются в ближайшие 6 уровней, и на задания. Брёвна и камни не продаются.', false, { danger: true }],
       ['sellJunk', 'Продавать дешёвые украшения с поля', 'Вернуть их нельзя, а купить заново стоит в десять раз дороже.', false, { danger: true }],
       ['junkPrice', 'Дешёвым считать украшение до, монет', '', 1500, { min: 1, max: 100000 }],
     ]],
@@ -648,7 +648,7 @@
   }
   // одна постройка за цикл: что просит купить открытое задание, потом список BUILDINGS (plan_buildings).
   // Покупка засчитывается, только пока задание открыто, поэтому нужное будущим заданиям заранее не берём.
-  const BUILDINGS = ['B_LIGHTHOUSE', 'B_MILL', 'B_PYRAMID'];
+  const BUILDINGS = ['B_LIGHTHOUSE', 'B_SNOWMAN', 'B_MILL', 'B_PYRAMID']; // Снеговик: по 500 опыта за уровень, материалы дарят друзья
   function buildingPlan(budget, placed, objId, look = false) { // look: только назвать постройку, не покупать
     const owned = new Set(G.map((o) => bare(o.item))), done = new Set((S.allMissions || []).filter((q) => q.finished).map((q) => bare(q.item))), open = new Set(activeMissions().map((q) => bare(q.item)));
     const house = (x) => (IT[x] || {}).type === 'building', later = new Set();
@@ -666,6 +666,7 @@
 
   // Бесплатные подарки копятся быстрее, чем нужны. Лишнее — сверх всех оставшихся улучшений своих построек, заданий
   // (до 200 штук на вещь: остальное успеют подарить снова) и запаса в 20.
+  // Запас держим и на постройки, которые можно купить сейчас или через несколько уровней: материалы для них долго собирать.
   function spareGifts() {
     const free = new Set(((IT.FREE_GIFTS || {}).freeGifts || []).filter((g) => !g.limit && !g.startDate && !g.endDate && !g.mission).map((g) => bare(g.item)));
     const done = new Set((S.allMissions || []).filter((q) => q.finished).map((q) => bare(q.item))), hold = reserve(), out = [];
@@ -675,6 +676,7 @@
       let build = 0, quests = 0;
       for (const o of G) for (const u of ((IT[bare(o.item)] || {}).upgrades || []).slice(o.level || 0)) for (const m of u.materials || []) if (bare(m.item) === id) build += m.count;
       for (const [q, m] of Object.entries(needs().missions)) if (!done.has(q) && !(m.endDate && +m.endDate < Date.now())) for (const t of m.tasks) if (['giveItems', 'removeStorageItems', 'sendGift'].includes(t.type) && (t.item || []).length === 1 && bare(t.item[0]) === id) quests += t.count || 0;
+      for (const b of Object.values(IT)) if (b.type === 'building' && sold(b.id) && b.buyCoins > 0 && b.buyCoins <= 100000 && !b.buyCash && (b.level || 0) <= S.level + 6 && !(b.endSellingDate && +b.endSellingDate < Date.now()) && !G.some((o) => bare(o.item) === b.id)) for (const u of b.upgrades || []) for (const m of u.materials || []) if (bare(m.item) === id) build += m.count;
       const n = count - Math.max(hold[id] || 0, build + Math.min(quests, 200)) - 20;
       if (n > 0) out.push({ id, n, coins: n * it.sellCoins });
     }
@@ -734,6 +736,7 @@
       }
     }
     if (on('build')) for (const t of openTasks('buy')) if (t.items.length <= 5) for (const x of t.items) if (['building', 'decoration'].includes((IT[x] || {}).type) && x !== 'D_FLOWER1' && canBuy(IT[x], money)) { list.push(x); break; }
+    if (on('build')) for (const x of BUILDINGS) if (IT[x] && !list.includes(x) && !G.some((o) => bare(o.item) === x) && canBuy(IT[x], money)) { list.push(x); break; }
     return list.slice(0, 4);
   }
   // Планировщик места. land: клетки N×N, 1 — можно ставить (деревья, камни и чужие участки уже вычтены, всё подвижное нет).
@@ -826,7 +829,7 @@
     if (!crowded && !full) return [];
     // повторяем, когда место понадобилось чему-то новому, а просто ради грядок не чаще раза в 12 часов: деревья рубят понемногу
     const last = store.get('packed.' + user, { at: 0, ids: '' }), hours = (Date.now() - last.at) / 36e5;
-    if (hours < (crowded && ids.join() !== last.ids ? 0.5 : 12)) return [];
+    if (hours < (!crowded ? 12 : ids.join() !== last.ids ? 0.5 : 1)) return [];
     keep('packed', { at: Date.now(), ids: ids.join() });
     doing('Ищет, как расставить ферму плотнее');
     const land = new Uint8Array(N * N), things = [], home1 = (o) => { const [x, y, w, h] = rectOf(o); for (let i = x; i < x + w; i++) for (let j = y; j < y + h; j++) if ((MAP[j >> 1] || [])[i >> 1] !== 1) return false; return true; };
@@ -897,7 +900,7 @@
       if (old.length) say('продаю украшения с поля: ' + old.map((o) => nm(o.item)).join(', '));
       sell.push(...old.map((o) => item('sell', { objId: o.id })));
     }
-    const extra = on('sellSpare') ? spareGifts() : [];
+    const extra = on('sellExtra') ? spareGifts() : [];
     sell.push(...extra.map((x) => item('sell', { itemId: x.id, count: x.n })));
     if (sell.length) { await act(sell); await restart(); }
     if (extra.length) say('продал лишние подарки: ' + extra.map((x) => nm(x.id) + ' (' + x.n + ')').join(', ') + ', на ' + extra.reduce((a, x) => a + x.coins, 0).toLocaleString('ru') + ' монет');
@@ -943,6 +946,7 @@
       budget -= TRADER_PRICE; // пока места нет, эти деньги не трогаем
     }
     const purse = budget; // работник стоит тысячу, а без его брёвен и камней стоит вся стройка: нанимаем и в режиме «Монеты»
+    const bargain = (xp, coins) => coins <= purse && xp * 70 >= coins; // втрое выгоднее обычных построек: такое не откладываем
     if (saving) budget = 0; // грядки и семена окупаются за часы, остальное подождёт
     const hire = !on('hire') || buy.some((e) => e.itemId === 'D_FLOWER1') ? null : hirePlan(purse, placed, nextId);
     if (hire && !saving) budget -= IT[hire.itemId].buyCoins;
@@ -954,15 +958,16 @@
       if (!next) continue;
       const need = Object.fromEntries((next.materials || []).map((m) => [bare(m.item), m.count])), coins = need.COINS || 0;
       delete need.COINS;
-      if (need.CASH || coins > budget || !Object.entries(need).every(([i, n]) => (have[i] || 0) - (keep[i] || 0) >= n)) continue;
-      budget -= coins;
+      if (need.CASH || (coins > budget && !bargain(next.xp || 0, coins)) || !Object.entries(need).every(([i, n]) => (have[i] || 0) - (keep[i] || 0) >= n)) continue;
+      budget = Math.max(0, budget - coins);
       buy.push(item('upgrade', { objId: o.id }));
       say('улучшаю ' + nm(o.item) + ' до ' + ((o.level || 0) + 1) + '-го уровня');
       break;
     }
     const [made, left] = on('craft') ? crafts(budget) : [[], budget];
     buy.push(...made); budget = left;
-    const house = !on('build') || buy.some((e) => e.itemId === 'D_FLOWER1') ? null : buildingPlan(budget, hire ? [...placed, { item: '@' + hire.itemId, x: hire.x, y: hire.y }] : placed, hire ? nextId + 1 : nextId);
+    const snow = IT.B_SNOWMAN && !G.some((o) => bare(o.item) === 'B_SNOWMAN') && purse >= IT.B_SNOWMAN.buyCoins ? IT.B_SNOWMAN.buyCoins : 0;
+    const house = !on('build') || buy.some((e) => e.itemId === 'D_FLOWER1') ? null : buildingPlan(Math.max(budget, snow), hire ? [...placed, { item: '@' + hire.itemId, x: hire.x, y: hire.y }] : placed, hire ? nextId + 1 : nextId);
     if (house) buy.push(house);
     // подарить со склада то, что просят задания; получатель — сосед-бот (plan_quest_gifts)
     const inStock = stock(), given = [];

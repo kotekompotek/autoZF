@@ -787,12 +787,37 @@ def test_only_spare_free_gifts_are_sold(web, sell):
     site = browser.site
     site.storage |= {"CR_44": 100, "LOG": 300}
     site.objects.append({**site.obj(50, "HOUSE", 60, 60), "level": 1})
-    stored = {"autozf.settings": {"sellSpare": sell, "upgrade": False, "freeGifts": False}}
+    stored = {"autozf.settings": {"sellExtra": sell, "upgrade": False, "freeGifts": False}}
     page = browser.open(**stored, **{"autozf.guests.1.103.777": busy_day()})
     launch(page)
     wait_state(page, "s.cycles === 1 && s.nextAt")
     sold = {e["itemId"]: e["count"] for e in site.did("sell")}
     assert sold.get("CR_44") == (50 if sell else None) and "LOG" not in sold  # 30 на дом и 20 запас
+
+
+def test_bargain_building_is_bought_and_raised_even_while_saving(web):
+    snowman = {"id": "B_SNOWMAN", "type": "building", "name": "Снеговик", "buyCoins": 5000}
+    snowman |= {"level": 10, "objAnim": ["ground"], "moved": True}
+    snowman["upgrades"] = [
+        {
+            "xp": 500,
+            "materials": [{"item": "@CR_44", "count": 10}, {"item": "@COINS", "count": 5000}],
+        },
+        {"xp": 5, "materials": [{"item": "@CR_44", "count": 1}, {"item": "@COINS", "count": 5000}]},
+    ]
+    browser = web(with_items(snowman))
+    site = browser.site
+    site.level, site.coins = 12, 5600
+    site.storage["CR_44"] = 40
+    stored = {"autozf.settings": {"mode": "coins", "hire": False}}
+    page = browser.open(**stored, **{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert "B_SNOWMAN" in [e["itemId"] for e in site.did("buy")] and not site.did("upgrade")
+    site.coins = 90000
+    page.reload()
+    wait_state(page, "s.cycles === 2 && s.nextAt")
+    assert len(site.did("upgrade")) == 1
 
 
 def test_catalog_is_downloaded_once(web):
