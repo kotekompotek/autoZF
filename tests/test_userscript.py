@@ -7,6 +7,8 @@ playwright install chromium. Без них она пропускается.
 import importlib.util
 import json
 import re
+import struct
+import zlib
 from itertools import pairwise
 from pathlib import Path
 
@@ -490,7 +492,7 @@ def test_trades_show_only_what_is_needed_and_never_agree(web):
     assert not [p for p, _ in site.posts if "obmen" in p or "trade" in p]
 
 
-TRADER = "SC_TRADER_GRAVE_COINS"
+TRADER = "SC_TRADER_GRAVE_FIRST"
 
 
 def with_items(*rows):
@@ -669,6 +671,71 @@ def test_goes_where_a_gift_note_invites(web):
     wait_state(page, "s.cycles === 1 && s.nextAt")
     went = {e["user"] for e in site.did("gameState")} & {f"1.103.{n}" for n in notes}
     assert went == {"1.103.20", "1.103.22"} and site.gifts == []
+
+
+def test_plots_are_packed_to_make_room(web):
+    """Четыре площадки 10×10, в середине каждой грядка: ни грядке, ни Торговцу места нет."""
+    browser = web(with_items(trader(objAnim=["ground"])))
+    site = browser.site
+    cells = [
+        int(x % 10 < 5 and y % 10 < 5 and x < 20 and y < 20) for y in range(64) for x in range(64)
+    ]
+    site.world = zlib.compress(struct.pack(">2i4096i", 64, 64, *cells))
+    others = [o for o in site.objects if o["item"] in ("@TREE", "@WG")]
+    spots = [(3, 3), (23, 3), (3, 23), (23, 23)]
+    site.objects = others + [
+        site.obj(20 + n, "P_1", x, y, jobFinishTime=3_600_000) for n, (x, y) in enumerate(spots)
+    ]
+    site.level, site.coins = 12, 60000
+    stored = {"autozf.settings": {"trader": True}, "autozf.guests.1.103.777": busy_day()}
+    page = browser.open(**stored)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert site.did("move") and not site.did("sell")
+    big = [o for o in site.objects if o["item"] in (f"@{TRADER}", "@P_1", "@GROUND")]
+    assert [o["item"] for o in big].count(f"@{TRADER}") == 1 and len(big) > 5
+    taken = [
+        (x, y) for o in big for x in range(o["x"], o["x"] + 4) for y in range(o["y"], o["y"] + 4)
+    ]
+    assert len(taken) == len(set(taken))  # ничего не наложилось
+    assert all(cells[(y // 2) * 64 + x // 2] for x, y in taken)  # и не вылезло за участок
+    assert any("переставил грядки плотнее" in line["text"] for line in state(page)["log"])
+
+
+def swap_with_form(number, give, want):
+    form = (
+        f'<form method="post" action="/obmen/{number}/accept"><input name="csrf" value="t"></form>'
+    )
+    return swap(number, give, want).replace("</div>", form + "</div>")
+
+
+@pytest.mark.parametrize("auto", [False, True])
+def test_trade_is_accepted_only_when_allowed(web, auto):
+    items = [
+        {"id": "NEED", "name": "Нужное", "type": "storage"},
+        {"id": "EXTRA", "name": "Лишнее", "type": "storage"},
+        {"id": "KEEPER", "name": "Торговец", "type": "traderGrave", "objAnim": ["small"]},
+    ]
+    source = with_items(*items).replace(
+        "return N;",
+        """
+        N.missions.Q_T = { id: 'Q_T', name: 'Обед', tasks: [
+          { id: 'T1', type: 'giveItems', count: 3, item: ['@NEED'], description: 'Отдай' }] };
+        return N;""",
+        1,
+    )
+    browser = web(source)
+    site = browser.site
+    site.storage["EXTRA"] = 5
+    site.objects.append(site.obj(30, "KEEPER", 60, 60))
+    site.missions = [{"item": "@Q_T", "type": "gameMission", "tasks": {}}]
+    site.swaps = swap_with_form(11, [("Нужное", 1)], [("Лишнее", 9)])
+    site.swaps += swap_with_form(12, [("Нужное", 2)], [("Лишнее", 4)])
+    stored = {"autozf.settings": {"tradesAuto": auto}, "autozf.guests.1.103.777": busy_day()}
+    page = browser.open(**stored)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert [p for p, _ in site.posts if "obmen" in p] == (["/obmen/12/accept"] if auto else [])
 
 
 def test_catalog_is_downloaded_once(web):

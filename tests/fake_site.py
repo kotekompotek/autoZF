@@ -72,6 +72,7 @@ class FakeSite:
         self.dug, self.missions, self.talk, self.news = [], [], [], ""
         self.swaps, self.level, self.wishes = "", 3, {}
         self.gifts, self.levels = [], {}
+        self.world = None  # своя карта, если нужна тесная ферма
         self.broken = 0  # столько раз справочник ответит ошибкой
         self.trees, self.packs, self.limit = [], [], 100  # что уже подарено; предел сервера
         self.coins, self.xp, self.storage = 1000, 40, {}
@@ -108,6 +109,8 @@ class FakeSite:
             self.other.append(request.url)
             return route.abort()
         self.paths.append(url.path)
+        if url.path.endswith("world.bin") and self.world:
+            return route.fulfill(body=self.world)
         if url.path in FILES:
             return route.fulfill(body=FILES[url.path])
         if url.path == "/zombiesp/items" and self.broken:
@@ -219,6 +222,8 @@ class FakeSite:
                 self.packs.append({"item": pack, "user": self.here})
         elif action == "remoteNewYear":
             self.trees.append({"treeId": str(event["objId"]), "user": self.here})
+        if action == "move":
+            target.update(x=event["x"], y=event["y"])
         if action == "applyGift":
             self.gifts = [g for g in self.gifts if g["id"] != event["gift"]["id"]]
         if action == "sendGift":
