@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.8.1
+// @version      1.8.2
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -21,7 +21,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.8.1';
+  const VERSION = '1.8.2';
   if (window.top !== window || document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -90,7 +90,8 @@
     ]],
     ['Друзья', [
       ['accept', 'Принимать заявки в друзья', '', true],
-      ['invite', 'Самому рассылать заявки', 'Скрипт будет звать в друзья незнакомых игроков со страницы «Игроки»: не больше 10 в минуту, каждого один раз.', false],
+      ['invite', 'Самому рассылать заявки', 'Скрипт будет звать в друзья незнакомых игроков со страницы «Игроки»: каждого один раз. Если сайт откажет три раза подряд, сделает паузу на полчаса.', false],
+      ['invitePace', 'Заявок в минуту, не больше', '', 9, { min: 1, max: 20 }],
     ]],
     ['Необратимое', [
       ['sellJunk', 'Продавать дешёвые украшения с поля', 'Вернуть их нельзя, а купить заново стоит в десять раз дороже.', false, { danger: true }],
@@ -975,13 +976,13 @@
     return friends;
   }
   // Дружба идёт своим потоком, не дожидаясь игровых кругов. Время следующей заявки хранится в браузере,
-  // поэтому предел (одна в 6,5 с, меньше 10 в минуту) общий для вкладок и переживает перезагрузку.
-  const FRIEND_GAP = 6500, FIRST_PAGE = '/players?sort=id';
+  // поэтому предел (настройка invitePace, обычно 9 в минуту) общий для вкладок и переживает перезагрузку.
+  const FIRST_PAGE = '/players?sort=id';
   let sending = false; // заявка уходит прямо сейчас: страницу не обновлять
   async function sendForm(f) { // null: просят остановиться, ничего не отправлено
     while (alive() && store.get('friendNext', 0) > Date.now()) await nap(Math.min(store.get('friendNext', 0) - Date.now(), 18e5) + 20, 'friends');
     if (!alive()) return null;
-    store.set('friendNext', Date.now() + FRIEND_GAP);
+    store.set('friendNext', Date.now() + Math.ceil(60e3 / settings.invitePace));
     const body = new URLSearchParams(), answer = f.getAttribute('action').includes('/answer');
     for (const i of f.querySelectorAll('input[name]')) body.append(i.name, i.value);
     if (answer) body.set('accept', '1');

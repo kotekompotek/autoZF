@@ -8,6 +8,7 @@ import importlib.util
 import json
 import re
 import struct
+import time
 import zlib
 from itertools import pairwise
 from pathlib import Path
@@ -815,6 +816,20 @@ def test_friend_requests_are_slow_and_never_repeated(web):
     assert sent[:2] == [("answer", "25"), ("friend", "31")] and ("add", "13") not in sent
     left = page.evaluate("JSON.parse(localStorage.getItem('autozf.friendNext')) - Date.now()")
     assert left > 0  # следующая заявка не раньше чем через 6,5 с, в какой бы вкладке ни шла работа
+
+
+def test_friend_request_pace_follows_the_setting(web):
+    browser = web()
+    stored = {"autozf.settings": {"invite": True, "invitePace": 20}}
+    page = browser.open(**stored, **{"autozf.guests.1.103.777": busy_day()})
+    started = time.monotonic()
+    launch(page)
+    for _ in range(60):
+        page.wait_for_timeout(200)
+        if len(browser.site.posts) >= 3:
+            break
+    assert len(browser.site.posts) >= 3 and time.monotonic() - started >= 6  # раз в 3 секунды
+    assert page.evaluate("JSON.parse(localStorage['autozf.friendNext']) - Date.now()") <= 3000
 
 
 def test_old_browser_loop_records_are_adopted(web):
