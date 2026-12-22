@@ -177,7 +177,8 @@ def test_digs_go_to_the_best_places_of_all_friends(web):
     digs = len(site.did("remoteDig"))
     today = page.evaluate("JSON.parse(localStorage.getItem('autozf.guests.1.103.777'))")
     assert 0 < digs <= 100 and today["digs"] == digs and today["plan"] == {}
-    assert set(today["knock"].values()) == {0}  # места под ёлками были: повторно не ходим
+    book = page.evaluate("JSON.parse(localStorage.getItem('autozf.posts.1.103.777'))")
+    assert len(book) == 13 and {p["again"] for p in book.values()} == {0}  # места под ёлками были
     stats = page.evaluate("JSON.parse(localStorage.getItem('autozf.digs.1.103.777'))")
     assert stats["FENCE"]["tries"] == digs and stats["B_MILL"]["tries"] == 6
 
@@ -316,6 +317,127 @@ def test_switches_turn_actions_off(web):
     assert [e.get("objId") for e in browser.site.events] == [4]  # продан только забор
 
 
+def test_day_summary_adds_up_and_skips_what_the_player_earned(web):
+    browser = web()
+    page, site = browser.open(), browser.site
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    first = page.evaluate("JSON.parse(localStorage['autozf.days.1.103.777'])")[0]
+    assert first["by"]["crops"][0] == 2 and first["by"]["crops"][1] > 0  # две грядки, продажа
+    assert first["by"]["spend"][1] < 0 and first["by"]["digs"][0] == 2 * len(site.dug) > 0
+    assert sum(c[0] for c in first["by"].values()) == site.xp - 40
+    assert sum(c[1] for c in first["by"].values()) == site.coins - 1000
+    site.xp += 500  # человек поиграл сам между кругами
+    page.reload()
+    wait_state(page, "s.cycles === 2 && s.nextAt")
+    again = page.evaluate("JSON.parse(localStorage['autozf.days.1.103.777'])")[0]
+    assert sum(c[0] for c in again["by"].values()) == site.xp - 540
+    if not page.locator(".panel").is_visible():
+        page.locator(".pill").click()
+    table = page.locator(".panel table.day").first
+    table.wait_for()
+    assert "Клады" in table.inner_text() and "Всего" in table.inner_text()
+
+
+def test_quests_show_progress_and_what_is_missing(web):
+    source = SOURCE.replace(
+        "return N;",
+        """
+        N.missions.Q_T = { id: 'Q_T', name: '<b>Обед</b>', tasks: [
+          { id: 'T1', type: 'giveItems', count: 9, item: ['@HONEY'], description: 'Отдай мёд' },
+          { id: 'T2', type: 'cook', count: 2, item: ['@HONEY'], description: 'Свари суп' }] };
+        return N;""",
+        1,
+    )
+    browser = web(source)
+    browser.site.storage["HONEY"] = 4
+    quest = {"item": "@Q_T", "type": "gameMission", "tasks": {"T1": {"count": 2}}}
+    browser.site.missions = [quest]
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    tab(page, "Задания")
+    text = page.locator(".quest").inner_text()
+    assert "<b>Обед</b>" in text and "2 из 9" in text and "0 из 2" in text
+    assert "HONEY: 3" in text  # 9 нужно, 2 отдали, 4 на складе
+    quest["finished"] = True
+    page.reload()
+    wait_state(page, "s.log.some((l) => l.text.startsWith('круг закончен')) && s.cycles === 2")
+    assert page.evaluate("JSON.parse(localStorage['autozf.quests.1.103.777'])") == []
+
+
+def posts_book(count):
+    row = {"k": ["PACK_FREE"], "t": [], "again": 0}
+    return {f"1.103.{n}": row for n in range(20, 20 + count)}
+
+
+def test_knocks_again_as_soon_as_the_server_allows(web):
+    browser = web()
+    site = browser.site
+    site.friends = list(range(20, 24))
+    day = busy_day() | {"users": busy_day()["users"] + ["1.103.21", "1.103.22", "1.103.23"]}
+    site.packs = [{"item": "@PACK_FREE", "user": f"1.103.{n}"} for n in (20, 21, 22, 23)]
+    page = browser.open(**{"autozf.guests.1.103.777": day, "autozf.posts.1.103.777": posts_book(4)})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert {e["user"] for e in site.did("gameState")} <= {"1.103.8", "1.103.9", "1.103.777"}
+    site.packs = [p for p in site.packs if p["user"] != "1.103.22"]  # сервер забыл один подарок
+    site.events.clear()
+    page.reload()
+    wait_state(page, "s.cycles === 2 && s.nextAt")
+    assert "1.103.22" in {e["user"] for e in site.did("gameState")}
+    assert {"item": "@PACK_FREE", "user": "1.103.22"} in site.packs
+
+
+def test_full_limit_stops_the_rounds_of_knocking(web):
+    browser = web()
+    site = browser.site
+    site.friends = list(range(20, 26))
+    day = busy_day() | {"users": busy_day()["users"] + [f"1.103.{n}" for n in range(21, 26)]}
+    site.limit = 0  # сервер молча не засчитывает
+    page = browser.open(**{"autozf.guests.1.103.777": day, "autozf.posts.1.103.777": posts_book(6)})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    first = len(site.did("remoteTrickTreating"))
+    assert first
+    page.locator(".panel .big").click()
+    wait_state(page, "!s.active")
+    page.locator(".panel .big").click()
+    wait_state(page, "s.log.filter((l) => l.text.startsWith('круг закончен')).length === 2")
+    assert len(site.did("remoteTrickTreating")) == first
+
+
+def test_besedka_requests_are_answered_without_writing_there(web):
+    browser = web()
+    site = browser.site
+    site.friends = [20, 21]
+    site.talk = [
+        (20, "Ледяной дворец Постучись к другу и он сможет подарить тебе в ответ что-то."),
+        (21, "Мне нужны материалы для строительства. Это МЕЧТА. Её дарят друзья."),
+        (99, "Друзья, я посадил фруктовые деревья! Помогите мне."),
+    ]
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert "/besedka" in site.paths and "1.103.99" not in {e["user"] for e in site.did("gameState")}
+    assert not [p for p, _ in site.posts if p.startswith("/besedka")]
+
+
+def test_promo_code_waits_for_the_player(web):
+    browser = web()
+    site = browser.site
+    site.news = "Новый промокод! Промокод: SORRY-1412 Награды: Супер-урожай Активировать на сайте"
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    row = page.locator(".panel .promo")
+    assert "SORRY-1412" in row.inner_text() and "Супер-урожай" in row.inner_text()
+    assert not [p for p, _ in site.posts if p == "/promo"]  # сам скрипт коды не вводит
+    row.get_by_role("button").click()
+    row.wait_for(state="detached")
+    assert [d["code"] for p, d in site.posts if p == "/promo"] == [["SORRY-1412"]]
+
+
 def test_guest_name_is_text_and_payers_come_first(web):
     browser = web()
     page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
@@ -338,10 +460,12 @@ def test_friend_requests_are_slow_and_never_repeated(web):
     stored = {"autozf.settings": {"invite": True}, "autozf.guests.1.103.777": busy_day()}
     page = browser.open(**stored, zfAsked=["13"])
     launch(page)
-    wait_state(page, "s.log.some((l) => l.text.includes('отправлено заявок 1'))")
-    page.wait_for_timeout(1000)
+    for _ in range(40):  # первая заявка сразу, вторая через 6,5 с
+        page.wait_for_timeout(500)
+        if len(browser.site.posts) >= 2:
+            break
     sent = [(path.rsplit("/", 1)[1], data["id"][0]) for path, data in browser.site.posts]
-    assert sent[:2] == [("answer", "25"), ("add", "14")] and ("add", "13") not in sent
+    assert sent[:2] == [("answer", "25"), ("friend", "31")] and ("add", "13") not in sent
     left = page.evaluate("JSON.parse(localStorage.getItem('autozf.friendNext')) - Date.now()")
     assert left > 0  # следующая заявка не раньше чем через 6,5 с, в какой бы вкладке ни шла работа
 

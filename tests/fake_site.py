@@ -69,7 +69,8 @@ class FakeSite:
     def __init__(self):
         self.logged_in, self.csp, self.refuse = True, "", False
         self.key, self.keys, self.events, self.posts, self.paths, self.other = 1, 0, [], [], [], []
-        self.dug = []
+        self.dug, self.missions, self.talk, self.news = [], [], [], ""
+        self.trees, self.packs, self.limit = [], [], 100  # что уже подарено; предел сервера
         self.coins, self.xp, self.storage = 1000, 40, {}
         self.objects = [
             self.obj(1, "P_1", 0, 0, jobFinishTime=-1),
@@ -130,6 +131,17 @@ class FakeSite:
             body = f'<div id="game">Игра</div><script>var flashvars = {{{pairs}}};</script>'
         elif path == "/profile":
             body = "".join(form("remove", n) for n in self.friends) + form("answer", 25)
+        elif path == "/besedka":
+            body = "".join(
+                f'<article class="bes-post"><span class="bes-login">id{n}</span>'
+                f'<p class="bes-text">{text}</p></article>'
+                for n, text in self.talk
+            ) + form("add", 31).replace("/profile/friends/add", "/besedka/friend")
+        elif path == "/news":
+            body = f"<main>{self.news}</main>"
+        elif path == "/promo":
+            body = '<main><form method="post" action="/promo"><input name="csrf" value="t">'
+            body += '<input name="code"><button>Ок</button></form></main>'
         elif path == "/players":
             body = form("add", 13) + form("add", 14)
         style = "<style>* { color: red !important; font-size: 40px }</style>"
@@ -152,7 +164,8 @@ class FakeSite:
             reply["state"] = {
                 "gameMoney": self.coins, "cashMoney": 7, "experience": self.xp, "level": 3,
                 "storageItems": [{"item": f"@{k}", "count": n} for k, n in self.storage.items()],
-                "allMissions": [], "gifts": [], "collectionItems": {},
+                "remoteNewYear": self.trees, "remoteTrickTreating": self.packs,
+                "allMissions": self.missions, "gifts": [], "collectionItems": {},
             }  # fmt: skip
             place = {"location": {"id": "main"}, "gameObjects": self.objects}
             reply["params"] = {"event": place}
@@ -181,8 +194,15 @@ class FakeSite:
             return {"type": "gameState", "haveTreasure": True, "gameObjects": guest}
         if action == "remoteDig":
             self.dug.append(self.here)
+            self.xp += 2
             loot = [{"type": "coins", "count": 5}]
             return {"id": event["id"], "type": "pickup", "action": "add", "pickups": loot}
+        if action == "remoteTrickTreating":
+            pack = f"@{event['itemId']}"
+            if sum(p["item"] == pack for p in self.packs) < self.limit:
+                self.packs.append({"item": pack, "user": self.here})
+        elif action == "remoteNewYear":
+            self.trees.append({"treeId": str(event["objId"]), "user": self.here})
         if action == "dig":
             target.update(item="@GROUND")
             self.xp += 1
