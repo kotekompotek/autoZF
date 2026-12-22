@@ -12,6 +12,7 @@ dependencies = ["requests>=2.31"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]
+browser = ["playwright>=1.50"]
 
 [project.scripts]
 autozf = "autozf.cli:main"

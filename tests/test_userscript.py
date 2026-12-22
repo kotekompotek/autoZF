@@ -1,0 +1,391 @@
+"""Скрипт для Tampermonkey: заголовок и проверка в браузере на поддельном сайте.
+
+Для браузерной части нужны playwright и его Chromium: pip install -e ".[browser]" и
+playwright install chromium. Без них она пропускается.
+"""
+
+import importlib.util
+import json
+import re
+from itertools import pairwise
+from pathlib import Path
+
+import pytest
+from fake_site import EVIL, FakeSite
+
+ROOT = Path(__file__).parent.parent
+SOURCE = (ROOT / "userscript/autozf.user.js").read_text(encoding="utf-8")
+RAW = "https://raw.githubusercontent.com/kotekompotek/autoZF/main/userscript/autozf.user.js"
+SITE = "https://zombiefarm.top"
+
+
+def header(name):
+    return re.findall(rf"^// @{name}\s+(.+)$", SOURCE, re.MULTILINE)
+
+
+def test_header_allows_one_click_install_and_updates():
+    assert SOURCE.startswith("// ==UserScript==\n")
+    assert header("updateURL") == header("downloadURL") == [RAW]
+    assert header("match") == [f"{SITE}/*"] and header("grant") == ["none"]
+    assert not header("require") and not header("resource")
+    assert re.search(r"const VERSION = '(.+)'", SOURCE).group(1) == header("version")[0]
+    assert RAW in (ROOT / "README.md").read_text(encoding="utf-8")
+
+
+def test_changed_script_needs_a_higher_version():
+    spec = importlib.util.spec_from_file_location(
+        "check", ROOT / "tools/check_userscript_version.py"
+    )
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+    old, new = "// @version 1.9.0\n", "// @version 1.10.0\n"
+    assert check.problem(old, old) is None and check.problem(old, new) is None
+    assert check.problem(old, old + "1") and check.problem(new, old)
+
+
+def test_script_loads_nothing_from_elsewhere():
+    assert not re.search(r"\beval\(|new Function|innerHTML|insertAdjacentHTML|sendBeacon", SOURCE)
+    code = SOURCE.split("==/UserScript==")[1]
+    assert set(re.findall(r"https?://[\w.]+", code)) == {"https://github.com"}  # ссылка на справку
+
+
+def test_dig_spots_match_the_python_bot():
+    spots = json.loads(re.search(r"const DIG_SPOTS = (\{.*?\});\n", SOURCE).group(1))
+    data = json.loads((ROOT / "autozf/data/dig_spots.json").read_text(encoding="utf-8"))
+    assert spots == {name: places for name, places in data.items() if name != "_about"}
+
+
+@pytest.fixture(scope="module")
+def chromium():
+    sync = pytest.importorskip("playwright.sync_api")
+    with sync.sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        yield browser
+        browser.close()
+
+
+class Browser:
+    """Вкладки одного браузера, где скрипт уже установлен."""
+
+    def __init__(self, chromium, source, **options):
+        self.site, self.errors = FakeSite(), []
+        self.context = chromium.new_context(**options)
+        self.context.set_default_timeout(15_000)
+        self.context.route("**/*", self.site.handle)
+        # как @run-at document-idle: после разбора страницы
+        self.context.add_init_script(
+            f"addEventListener('DOMContentLoaded', () => {{ {source}\n }}, {{ once: true }});"
+        )
+
+    def open(self, path="/", allowed=True, **stored):
+        """Открыть вкладку. allowed: человек уже подтвердил, что поддержка ему разрешила."""
+        if allowed:
+            stored = {"autozf.allowed": True, **stored}
+        page = self.context.new_page()
+        page.on("pageerror", lambda error: self.errors.append(str(error)))
+        if stored:
+            page.goto(f"{SITE}/plain")
+            for key, value in stored.items():
+                page.evaluate("([k, v]) => localStorage.setItem(k, v)", [key, json.dumps(value)])
+        page.goto(SITE + path)
+        return page
+
+
+def busy_day():
+    """Все соседи и друзья сегодня уже обойдены: круг в тесте короче."""
+    from autozf.memory import game_day
+
+    users = [f"1.103.b{n}" for n in range(1, 11)] + ["1.103.20"]
+    return {"day": game_day(), "users": users, "digs": 0}
+
+
+@pytest.fixture
+def web(chromium):
+    made = []
+
+    def make(source=SOURCE, fast=True, **options):
+        if fast:
+            assert "const PACE = 500;" in source
+            source = source.replace("const PACE = 500;", "const PACE = 5;")
+        made.append(Browser(chromium, source, **options))
+        return made[-1]
+
+    yield make
+    for browser in made:
+        browser.context.close()
+        assert browser.errors == [] and browser.site.other == []  # только сайт игры
+
+
+def state(page):
+    return page.evaluate("JSON.parse(localStorage.getItem('autozf.state') || '{}')")
+
+
+def wait_state(page, condition):
+    page.wait_for_function(
+        f"(() => {{ const s = JSON.parse(localStorage.getItem('autozf.state') || '{{}}');"
+        f" return {condition}; }})()"
+    )
+
+
+def launch(page):
+    page.locator(".pill").click()
+    page.locator(".panel .big").click()
+
+
+def tab(page, name):
+    page.get_by_role("tab", name=name).click()
+
+
+def test_two_clicks_start_the_whole_farm(web):
+    browser = web()
+    page, site = browser.open(), browser.site
+    page.wait_for_timeout(300)
+    assert "/zombiesp/go" not in site.paths  # сам скрипт в игру не лезет
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert len(site.did("pick")) >= 2 and site.did("dig") and site.did("sell")
+    planted = [e for e in site.did("buy") if e["itemId"] == "P_1"]
+    assert len(planted) >= 3 and [e for e in site.did("buy") if e["itemId"] == "GROUND"]
+    assert site.did("gain") and site.did("remoteDig") and site.did("trick")
+    assert len([e for e in site.did("gameState") if e["user"].startswith("1.103.b")]) >= 10
+    assert {e["msg"] for e in site.did("sendFreeGifts")} == {""}  # подпись пустая
+    free = {e["itemId"] for e in site.did("remoteTrickTreating") + site.did("remoteNewYear")}
+    assert free == {"PACK_FREE", "CAKE_PACK_FREE1"}
+    assert any(o["item"] == "@FENCE" for o in site.objects)  # украшения не тронуты
+    page.wait_for_timeout(500)
+    assert not [p for p, _ in site.posts if p.endswith("/add")]  # заявки по умолчанию не шлём
+    assert "Ждёт следующего круга" in page.locator(".panel h2").inner_text()
+    stored = page.evaluate("JSON.stringify(localStorage)")
+    assert "SECRET" not in stored and "zf:" not in stored  # ключи игры никуда не пишутся
+    page.locator(".panel .big").click()
+    wait_state(page, "!s.active")
+    count = len(site.paths)
+    page.wait_for_timeout(500)
+    assert len(site.paths) == count and "Не запущен" in page.locator(".panel h2").inner_text()
+
+
+def test_digs_go_to_the_best_places_of_all_friends(web):
+    browser = web()
+    page, site = browser.open(), browser.site
+    launch(page)
+    wait_state(page, "s.cycles === 1")
+    moves = [e["action"] for e in site.events if e["action"] in ("remoteDig", "gameState")]
+    assert moves[: moves.index("remoteDig")].count("gameState") >= 12  # сначала смотрит всех
+    farm = next(i for i, e in enumerate(site.events) if e["action"] == "dig")
+    first = next(i for i, e in enumerate(site.events) if e.get("user", "").endswith(".b1"))
+    assert farm < first  # своя ферма раньше обхода
+    digs = len(site.did("remoteDig"))
+    today = page.evaluate("JSON.parse(localStorage.getItem('autozf.guests.1.103.777'))")
+    assert 0 < digs <= 100 and today["digs"] == digs and today["plan"] == {}
+    assert set(today["knock"].values()) == {0}  # места под ёлками были: повторно не ходим
+    stats = page.evaluate("JSON.parse(localStorage.getItem('autozf.digs.1.103.777'))")
+    assert stats["FENCE"]["tries"] == digs and stats["B_MILL"]["tries"] == 6
+
+
+def test_all_digs_go_to_the_twenty_best_farms(web):
+    browser = web()
+    site = browser.site
+    site.friends = list(range(1001, 1041))
+    site.rich = {f"1.103.{n}" for n in range(1021, 1041)}  # лучшие места у двадцати последних
+    page = browser.open()
+    launch(page)
+    wait_state(page, "s.cycles === 1")
+    assert len(site.dug) == 100 and set(site.dug) == site.rich
+
+
+def test_nothing_starts_until_support_permission_is_confirmed(web):
+    browser = web()
+    game = {"/play", "/zombiesp/go", "/zombiesp/items", "/profile"}
+    page = browser.open(allowed=False, **{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    agree = page.locator(".panel").get_by_role("button", name="Поддержка мне разрешила, запустить")
+    agree.wait_for()
+    page.get_by_role("button", name="Отмена").click()
+    tab(page, "Действия")
+    page.locator("[data-task=farm]").click()
+    agree.wait_for()
+    page.wait_for_timeout(300)
+    assert not game & set(browser.site.paths)
+    agree.click()
+    wait_state(page, "!s.active && s.log?.some((l) => l.text.startsWith('закончено'))")
+    assert browser.site.did("dig") and not browser.site.did("trick")  # сделано то, что просили
+    page.reload()
+    launch(page)
+    wait_state(page, "s.cycles === 1")  # второй раз не спрашивает
+
+
+def test_requests_keep_the_pace(web):
+    browser = web(fast=False)
+    page = browser.open()
+    page.evaluate(
+        "() => { window.times = []; const old = fetch;"
+        " window.fetch = (...a) => { times.push(Date.now()); return old(...a); }; }"
+    )
+    launch(page)
+    page.wait_for_function("times.length > 8")
+    times = page.evaluate("times")
+    assert min(b - a for a, b in pairwise(times)) >= 480
+
+
+def test_continues_after_reload_and_in_one_tab_only(web):
+    browser = web()
+    first = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(first)
+    wait_state(first, "s.cycles === 1")
+    first.goto(f"{SITE}/news")
+    wait_state(first, "s.cycles === 2")
+    second = browser.open("/wiki")
+    second.locator(".pill").click()
+    second.wait_for_function(
+        "document.querySelector('#autozf').shadowRoot.querySelector('.panel h2')"
+        ".textContent.startsWith('Ждёт')"
+    )
+    held = second.evaluate("navigator.locks.query().then((q) => [q.held.length, q.pending.length])")
+    assert held == [1, 1]
+    first.close()  # работу подхватывает оставшаяся вкладка
+    wait_state(second, "s.cycles === 3")
+    second.locator(".panel .big").click()
+    wait_state(second, "!s.active")
+
+
+def test_play_page_shows_progress_instead_of_the_game(web):
+    browser = web()
+    page = browser.open("/play", **{"autozf.guests.1.103.777": busy_day()})
+    assert page.locator("#game").is_visible() and not page.locator(".screen").is_visible()
+    launch(page)
+    wait_state(page, "s.cycles === 1")
+    assert page.locator("#game").count() == 0 and page.locator(".screen").is_visible()
+    page.evaluate("document.body.append(Object.assign(document.createElement('embed')))")
+    page.wait_for_function("document.body.children.length === 0")
+    page.locator(".close").click()
+    page.get_by_role("button", name="Остановить и играть самому").click()
+    page.locator("#game").wait_for()
+    assert not state(page)["active"] and not page.locator(".screen").is_visible()
+
+
+def test_other_window_is_explained_and_waited_out(web):
+    browser = web()
+    page, site = browser.open(**{"autozf.guests.1.103.777": busy_day()}), browser.site
+    real, site.event = site.event, lambda event: site.steal()  # ключ пропадает посреди круга
+    launch(page)
+    wait_state(page, "s.trouble === 'other' && s.nextAt - Date.now() > 13 * 60e3")
+    assert "Игра открыта в другом окне" in page.locator(".panel .note:not(.rules)").inner_text()
+    site.event = real
+    page.get_by_role("button", name="Продолжить сейчас").click()
+    wait_state(page, "s.cycles === 1 && !s.trouble")
+
+
+def test_asks_to_sign_in(web):
+    browser = web()
+    browser.site.logged_in = False
+    page = browser.open()
+    launch(page)
+    link = page.locator(".panel .note a")
+    link.wait_for()
+    assert link.get_attribute("href") == "/login"
+    assert page.locator("input[type=password]").count() == 0
+    assert "/zombiesp/go" not in browser.site.paths
+    browser.site.logged_in = True
+    page.reload()
+    wait_state(page, "s.cycles === 1")
+
+
+def test_switches_turn_actions_off(web):
+    browser = web()
+    names = (
+        "crops sellCrops plots workers hire bury upgrade build cook craft questGifts collections "
+    )
+    names += "wishlist takeGifts bonus freeGifts visits host answer palace accept invite"
+    page = browser.open(**{"autozf.settings": dict.fromkeys(names.split(), False)})
+    launch(page)
+    wait_state(page, "s.cycles === 1")
+    assert browser.site.events == [] and browser.site.posts == []
+    page.locator(".panel .big").click()
+    wait_state(page, "!s.active")
+    tab(page, "Что делать")
+    page.get_by_label("Продавать дешёвые украшения с поля").check()
+    page.get_by_label("Грядок не больше").fill("99999")
+    page.get_by_label("Грядок не больше").blur()
+    saved = page.evaluate("JSON.parse(localStorage.getItem('autozf.settings'))")
+    assert saved["sellJunk"] is True and saved["maxPlots"] == 500 and saved["crops"] is False
+    tab(page, "Главная")
+    page.locator(".panel .big").click()
+    wait_state(page, "s.cycles === 1")
+    assert [e.get("objId") for e in browser.site.events] == [4]  # продан только забор
+
+
+def test_guest_name_is_text_and_payers_come_first(web):
+    browser = web()
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    page.locator(".pill").click()
+    tab(page, "Действия")
+    page.locator("[data-task=guests]").click()
+    wait_state(page, "!s.active && s.log?.some((l) => l.text.startsWith('ответный стук'))")
+    assert not browser.site.did("dig") and len(browser.site.did("trick")) == 2
+    tab(page, "Гости")
+    names = page.locator(".guest a")
+    names.first.wait_for()
+    assert names.all_inner_texts() == [EVIL, "Аня"]
+    assert names.first.get_attribute("href") == "/players/8"
+    assert "5 зомбаксов" in page.locator(".guest").first.inner_text()
+    assert page.evaluate("window.hacked") is None and page.locator(".panel img").count() == 0
+
+
+def test_friend_requests_are_slow_and_never_repeated(web):
+    browser = web()
+    stored = {"autozf.settings": {"invite": True}, "autozf.guests.1.103.777": busy_day()}
+    page = browser.open(**stored, zfAsked=["13"])
+    launch(page)
+    wait_state(page, "s.log.some((l) => l.text.includes('отправлено заявок 1'))")
+    page.wait_for_timeout(1000)
+    sent = [(path.rsplit("/", 1)[1], data["id"][0]) for path, data in browser.site.posts]
+    assert sent[:2] == [("answer", "25"), ("add", "14")] and ("add", "13") not in sent
+    left = page.evaluate("JSON.parse(localStorage.getItem('autozf.friendNext')) - Date.now()")
+    assert left > 0  # следующая заявка не раньше чем через 6,5 с, в какой бы вкладке ни шла работа
+
+
+def test_old_browser_loop_records_are_adopted(web):
+    browser = web()
+    book = {
+        "1.103.8": {"name": "Боря", "days": {"d": 1}, "free": 1, "paid": 0, "gifts": 1, "cash": 0}
+    }
+    page = browser.open(zfBook=book, zfGuests=busy_day())
+    page.evaluate("localStorage.setItem('zfGiftMsg', 'привет')")
+    page.evaluate("localStorage.removeItem('autozf.schema')")
+    page.reload()
+    launch(page)
+    wait_state(page, "s.cycles === 1")
+    assert {e["msg"] for e in browser.site.did("sendFreeGifts")} == {"привет"}
+    assert not [e for e in browser.site.did("gameState") if ".b" in e["user"]]  # уже были сегодня
+    page.get_by_role("tab", name="Гости").click()
+    page.get_by_role("link", name="Аня").wait_for()
+    days = page.evaluate(
+        "JSON.parse(localStorage.getItem('autozf.book.1.103.777'))['1.103.8'].days"
+    )
+    assert "d" in days and len(days) == 2
+
+
+def test_stops_when_the_site_objects(web):
+    browser = web()
+    page = browser.open("/play", **{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1")
+    page.evaluate(
+        "() => { const box = document.createElement('div'); box.className = 'play-other';"
+        " box.innerHTML = '<h2 id=playclienth>Обнаружен сторонний скрипт</h2>';"
+        " document.body.append(box); }"
+    )
+    wait_state(page, "!s.active")
+    assert page.locator("#playclienth").is_visible() and not page.locator(".screen").is_visible()
+    assert "Остановлен сайтом" in page.locator(".panel h2").inner_text()
+    assert page.locator(".panel .big").is_disabled()
+
+
+def test_strict_site_policy_does_not_break_the_panel(web):
+    browser = web()
+    browser.site.csp = "default-src 'self'; script-src 'self'; style-src 'self'; worker-src 'none'"
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    page.locator(".panel h2", has_text="Ждёт следующего круга").wait_for()
+    assert page.locator(".panel .big").evaluate("e => getComputedStyle(e).fontSize") == "17px"
+    assert page.get_by_text("держите эту вкладку видимой").is_visible()
