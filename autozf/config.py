@@ -52,6 +52,7 @@ class Config:
     friends_per_minute: float = 10.0
     friend_actions_per_cycle: int = 10
     friend_pages_per_cycle: int = 3
+    other_window_wait: int = 900  # игру открыли в другом окне: столько секунд не мешать
     # гости
     visit_friends: bool = True
     visits_per_cycle: int = 10

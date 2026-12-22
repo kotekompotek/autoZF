@@ -12,6 +12,7 @@ from .auth import BASE_URL, AuthError
 from .client import RateLimiter
 
 PLAYERS_URL = f"{BASE_URL}/players?sort=id"
+NEWEST_URL = f"{BASE_URL}/players?sort=id-desc"  # недавно зарегистрировавшиеся первыми
 KINDS = {"add", "answer", "remove", "cancel"}  # remove = уже друг, cancel = заявка отправлена
 
 
@@ -82,6 +83,7 @@ class SyncResult:
     asked: set[str] = field(default_factory=set)
     added: int = 0
     accepted: int = 0
+    limited: bool = False  # сайт перестал принимать заявки
 
 
 class Friends:
@@ -136,6 +138,7 @@ class Friends:
                 elif form.kind == "add" and done < max_actions and form.player not in result.asked:
                     if SENT not in self._act(form):
                         result.next_url = url  # сайт не принял: видимо, лимит заявок, ждём
+                        result.limited = True
                         return result
                     result.asked.add(form.player)
                     result.added += 1

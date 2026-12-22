@@ -1028,6 +1028,18 @@ def knockers(state: State, me: str) -> list[str]:
     return list(dict.fromkeys(user for user in guests if user and user != me))
 
 
+def has_full_tree(farm: dict[str, Any], catalog: Catalog, me: str) -> bool:
+    """Есть ли в гостях пряничная ёлка, под которой нет места и нашего подарка."""
+    for obj in farm.get("gameObjects", []):
+        item = catalog.get(obj["item"])
+        guests = [guest.get("id") for guest in obj.get("users", [])]
+        places = item.get("placesCount", 0)
+        tree = item.get("type") == "newYearTree" and places > 0
+        if tree and len(guests) >= places and me not in guests:
+            return True
+    return False
+
+
 def plan_visit(
     farm: dict[str, Any],
     catalog: Catalog,

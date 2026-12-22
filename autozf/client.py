@@ -100,6 +100,11 @@ class GameClient:
             f"{root}{folder + '/' if folder else ''}{self._digests[path]}{name}"
         ).content
 
+    def use(self, auth: GameAuth) -> None:
+        """Сменить ключ входа: после нового входа на сайт старый не действует."""
+        self._auth = auth
+        self.reset()
+
     def reset(self) -> None:
         """Забыть сессию: следующий snapshot() начнёт её заново."""
         self._session_key = None

@@ -19,6 +19,7 @@ from autozf.planner import (
     achievement_bonus,
     coin_priced,
     free_gift_item,
+    has_full_tree,
     knockers,
     next_wakeup,
     plan,
@@ -1133,3 +1134,50 @@ def test_user_agent_is_browser_compatible_and_recognisable():
     agent = new_session().headers["User-Agent"]
     assert agent.startswith("Mozilla/5.0 (compatible; autoZF/") and "python" not in agent.lower()
     assert new_session("X").headers["User-Agent"] == "X"  # согласованная строка из config.toml
+
+
+def test_bot_returns_to_a_full_tree_later(monkeypatch):
+    server = FakeServer()
+    bot = make_bot(server, visit_friends=True, neighbours=["b1"])
+    monkeypatch.setattr("autozf.bot.has_full_tree", lambda *args: True)
+    bot.cycle()
+    before = len(server.events)
+    bot.cycle()
+    assert not [e for e in server.events[before:] if e["action"] == "gameState"]  # ещё рано
+    bot.memory.data["full"]["1.103.b1"] = 0
+    bot.cycle()
+    later = server.events[before:]
+    assert [e["user"] for e in later if e["action"] == "gameState"] == ["1.103.b1", "1.103.5"]
+    assert not [e for e in later if e["action"] == "remoteDig"]
+
+
+def test_full_tree_is_noticed():
+    catalog = Catalog([{"id": "ELKA", "type": "newYearTree", "placesCount": 1}])
+    full = {"gameObjects": [plot(1, "ELKA", users=[{"id": "u"}])]}
+    assert has_full_tree(full, catalog, "me") and not has_full_tree(full, catalog, "u")
+    assert not has_full_tree({"gameObjects": [plot(1, "ELKA")]}, catalog, "me")
+
+
+def test_run_waits_while_game_is_open_elsewhere_and_renews_login(monkeypatch):
+    errors = iter([ProtocolError("SERVER_OTHER_WINDOW"), ProtocolError("нет сессии")])
+    waits, logins = [], []
+
+    def cycle():
+        raise next(errors)
+
+    bot = make_bot(FakeServer())
+    bot.login = lambda: logins.append(1) or GameAuth("1.103.5", "new")
+    monkeypatch.setattr(bot, "cycle", cycle)
+    monkeypatch.setattr(bot, "rest", waits.append)
+    with pytest.raises((StopIteration, RuntimeError)):
+        bot.run()
+    assert waits == [900, 60] and logins == [1]
+
+
+def test_guest_table_puts_payers_first():
+    from autozf.cli import guest_table
+
+    free = {"name": "Аня", "days": {"1": 1, "2": 1}, "gifts": 2, "paid": 0, "cash": 0}
+    paid = {"name": "Боря", "days": {"1": 1}, "gifts": 10, "paid": 1, "cash": 5}
+    lines = guest_table({"1.103.7": free, "1.103.8": paid}).splitlines()
+    assert "Боря" in lines[1] and lines[1].endswith("/players/8") and "Аня" in lines[2]

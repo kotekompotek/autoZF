@@ -3,18 +3,20 @@ from __future__ import annotations
 import logging
 import time
 from collections import Counter
+from collections.abc import Callable
 from typing import Any
 
 import requests
 
-from .auth import AuthError
+from .auth import AuthError, GameAuth
 from .client import GameClient
 from .config import Config
-from .friends import Friends
+from .friends import NEWEST_URL, Friends
 from .layout import Layout
 from .memory import Memory
 from .needs import Needs
 from .planner import (
+    has_full_tree,
     knockers,
     next_wakeup,
     plan,
@@ -30,6 +32,9 @@ from .state import Catalog, State, ref
 
 log = logging.getLogger("autozf")
 Event = dict[str, Any]
+KNOCK_AGAIN = 3 * 3600  # через сколько секунд вернуться к ёлке, под которой не было места
+NEWEST_EVERY = 2 * 3600  # как часто первыми звать недавно зарегистрировавшихся
+LIMIT_PAUSE = 30 * 60  # пауза, когда сайт перестал принимать заявки в друзья
 
 
 class Bot:
@@ -41,9 +46,10 @@ class Bot:
         friends: Friends | None = None,
         memory: Memory | None = None,
         layout: Layout | None = None,
+        login: Callable[[], GameAuth] | None = None,
     ) -> None:
         self.client, self.catalog, self.config = client, catalog, config
-        self.layout = layout
+        self.layout, self.login = layout, login
         self.needs = Needs(catalog)
         self.friends, self.memory = friends, memory or Memory()
         self.wishes: dict[str, list[str]] = {}
@@ -146,15 +152,25 @@ class Bot:
             self.visit_all(state)
 
     def sync_friends(self) -> None:
-        data, config = self.memory.data, self.config
+        data, config, now = self.memory.data, self.config, time.time()
+        if now < data.get("friends_after", 0):
+            return
+        newest = now - data.get("newest_at", 0) > NEWEST_EVERY
         result = self.friends.sync(
-            data.get("players_url"),
+            NEWEST_URL if newest else data.get("players_url"),
             config.friend_actions_per_cycle,
             config.friend_pages_per_cycle,
             frozenset(data.get("asked", [])),
         )
         known = (set(data.get("friends", [])) | result.friends) - result.strangers
-        data.update(players_url=result.next_url, friends=sorted(known), asked=sorted(result.asked))
+        data.update(friends=sorted(known), asked=sorted(result.asked))
+        if newest:
+            data["newest_at"] = now
+        else:
+            data["players_url"] = result.next_url
+        if result.limited:
+            data["friends_after"] = now + LIMIT_PAUSE
+            log.info("друзья: сайт не принимает заявки, пауза %d мин", LIMIT_PAUSE // 60)
         self.memory.save()
         log.info(
             "друзья: принято %d, отправлено заявок %d, всего друзей известно %d",
@@ -172,7 +188,10 @@ class Bot:
         answered = today.setdefault("answered", [])
         came = [user for user in knockers(state, self.client.user) if user not in answered]
         todo = [user for user in users if user not in today["visited"]]
-        todo = list(dict.fromkeys([*came, *todo]))[: config.visits_per_cycle]
+        # под ёлкой не было места: хозяин соберёт пряники, зайдём ещё раз
+        full, now = today.setdefault("full", {}), time.time()
+        retry = [user for user, after in full.items() if after <= now]
+        todo = list(dict.fromkeys([*came, *todo, *retry]))[: config.visits_per_cycle]
         answered += [user for user in todo if user in came]
         total: Counter[str] = Counter()
         # сверх дневного лимита каждая копка тратит супер-лопату со склада
@@ -183,7 +202,10 @@ class Bot:
             again = user in today["visited"]
             if not again:
                 today["visited"].append(user)
+            full.pop(user, None)
             if farm is not None:
+                if has_full_tree(farm, self.catalog, self.client.user):
+                    full[user] = now + KNOCK_AGAIN
                 digs = 0 if again else min(config.digs_per_friend, limit - today["digs"])
                 done = frozenset(
                     str(gift.get("treeId") or gift.get("item", "")).removeprefix("@")
@@ -228,19 +250,47 @@ class Bot:
                 total["collection"],
             )
 
+    def rest(self, delay: float) -> None:
+        """Ждать следующего круга; паузу занимают заявки в друзья, на ферму они не влияют."""
+        end = time.monotonic() + delay
+        while (left := end - time.monotonic()) > 0:
+            busy = self.memory.data.get("friends_after", 0) > time.time()
+            if self.friends is None or not self.config.add_friends or busy or left < 90:
+                time.sleep(left)
+                return
+            try:
+                self.sync_friends()
+            except (requests.RequestException, AuthError) as exc:
+                log.error("друзья: %s", exc)
+                self.memory.data["friends_after"] = time.time() + 300
+            time.sleep(5)
+
     def run(self) -> None:
         failures = 0
         while True:
             try:
                 delay = next_wakeup(self.cycle(), self.config)
                 failures = 0
-            except (requests.RequestException, ProtocolError) as exc:
-                failures += 1
-                if failures >= 5:
-                    raise
-                # Долгая пауза: возможно, игра открыта в браузере, не отбираем сессию.
-                delay = min(300 * failures, 1800)
-                log.error("ошибка: %s", exc)
+            except (requests.RequestException, ProtocolError, AuthError) as exc:
                 self.client.reset()
-            log.info("следующий цикл через %d с", delay)
-            time.sleep(delay)
+                if "OTHER_WINDOW" in str(exc):
+                    delay = self.config.other_window_wait
+                    log.info("игра открыта в другом окне, не мешаю %d мин", delay // 60)
+                else:
+                    failures += 1
+                    if failures >= 10:
+                        raise
+                    delay = min(60 * failures, 1800)
+                    log.error("ошибка: %s", exc)
+                    self.sign_in_again()
+            log.info("следующий круг через %d с", delay)
+            self.rest(delay)
+
+    def sign_in_again(self) -> None:
+        """Сессия сайта могла истечь: взять свежий ключ или войти заново."""
+        if self.login is None:
+            return
+        try:
+            self.client.use(self.login())
+        except (requests.RequestException, AuthError) as exc:
+            log.error("вход: %s", exc)
