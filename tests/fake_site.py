@@ -73,6 +73,7 @@ class FakeSite:
         self.swaps, self.level, self.wishes = "", 3, {}
         self.gifts, self.levels = [], {}
         self.world = None  # своя карта, если нужна тесная ферма
+        self.cash, self.thief = 7, False  # thief: зомбаксы пропадают сами
         self.broken = 0  # столько раз справочник ответит ошибкой
         self.trees, self.packs, self.limit = [], [], 100  # что уже подарено; предел сервера
         self.coins, self.xp, self.storage = 1000, 40, {}
@@ -173,7 +174,7 @@ class FakeSite:
             reply = {"cmd": "ERR", "msg": "SERVER_OTHER_WINDOW"}
         elif body["type"] == "START":
             reply["state"] = {
-                "gameMoney": self.coins, "cashMoney": 7, "experience": self.xp, "level": self.level,
+                "gameMoney": self.coins, "cashMoney": self.cash, "experience": self.xp, "level": self.level,
                 "storageItems": [{"item": f"@{k}", "count": n} for k, n in self.storage.items()],
                 "remoteNewYear": self.trees, "remoteTrickTreating": self.packs,
                 "allMissions": self.missions, "gifts": self.gifts, "collectionItems": {},
@@ -222,6 +223,8 @@ class FakeSite:
                 self.packs.append({"item": pack, "user": self.here})
         elif action == "remoteNewYear":
             self.trees.append({"treeId": str(event["objId"]), "user": self.here})
+        if action == "sell" and self.thief:
+            self.cash -= 1
         if action == "move":
             target.update(x=event["x"], y=event["y"])
         if action == "applyGift":

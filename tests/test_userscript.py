@@ -109,6 +109,7 @@ def web(chromium):
         if fast:
             assert "const PACE = 500;" in source
             source = source.replace("const PACE = 500;", "const PACE = 5;")
+            source = source.replace("const PACK_TIME = 20000;", "const PACK_TIME = 400;")
         made.append(Browser(chromium, source, **options))
         return made[-1]
 
@@ -699,7 +700,32 @@ def test_plots_are_packed_to_make_room(web):
     ]
     assert len(taken) == len(set(taken))  # ничего не наложилось
     assert all(cells[(y // 2) * 64 + x // 2] for x, y in taken)  # и не вылезло за участок
-    assert any("переставил грядки плотнее" in line["text"] for line in state(page)["log"])
+    assert any("расставил ферму плотнее" in line["text"] for line in state(page)["log"])
+
+
+def test_buildings_move_too_when_plots_alone_do_not_help(web):
+    """Полоса 36×4, между всеми щели в 3 клетки. Впритык всё встаёт, только если сдвинуть и дом."""
+    house = {"id": "HOUSE", "type": "building", "name": "Дом", "moved": True, "objAnim": ["ground"]}
+    rock = {"id": "ROCK", "type": "stone", "name": "Камень", "moved": False, "objAnim": ["small"]}
+    browser = web(with_items(house, rock))
+    site = browser.site
+    cells = [int(y < 2 and x < 18) for y in range(64) for x in range(64)]
+    site.world = zlib.compress(struct.pack(">2i4096i", 64, 64, *cells))
+    others = [o for o in site.objects if o["item"] in ("@TREE", "@WG")]
+    spots = [(3, 0), (10, 0), (24, 0), (31, 0)]
+    island = [(40, 0)]  # эта грядка вне участка: её не трогаем
+    site.objects = others + [
+        site.obj(20 + n, "P_1", x, y, jobFinishTime=3_600_000)
+        for n, (x, y) in enumerate(spots + island)
+    ]
+    site.objects += [site.obj(40, "HOUSE", 17, 0), site.obj(41, "ROCK", 60, 60)]
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    moved = {e["objId"] for e in site.did("move")}
+    assert moved and not moved & {24, 41}  # чужой участок и камень на месте
+    inside = [o for o in site.objects if o["item"] in ("@P_1", "@HOUSE") and o["x"] < 36]
+    assert sorted(o["x"] for o in inside) == list(range(0, 36, 4))  # влезли ещё четыре
 
 
 def swap_with_form(number, give, want):
@@ -736,6 +762,17 @@ def test_trade_is_accepted_only_when_allowed(web, auto):
     launch(page)
     wait_state(page, "s.cycles === 1 && s.nextAt")
     assert [p for p, _ in site.posts if "obmen" in p] == (["/obmen/12/accept"] if auto else [])
+
+
+def test_never_pays_to_skip_and_stops_if_cash_drops(web):
+    sent = re.search(r"const ALLOWED = new Set\(\[(.*?)\]\)", SOURCE).group(1)
+    assert not re.search("skip|speed|buyPack|magic", sent)
+    browser = web()
+    browser.site.thief = True
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "!s.active && s.log.some((l) => l.text.startsWith('Зомбаксов стало меньше'))")
+    assert page.evaluate("localStorage['autozf.on']") == "false"
 
 
 def test_catalog_is_downloaded_once(web):

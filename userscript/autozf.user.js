@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.7.0
+// @version      1.8.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -21,7 +21,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.7.0';
+  const VERSION = '1.8.0';
   if (window.top !== window || document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -42,7 +42,7 @@
       ['crops', 'Собирать урожай и сажать', 'Сначала то, что просят задания, потом то, что даёт больше опыта.', true],
       ['sellCrops', 'Продавать лишний урожай', 'Нужное заданиям остаётся на складе.', true],
       ['plots', 'Докупать грядки', 'За монеты, рядом с имеющимися.', true],
-      ['pack', 'Переставлять грядки плотнее', 'Когда не хватает места новым грядкам, работникам или постройкам. Бесплатно, посевы сохраняются. Остальное скрипт не двигает.', true],
+      ['pack', 'Самому расставлять ферму плотнее', 'Когда не хватает места новым грядкам, работникам или постройкам. Двигает грядки, работников, постройки и украшения: бесплатно, посевы сохраняются.', true],
       ['maxPlots', 'Грядок не больше', '', 200, { min: 1, max: 500 }],
       ['reserve', 'Не тратить последние монеты', 'Столько монет всегда останется.', 0, { min: 0, max: 1e9 }],
     ]],
@@ -244,7 +244,10 @@
     return js;
   }
   const isFree = (i) => !!i && !i.buyCash && !i.buyCoins && !i.buyReal && !i.originalBuyReal && !i.disabled;
+  // Отправляем только это. Пропуска заданий и ожидания за зомбаксы (skipTask, skipWait, speedup) здесь нет и быть не должно.
+  const ALLOWED = new Set(['add', 'applyGift', 'applyNewYearGift', 'bury', 'buy', 'collect', 'cook', 'craft', 'dig', 'gain', 'gameState', 'getInfo', 'move', 'pick', 'play', 'remoteDig', 'remoteFertilizeFruitTree', 'remoteNewYear', 'remoteTrickTreating', 'sell', 'sendFreeGifts', 'sendGift', 'start', 'trick', 'upgrade']);
   function harmless(e) { // последняя проверка перед отправкой: ничего за зомбаксы
+    if (!ALLOWED.has(e.action)) return false;
     const i = IT[bare(e.itemId || '')];
     if (e.action === 'buy') return !!i && i.buyCoins > 0 && !i.buyCash && !i.buyReal;
     if (e.action === 'remoteNewYear' || e.action === 'remoteTrickTreating') return isFree(i);
@@ -260,6 +263,7 @@
     return out;
   }
   const goTo = (u) => act([{ type: 'gameState', action: 'gameState', locationId: 'main', user: u, objId: null, travelId: null }]);
+  let cashKey = null; // в какой сессии последний раз считали зомбаксы
   async function restart() {
     const start = async () => {
       const r = await go({ type: 'START', clientTime: now(), serverTime: Date.now(), lang: 'ru' });
@@ -268,7 +272,13 @@
       home = ((r.params.event.location || {}).id || 'main') === 'main';
     };
     const was = S ? knockCount() : {};
+    const cash = S && S.cashMoney;
     await start();
+    if (key === cashKey && S.cashMoney < cash) { // та же сессия, человек в игру не заходил: значит, потратил скрипт
+      store.set('on', false);
+      say('Зомбаксов стало меньше: было ' + cash + ', стало ' + S.cashMoney + '. Останавливаюсь, такого быть не должно. Напишите автору.', true);
+    }
+    cashKey = key;
     if (!home) { await goTo(user); await start(); } // игру закрыли на другом острове
     const me = { level: S.level, xp: S.experience, coins: S.gameMoney };
     if (!shared.base || shared.base.user !== user) shared.base = { ...me, user, at: Date.now() };
@@ -688,8 +698,8 @@
     shared.mode = { name, why };
     publish();
   }
-  // Уплотнение. Деревья и камни в игре не двигаются, грядки двигаются бесплатно. Стоят они вразброс, и свободные клетки
-  // пропадают в щелях. Сдвигаем все грядки к одному краю (направление подбираем), каждый ход — на свободное место.
+  // Уплотнение. Деревья и камни в игре не двигаются, остальное двигается бесплатно. Свободные клетки пропадают в щелях,
+  // поэтому подбираем места всему подвижному сразу: сначала крупному, потом заполняем остаток грядками.
   const isPlot = (o) => ['seed', 'slag', 'ground'].includes(T(o));
   function roomless() { // чему сейчас не хватает места: предметы, на которые есть деньги
     const list = [], money = S.gameMoney - settings.reserve, at = G.find(isPlot);
@@ -705,60 +715,122 @@
     if (on('build')) for (const t of openTasks('buy')) if (t.items.length <= 5) for (const x of t.items) if (['building', 'decoration'].includes((IT[x] || {}).type) && x !== 'D_FLOWER1' && canBuy(IT[x], money)) { list.push(x); break; }
     return list.slice(0, 4);
   }
+  // Планировщик места. land: клетки N×N, 1 — можно ставить (деревья, камни и чужие участки уже вычтены, всё подвижное нет).
+  // things: { id, x, y, w, h } в клетках; wants: { w, h }, чему освободить место. Возвращает ходы, каждый на свободное место.
+  async function planLayout({ N, land, things, wants, P, Q, time, rest }) {
+    const every = (a, x, y, w, h) => { if (x < 0 || y < 0 || x + w > N || y + h > N) return false; for (let i = x; i < x + w; i++) for (let j = y, k = i * N + y; j < y + h; j++, k++) if (!a[k]) return false; return true; };
+    const paint = (a, x, y, w, h, v) => { for (let i = x; i < x + w; i++) for (let j = y; j < y + h; j++) a[i * N + j] = v; };
+    const lists = {}, list = (w, h) => lists[w + 'x' + h] || (lists[w + 'x' + h] = (() => { const l = []; for (let x = 0; x < N; x++) for (let y = 0; y < N; y++) if (every(land, x, y, w, h)) l.push([x, y]); return l; })());
+    const plots = things.filter((t) => t.plot), big = things.filter((t) => !t.plot), pick = (l) => l[Math.floor(Math.random() * l.length)];
+    const orders = Array.from({ length: 8 }, (_, i) => { const a = i * Math.PI / 4 + 0.1; return list(P, Q).slice().sort((p, q) => Math.cos(a) * (p[0] - q[0]) + Math.sin(a) * (p[1] - q[1])); });
+    const fill = (at, k) => { // сколько грядок влезет вокруг такой расстановки крупного
+      const f = land.slice(), out = [];
+      for (const b of at) paint(f, b.x, b.y, b.w, b.h, 0);
+      for (const p of orders[k]) if (every(f, p[0], p[1], P, Q)) { paint(f, p[0], p[1], P, Q, 0); out.push(p); }
+      return out;
+    };
+    const clash = (at, i) => at.some((b, j) => j !== i && at[i].x < b.x + b.w && b.x < at[i].x + at[i].w && at[i].y < b.y + b.h && b.y < at[i].y + at[i].h);
+    // 1. Укладка: отжиг по местам крупного, грядки заполняют остальное
+    const start = big.map((b) => ({ ...b }));
+    let fits = 0;
+    for (const w of wants) { const l = list(w.w, w.h); for (let t = 0; t < 400 && l.length; t++) { const p = pick(l); start.push({ id: null, x: p[0], y: p[1], w: w.w, h: w.h }); if (!clash(start, start.length - 1)) { fits++; break; } start.pop(); } }
+    const cost = (at) => at.reduce((a, b, i) => a + (i < big.length && (b.x !== big[i].x || b.y !== big[i].y) ? 0.15 : 0), 0); // без нужды крупное не трогаем
+    const rate = (at) => { let top = null; for (let k = 0; k < 2; k++) { const o = fill(at, Math.floor(Math.random() * 8)); if (!top || o.length > top.length) top = o; } return { at, spots: top, v: top.length - cost(at) }; };
+    let cur = rate(start);
+    const good = [cur], t0 = Date.now();
+    for (let n = 0; Date.now() - t0 < time && start.length; n++) {
+      if (n % 25 === 24) await rest();
+      const at = cur.at.map((b) => ({ ...b })), i = Math.floor(Math.random() * at.length), b = at[i];
+      if (Math.random() < 0.5) { b.x += Math.floor(Math.random() * 7) - 3; b.y += Math.floor(Math.random() * 7) - 3; } else { const p = pick(list(b.w, b.h)); if (!p) continue; b.x = p[0]; b.y = p[1]; }
+      if (!every(land, b.x, b.y, b.w, b.h) || clash(at, i)) continue;
+      const next = rate(at), heat = 1.5 * (1 - (Date.now() - t0) / time) + 0.05;
+      if (next.v >= cur.v || Math.random() < Math.exp((next.v - cur.v) / heat)) { cur = next; if (cur.v > good[good.length - 1].v) good.push(cur); }
+    }
+    // 2. Ходы: от лучшей укладки к худшей, пока для какой-нибудь не найдётся цепочка
+    const route = (goal) => {
+      const free = land.slice(), own = new Int32Array(N * N), items = things.map((t) => ({ ...t })), byId = new Map(items.map((t) => [t.id, t])), moves = [];
+      for (const t of items) { paint(free, t.x, t.y, t.w, t.h, 0); paint(own, t.x, t.y, t.w, t.h, t.id); }
+      const lift = (t) => { paint(free, t.x, t.y, t.w, t.h, 1); paint(own, t.x, t.y, t.w, t.h, 0); }, drop = (t) => { paint(free, t.x, t.y, t.w, t.h, 0); paint(own, t.x, t.y, t.w, t.h, t.id); };
+      const go = (t, x, y) => { lift(t); const ok = every(free, x, y, t.w, t.h); if (ok) { t.x = x; t.y = y; moves.push([t.id, x, y]); } drop(t); return ok; };
+      const aim = new Map();
+      goal.at.forEach((b) => { if (b.id !== null) aim.set(b.id, [b.x, b.y]); });
+      const pairs = [], small = items.filter((t) => t.plot), taken = new Set();
+      small.forEach((t) => goal.spots.forEach((s, j) => pairs.push([Math.abs(t.x - s[0]) + Math.abs(t.y - s[1]), t.id, j])));
+      pairs.sort((a, b) => a[0] - b[0]);
+      for (const [, id, j] of pairs) if (!aim.has(id) && !taken.has(j)) { aim.set(id, goal.spots[j]); taken.add(j); }
+      if (aim.size < items.length) return null; // грядок стало бы меньше
+      const waiting = () => items.filter((t) => aim.get(t.id)[0] !== t.x || aim.get(t.id)[1] !== t.y);
+      const inside = (x, y, a) => x < a[0] + a[2] && a[0] < x + P && y < a[1] + a[3] && a[1] < y + Q;
+      const park = (t, zone) => { const g = aim.get(t.id); if (!inside(g[0], g[1], zone) && go(t, g[0], g[1])) return true; for (let k = goal.spots.length - 1; k >= 0; k--) { const s = goal.spots[k]; if (!inside(s[0], s[1], zone) && go(t, s[0], s[1])) return true; } for (const s of list(P, Q)) if (!inside(s[0], s[1], zone) && go(t, s[0], s[1])) return true; return false; };
+      const clear = (t) => { // убрать с дороги грядки, которые стоят на месте цели
+        const g = aim.get(t.id), zone = [g[0], g[1], t.w, t.h], ids = new Set();
+        for (let i = zone[0]; i < zone[0] + t.w; i++) for (let j = zone[1]; j < zone[1] + t.h; j++) { const o = own[i * N + j]; if (o && o !== t.id) ids.add(o); }
+        let all = true;
+        for (const id of ids) { const o = byId.get(id); if (!o.plot || !park(o, zone)) all = false; }
+        return all && go(t, g[0], g[1]);
+      };
+      for (let turn = 0; turn < 60 && moves.length < 700; turn++) {
+        let did = false;
+        for (const t of waiting().sort((a, b) => b.w * b.h - a.w * a.h)) if (go(t, ...aim.get(t.id))) did = true;
+        const left = waiting();
+        if (!left.length) break;
+        if (did) continue;
+        const heavy = left.filter((t) => !t.plot), queue = heavy.length ? heavy.sort(() => Math.random() - 0.5) : left.slice().sort(() => Math.random() - 0.5);
+        if (!queue.some(clear) && turn > 40) break;
+      }
+      if (waiting().some((t) => !t.plot)) return null; // постройка застряла на полдороге: такой план не годится
+      for (const b of goal.at) if (b.id === null) { if (!every(free, b.x, b.y, b.w, b.h)) return null; paint(free, b.x, b.y, b.w, b.h, 0); }
+      let holes = 0;
+      for (const s of [...goal.spots, ...list(P, Q)]) if (every(free, s[0], s[1], P, Q)) { paint(free, s[0], s[1], P, Q, 0); holes++; }
+      const last = new Map(); moves.forEach((m, i) => last.set(m[0], i));
+      return { moves, holes, fits, left: waiting().length, moved: last.size };
+    };
+    let best = null;
+    for (const goal of good.reverse().slice(0, 40)) {
+      if (best && goal.spots.length - plots.length <= best.holes) break;
+      for (let t = 0; t < 4; t++) { await rest(); const r = route(goal); if (r && (!best || r.holes > best.holes)) best = r; }
+      if (Date.now() - t0 > time * 2) break;
+    }
+    return best && { ...best, dream: good.reduce((a, g) => Math.max(a, g.spots.length), 0) - plots.length };
+  }
+  const PACK_TIME = 20000; // сколько искать укладку, мс
+  const FIXED = ['bridge', 'pier', 'metroEnter', 'metroExit']; // к дорогам между участками не притрагиваемся
+  const canMove = (o) => isPlot(o) || ((IT[bare(o.item)] || {}).moved === true && !FIXED.includes(T(o)));
   async function repack() { // возвращает то, под что освобождено место
     const plots = G.filter(isPlot), N = 128, size = IT.GROUND && SOC[IT.GROUND.objAnim[0]];
-    if (!on('pack') || !home || !size || size[0] || size[1] || plots.length < 4 || G.some((o) => !rectOf(o)) || plots.some((o) => o.rotate)) return [];
-    const P = size[2], Q = size[3], ids = roomless(), tight = [], at = plots[0];
+    if (!on('pack') || !home || !size || plots.length < 4 || G.some((o) => !rectOf(o))) return [];
+    const ids = roomless(), tight = [], at = plots[0], sizeOf = (id) => SOC[((IT[id] || {}).objAnim || [])[0]];
     for (const id of ids) { const s = nearSpot(id, at.x, at.y, tight); if (s) tight.push({ item: '@' + id, x: s[0], y: s[1] }); }
     const crowded = tight.length < ids.length, full = on('plots') && plots.length < settings.maxPlots && !nearSpot('GROUND', at.x, at.y, tight);
     if (!crowded && !full) return [];
-    const last = store.get('packed.' + user, { at: 0, key: '' }), key = ids.join() + '|' + G.filter((o) => !isPlot(o)).length; // с прошлого раза ничего не изменилось: второй раз не выиграем
-    if (last.key === key && Date.now() - last.at < 864e5) return [];
-    keep('packed', { at: Date.now(), key });
-    doing('Ищет место на ферме');
-    const base = new Int32Array(N * N).fill(-1);
-    for (let x = 0; x < N; x++) for (let y = 0; y < N; y++) if ((MAP[y >> 1] || [])[x >> 1] === 1) base[x * N + y] = 0;
-    for (const o of G) { const [x, y, w, h] = rectOf(o), v = isPlot(o) ? o.id : -1; for (let i = Math.max(0, x); i < Math.min(N, x + w); i++) for (let j = Math.max(0, y); j < Math.min(N, y + h); j++) base[i * N + j] = v; }
-    const every = (x, y, w, h, test) => { if (x < 0 || y < 0 || x + w > N || y + h > N) return false; for (let i = x; i < x + w; i++) for (let j = y; j < y + h; j++) if (!test(i * N + j)) return false; return true; };
-    const paint = (a, x, y, w, h, v) => { for (let i = x; i < x + w; i++) for (let j = y; j < y + h; j++) a[i * N + j] = v; };
-    const spots = [];
-    for (let x = 0; x < N; x++) for (let y = 0; y < N; y++) if (every(x, y, P, Q, (k) => base[k] >= 0)) spots.push([x, y]);
-    const areas = ids.map((id) => { const c = SOC[(IT[id].objAnim || [])[0]], list = []; if (c) for (let x = 0; x < N; x++) for (let y = 0; y < N; y++) if (every(x, y, c[2], c[3], (k) => base[k] >= 0)) list.push([x, y, c[2], c[3]]); return list; });
-    let best = null;
-    for (let turn = 0; turn < 90 && alive(); turn++) {
-      if (turn % 5 === 4) await nap(1); // не подвешивать страницу
-      const a = base.slice(), ban = new Uint8Array(N * N), angle = Math.random() * 2 * Math.PI, far = (p) => Math.cos(angle) * p[0] + Math.sin(angle) * p[1];
-      let fits = 0;
-      for (const list of areas) for (let t = 0; t < 40 && list.length; t++) {
-        const z = list[Math.floor(Math.random() * list.length)];
-        if (every(...z, (k) => !ban[k])) { paint(ban, ...z, 1); fits++; break; }
-      }
-      const order = spots.filter((p) => every(p[0], p[1], P, Q, (k) => !ban[k])).sort((p, q) => far(p) - far(q));
-      const moved = plots.map((o) => ({ id: o.id, x: o.x, y: o.y })), moves = [], inBan = (p) => !every(p.x, p.y, P, Q, (k) => !ban[k]);
-      for (let round = 0; round < 6; round++) {
-        const had = moves.length;
-        for (const p of moved.slice().sort((u, v) => far([u.x, u.y]) - far([v.x, v.y]))) {
-          const limit = inBan(p) ? Infinity : far([p.x, p.y]) - 0.01, to = order.find((c) => far(c) >= limit || every(c[0], c[1], P, Q, (k) => a[k] === 0 || a[k] === p.id));
-          if (!to || far(to) >= limit) continue;
-          paint(a, p.x, p.y, P, Q, 0); paint(a, to[0], to[1], P, Q, p.id);
-          p.x = to[0]; p.y = to[1]; moves.push([p.id, to[0], to[1]]);
-        }
-        if (moves.length === had) break;
-      }
-      if (moved.some(inBan)) continue;
-      let holes = 0;
-      for (const c of order) if (every(c[0], c[1], P, Q, (k) => a[k] === 0)) { paint(a, c[0], c[1], P, Q, -2); holes++; }
-      const score = fits * 1000 + holes * 10 - moves.length / 50;
-      if (moves.length <= 400 && (!best || score > best.score)) best = { score, fits, holes, moves };
+    // повторяем, когда место понадобилось чему-то новому, а просто ради грядок не чаще раза в 12 часов: деревья рубят понемногу
+    const last = store.get('packed.' + user, { at: 0, ids: '' }), hours = (Date.now() - last.at) / 36e5;
+    if (hours < (crowded && ids.join() !== last.ids ? 0.5 : 12)) return [];
+    keep('packed', { at: Date.now(), ids: ids.join() });
+    doing('Ищет, как расставить ферму плотнее');
+    const land = new Uint8Array(N * N), things = [], home1 = (o) => { const [x, y, w, h] = rectOf(o); for (let i = x; i < x + w; i++) for (let j = y; j < y + h; j++) if ((MAP[j >> 1] || [])[i >> 1] !== 1) return false; return true; };
+    for (let x = 0; x < N; x++) for (let y = 0; y < N; y++) land[x * N + y] = (MAP[y >> 1] || [])[x >> 1] === 1 ? 1 : 0;
+    for (const o of G) {
+      const [x, y, w, h] = rectOf(o);
+      if (canMove(o) && home1(o)) things.push({ id: o.id, x, y, w, h, plot: isPlot(o) });
+      else for (let i = Math.max(0, x); i < Math.min(N, x + w); i++) for (let j = Math.max(0, y); j < Math.min(N, y + h); j++) land[i * N + j] = 0;
     }
-    if (!best || (best.fits <= tight.length && best.holes < 3)) return []; // выигрыша нет
-    if (!store.get('layout.' + user)) keep('layout', { at: Date.now(), plots: plots.map((o) => [o.id, o.x, o.y]) }); // первая расстановка, чтобы можно было вернуть
-    doing('Переставляет грядки');
-    await act(best.moves.map(([objId, x, y]) => item('move', { objId, x, y, locationId: 'main', rotate: 0 })));
+    const wants = ids.filter(sizeOf).map((id) => ({ w: sizeOf(id)[2], h: sizeOf(id)[3] }));
+    let plan = null;
+    for (let turn = 0; turn < 3 && alive(); turn++) { // поиск случайный: берём лучший из трёх
+      const p = await planLayout({ N, land, things, wants, P: size[2], Q: size[3], time: PACK_TIME, rest: () => nap(0) });
+      if (p && (!plan || p.holes > plan.holes)) plan = p;
+    }
+    if (!plan || !alive() || (plan.fits <= tight.length && plan.holes < 3)) return []; // выигрыша нет
+    const shift = new Map(G.map((o) => { const c = rectOf(o); return [o.id, [c[0] - o.x, c[1] - o.y, o.rotate || 0]]; }));
+    const moves = plan.moves.map(([id, x, y]) => [id, x - shift.get(id)[0], y - shift.get(id)[1], shift.get(id)[2]]);
+    if (!store.get('layout.' + user)) keep('layout', { at: Date.now(), all: G.filter(canMove).map((o) => [o.id, o.x, o.y]) }); // первая расстановка, чтобы можно было вернуть
+    doing('Переставляет ферму');
+    await act(moves.map(([objId, x, y, rotate]) => item('move', { objId, x, y, locationId: 'main', rotate })));
     await restart();
-    const goal = new Map(best.moves.map(([id, x, y]) => [id, [x, y]])), done = G.filter((o) => goal.has(o.id) && o.x === goal.get(o.id)[0] && o.y === goal.get(o.id)[1]).length;
-    say('переставил грядки плотнее: ' + done + ' из ' + goal.size + ', появилось мест под грядки: ' + best.holes + (best.fits ? ', отведено место: ' + ids.slice(0, best.fits).map(nm).join(', ') : ''), done < goal.size);
-    return best.fits === ids.length ? ids : [];
+    const goal = new Map(moves.map((m) => [m[0], m])), done = G.filter((o) => goal.has(o.id) && o.x === goal.get(o.id)[1] && o.y === goal.get(o.id)[2]).length;
+    say('расставил ферму плотнее: передвинуто ' + done + ' из ' + goal.size + ', появилось мест под грядки: ' + plan.holes + (ids.length && plan.fits === ids.length ? ', отведено место: ' + ids.map(nm).join(', ') : ''), done < goal.size);
+    return plan.fits === ids.length ? ids : [];
   }
   async function field() { // своя ферма: всё, что включено в настройках
     await restart();
