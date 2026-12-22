@@ -71,6 +71,7 @@ class FakeSite:
         self.key, self.keys, self.events, self.posts, self.paths, self.other = 1, 0, [], [], [], []
         self.dug, self.missions, self.talk, self.news = [], [], [], ""
         self.swaps, self.level, self.wishes = "", 3, {}
+        self.gifts, self.levels = [], {}
         self.broken = 0  # столько раз справочник ответит ошибкой
         self.trees, self.packs, self.limit = [], [], 100  # что уже подарено; предел сервера
         self.coins, self.xp, self.storage = 1000, 40, {}
@@ -172,7 +173,7 @@ class FakeSite:
                 "gameMoney": self.coins, "cashMoney": 7, "experience": self.xp, "level": self.level,
                 "storageItems": [{"item": f"@{k}", "count": n} for k, n in self.storage.items()],
                 "remoteNewYear": self.trees, "remoteTrickTreating": self.packs,
-                "allMissions": self.missions, "gifts": [], "collectionItems": {},
+                "allMissions": self.missions, "gifts": self.gifts, "collectionItems": {},
             }  # fmt: skip
             place = {"location": {"id": "main"}, "gameObjects": self.objects}
             reply["params"] = {"event": place}
@@ -190,6 +191,7 @@ class FakeSite:
                 {
                     "id": u,
                     "name": self.names.get(u, "друг"),
+                    "level": self.levels.get(u, 1),
                     "liteGameState": {"wishlist": self.wishes.get(u, [])},
                 }
                 for u in event["players"]
@@ -217,6 +219,8 @@ class FakeSite:
                 self.packs.append({"item": pack, "user": self.here})
         elif action == "remoteNewYear":
             self.trees.append({"treeId": str(event["objId"]), "user": self.here})
+        if action == "applyGift":
+            self.gifts = [g for g in self.gifts if g["id"] != event["gift"]["id"]]
         if action == "sendGift":
             self.storage["GIFT"] -= 1
         if action == "dig":

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.5.1
+// @version      1.6.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -21,7 +21,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.5.1';
+  const VERSION = '1.6.0';
   if (window.top !== window || document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -76,13 +76,14 @@
       ['boxes', 'Открывать у них сундуки', '', true],
       ['digs', 'Копать клады', 'До 5 у каждого друга, до 100 в день.', true],
       ['shovels', 'Тратить суперлопаты', 'Те, что лежат на складе, когда бесплатные копки кончились.', true],
+      ['order', 'К кому идти раньше', 'Бесплатных стуков на всех не хватает, поэтому порядок важен. Кого сегодня уже обошли, скрипт помнит.', 'guests', { options: { guests: 'К тем, кто стучит к вам', level: 'По уровню, с самого высокого' } }],
       ['treats', 'Стучать в праздничные постройки и ёлки', 'Весь день, пока сервер принимает бесплатные подарки. Сначала к тем, кто стучит к вам.', true],
       ['besedka', 'Отвечать на просьбы в Беседке', 'Друзьям: постучать, удобрить деревья, подарить то, что просят, если это бесплатно. Записей и комментариев скрипт не пишет.', true],
       ['fertilize', 'Удобрять плодовые деревья', '', true],
     ]],
     ['Гости у вас', [
       ['host', 'Принимать подарки гостей', 'И записывать, кто приходил, на вкладку «Гости».', true],
-      ['answer', 'Заходить в ответ', 'И класть гостю бесплатный подарок.', true],
+      ['answer', 'Заходить в ответ', 'К гостям и к тем, кто зовёт в подписи к подарку: «ёлка», «дворец», «стук», «в гости». И класть бесплатный подарок.', true],
       ['palace', 'Улучшать праздничный дворец', 'За подарки гостей.', true],
     ]],
     ['Друзья', [
@@ -94,10 +95,19 @@
       ['junkPrice', 'Дешёвым считать украшение до, монет', '', 1500, { min: 1, max: 100000 }],
     ]],
   ];
+  // Заготовки: что включено, остальное выключается. all: рекомендуемое, а то, что человек включил сам, остаётся.
+  const PRESETS = {
+    all: ['Всё рекомендуемое', 'Ферма, задания, друзья и подарки.', null],
+    knock: ['Только ходить и стучать', 'Принимать подарки, отвечать на стуки и приглашения, обходить друзей по уровню и стучать бесплатными подарками.', ['takeGifts', 'host', 'answer', 'visits', 'treats', 'besedka'], { order: 'level' }],
+    farm: ['Только своя ферма', 'Урожай, работники, постройки и задания. К друзьям не ходит.', ['crops', 'sellCrops', 'plots', 'workers', 'hire', 'bury', 'upgrade', 'build', 'cook', 'craft', 'questGifts', 'collections', 'wishlist', 'takeGifts', 'bonus', 'host', 'palace']],
+    loot: ['Только клады и сундуки', 'Обходить друзей ради добычи.', ['visits', 'boxes', 'digs', 'shovels', 'takeGifts', 'bonus']],
+    thrift: ['Не тратить монеты', 'Всё рекомендуемое, кроме покупок. Семена сажать продолжит.', ['crops', 'sellCrops', 'workers', 'bury', 'cook', 'questGifts', 'collections', 'trades', 'wishlist', 'takeGifts', 'bonus', 'freeGifts', 'promo', 'visits', 'boxes', 'digs', 'shovels', 'treats', 'besedka', 'fertilize', 'host', 'answer', 'palace', 'accept']],
+  };
   const DEFAULTS = Object.fromEntries(GROUPS.flatMap(([, list]) => list.map(([name, , , usual]) => [name, usual])));
   const LIMITS = Object.fromEntries(GROUPS.flatMap(([, list]) => list.map(([name, , , , extra]) => [name, extra || {}])));
   function cleaned(name, value) { // значение нужного вида и в пределах, иначе обычное
-    if (name === 'mode') return value === 'auto' || value in MODES ? value : 'auto';
+    const options = LIMITS[name].options;
+    if (options) return Object.hasOwn(options, value) ? value : DEFAULTS[name];
     const usual = DEFAULTS[name], { min, max } = LIMITS[name];
     if (typeof usual === 'boolean') return typeof value === 'boolean' ? value : usual;
     if (typeof usual === 'string') return String(value ?? '').slice(0, max);
@@ -663,6 +673,7 @@
     return goals.filter((g) => g.first || g.hours <= 48).sort((a, b) => !!b.first - !!a.first || a.lack - b.lack)[0]; // ради далёкой цели всё остальное не бросаем
   }
   function pickMode() {
+    if (settings.mode === 'auto' && !['crops', 'plots', 'hire', 'upgrade', 'build', 'trader', 'digs'].some((k) => settings[k])) { shared.mode = null; return; } // выбирать не из чего
     let name = settings.mode, why = 'выбран вами';
     if (name === 'auto') {
       const goal = coinGoal(), lack = Object.entries(missingParts()).sort((a, b) => a[1] - b[1]);
@@ -701,6 +712,7 @@
     }
     if (on('cook')) ev.push(...cooks());
     if (on('collections')) for (const [id, n] of Object.entries(collectionPlan())) ev.push(item('collect', { itemId: id, count: n }));
+    if (on('answer')) invited(S.gifts || []);
     if ((S.gifts || []).length && on('takeGifts')) say('принял подарков из окна подарков: ' + S.gifts.length);
     if (reap.length) { await take(await act(reap)); await restart(); }
     tally('crops'); step = 'works';
@@ -722,7 +734,7 @@
 
     let budget = S.gameMoney - settings.reserve, planted = 0;
     pickMode();
-    const saving = shared.mode.name === 'coins';
+    const saving = !!shared.mode && shared.mode.name === 'coins';
     const tasks = pickTasks(), buy = [], sownNow = {};
     if (on('crops')) for (const o of G.filter((x) => x.item === '@GROUND')) {
       const seed = chooseSeed(budget, tasks);
@@ -756,8 +768,10 @@
       if (spot) { buy.push(item('buy', { objId: nextId++, itemId: TRADER, x: spot[0], y: spot[1] })); placed.push({ item: '@' + TRADER, x: spot[0], y: spot[1] }); budget -= TRADER_PRICE; }
       else { traderWait = Date.now() + 36e5; say('На Торговца монет хватает, но для него нет места: освободите клетки рядом с грядками.', true); }
     }
+    const purse = budget; // работник стоит тысячу, а без его брёвен и камней стоит вся стройка: нанимаем и в режиме «Монеты»
     if (saving) budget = 0; // грядки и семена окупаются за часы, остальное подождёт
-    const hire = !on('hire') || buy.some((e) => e.itemId === 'D_FLOWER1') ? null : hirePlan(budget, placed, nextId);
+    const hire = !on('hire') || buy.some((e) => e.itemId === 'D_FLOWER1') ? null : hirePlan(purse, placed, nextId);
+    if (hire && !saving) budget -= IT[hire.itemId].buyCoins;
     if (hire) buy.push(hire);
     // одно улучшение постройки за цикл, если всё есть на складе и запас под задания цел (plan_upgrade)
     const have = Object.fromEntries(S.storageItems.map((x) => [bare(x.item), x.count]));
@@ -1007,7 +1021,8 @@
       const n = p.k.filter((kind) => !gave(u, kind) && quota(kind, guest ? 0 : RESERVE) > 0).length + (p.again <= Date.now() && quota('tree') > 0 ? p.t.filter((id) => !gave(u, 'tree', id)).length : 0);
       if (n) todo.push({ u, guest, rank: (guest ? 100 : 0) + (asks.has(idOf(u)) ? 50 : 0) + n });
     }
-    todo.sort((a, b) => b.rank - a.rank);
+    if (settings.order === 'level') { const level = await levelOf(todo.map((x) => x.u)); todo.sort((a, b) => level(b.u) - level(a.u)); }
+    else todo.sort((a, b) => b.rank - a.rank);
     let farms = 0, gifts = 0;
     for (const { u, guest } of todo.slice(0, 30)) {
       if (!alive()) break;
@@ -1125,6 +1140,23 @@
     await goTo(user); await restart();
     if (helped) say('Беседка: удобрил деревья у друзей: ' + helped);
   }
+  // Подпись к подарку бывает приглашением: «ёлка», «дворцы», «тук-тук», «заходи в гости». Идём туда, как к гостю.
+  const CALLS = /[её]лк|[её]лоч|двор[ец]|стук|стуч|(?:^|[^а-яё])тук|в гост|заходи|приходи(?![а-сф-щъ-я])/i;
+  function invited(gifts) {
+    const g = guests(), came = (g.came = g.came || []);
+    const fresh = [...new Set(gifts.filter((x) => x.user && x.user !== user && CALLS.test(x.msg || '')).map((x) => x.user))].filter((u) => !came.includes(u));
+    if (!fresh.length) return;
+    came.push(...fresh);
+    saveGuests();
+    say('в подписях к подаркам зовут в гости: ' + fresh.length);
+  }
+  let levels = { day: '', by: new Map() };
+  async function levelOf(ids) { // уровни друзей, раз в игровые сутки и для новых
+    if (levels.day !== mskDay()) levels = { day: mskDay(), by: new Map() };
+    const ask = ids.filter((u) => !levels.by.has(u) && !/\.b\d+$/.test(u));
+    if (ask.length) { const who = await cards(ask); for (const u of ask) levels.by.set(u, (who.get(u) || {}).level || 0); }
+    return (u) => levels.by.get(u) || 0;
+  }
   // Ответный стук: к тем, кто стучал к нам (книга гостей).
   // Если сегодня мы у гостя уже постучали, ответ засчитан без повторного визита. Наборы только бесплатные.
   async function answerKnocks() {
@@ -1214,9 +1246,11 @@
     if (!on('visits')) return 0;
     const prefix = FV.channelid + '.' + FV.siteid + '.';
     const today = guests(), users = [...Array.from({ length: 10 }, (_, i) => 'b' + (i + 1)), ...(await friendIds())].map((u) => prefix + u).filter((u) => !today.users.includes(u));
-    users.sort((a, b) => !!(guestBook[b] || {}).last - !!(guestBook[a] || {}).last); // стуков на всех не хватит: сначала к тем, кто стучит к нам
+    if (settings.order === 'level') { const level = await levelOf(users); users.sort((a, b) => level(b) - level(a)); }
+    else users.sort((a, b) => !!(guestBook[b] || {}).last - !!(guestBook[a] || {}).last); // стуков на всех не хватит: сначала к тем, кто стучит к нам
     today.plan = (on('digs') && today.plan) || {};
     if (!users.length && !Object.keys(today.plan).length) return 0;
+    today.total = today.users.length + users.length;
     const start = today.digs;
     step = 'visits';
     let seen = 0;
@@ -1549,6 +1583,7 @@
     .day thead th { border: 0; color: var(--soft); font-size: 13px; } .day tfoot th, .day tfoot td { font-weight: 600; }
     .promo, .mode { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
     .promo > div, .mode > div { min-width: 0; } .promo button, .mode button { flex: none; } .home .stack { margin: 0; }
+    .preset { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
     .past { margin-top: 14px; }
     .quest { padding: 14px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
     .quest ul { list-style: none; margin: 0; padding: 0; font-size: 14px; }
@@ -1615,7 +1650,19 @@
   const fields = {};
   function settingsView() {
     const el = h('div', {}), change = (name, value) => { readSettings(); settings[name] = cleaned(name, value); saveSettings(); wake('friends'); drawSettings(); };
-    el.append(h('div', { className: 'stack' }, h('p', { className: 'soft', textContent: 'Уже включено рекомендуемое. Изменения сохраняются сразу и действуют со следующего шага.' }), h('div', {}, h('button', { type: 'button', className: 'second', textContent: 'Вернуть рекомендуемое', onclick: () => { settings = { ...DEFAULTS, giftMsg: settings.giftMsg }; saveSettings(); drawSettings(); } }))));
+    let previous = null;
+    const flags = Object.keys(DEFAULTS).filter((k) => typeof DEFAULTS[k] === 'boolean'), note = h('p', { className: 'soft', role: 'status' });
+    const back = h('button', { type: 'button', className: 'second', textContent: 'Вернуть как было', hidden: true, onclick: () => { settings = previous; previous = null; done('Вернул прежние настройки.'); } });
+    const done = (text) => { saveSettings(); drawSettings(); wake('friends'); note.textContent = text; back.hidden = !previous; };
+    const apply = (title, list, extra = {}) => {
+      readSettings(); previous = { ...settings };
+      for (const k of flags) settings[k] = list ? list.includes(k) : DEFAULTS[k] || settings[k];
+      Object.assign(settings, extra);
+      done(title + (working() ? ' Действует со следующего шага.' : ''));
+    };
+    el.append(h('div', { className: 'stack' }, h('h3', { textContent: 'Готовые наборы' }), h('p', { className: 'soft', textContent: 'Набор включает своё и выключает остальное. Потом любой пункт можно поменять.' }),
+      ...Object.entries(PRESETS).map(([name, [title, hint, list, extra]]) => { const b = h('button', { type: 'button', className: 'second', textContent: title, onclick: () => apply('Включён набор «' + title + '».', list, extra) }); b.dataset.preset = name; return h('div', { className: 'preset' }, b, h('p', { className: 'soft', textContent: hint })); }),
+      h('div', { className: 'row' }, h('button', { type: 'button', className: 'second', textContent: 'Снять все', onclick: () => apply('Все галочки сняты: скрипт ничего не делает, пока вы что-нибудь не включите.', []) }), back), note));
     for (const [title, list] of GROUPS) el.append(h('fieldset', { className: 'group' }, h('legend', { textContent: title }), ...list.map(([name, label, hint, usual, extra = {}]) => {
       const kind = typeof usual, input = extra.options ? h('select', {}, ...Object.entries(extra.options).map(([value, text]) => h('option', { value, textContent: text }))) : h('input', kind === 'boolean' ? { type: 'checkbox' } : kind === 'number' ? { type: 'number', min: String(extra.min), max: String(extra.max) } : { type: 'text', maxLength: extra.max });
       input.name = name;
@@ -1640,7 +1687,7 @@
   function dayView() { // сводка за игровые сутки: что принесло опыт и монеты
     const el = h('section', {});
     views.push(() => {
-      const list = store.get('days.' + store.get('user', ''), []), mark = mskDay() + JSON.stringify(list);
+      const list = store.get('days.' + store.get('user', ''), []), book = store.get('guests.' + store.get('user', ''), null), mark = mskDay() + JSON.stringify(list) + (book ? book.users.length + '/' + book.total : '');
       if (el.dataset.mark === mark) return;
       el.dataset.mark = mark;
       const today = list.find((x) => x.day === mskDay()), past = list.filter((x) => x.day !== mskDay()).slice(-7).reverse();
@@ -1650,7 +1697,7 @@
       el.replaceChildren(h('h3', { textContent: 'Сегодня' }),
         rows.length ? h('table', { className: 'day' }, h('thead', {}, h('tr', {}, h('th', { textContent: 'Что делал' }), h('th', { textContent: 'Опыт' }), h('th', { textContent: 'Монеты' }))),
           h('tbody', {}, ...rows.map(([k, c]) => line('td', STEPS[k] || k, c))), h('tfoot', {}, line('th', 'Всего', sums(today)))) : h('p', { className: 'soft', textContent: 'Новые игровые сутки начались, прироста пока нет.' }),
-        h('p', { className: 'soft', textContent: (today && today.quests ? 'Выполнено заданий: ' + today.quests + '. Награда за задание входит в строку, на которой оно закончилось. ' : '') + 'Сутки в игре начинаются в 00:00 по Москве.' }),
+        h('p', { className: 'soft', textContent: (book && book.total && book.day === mskDay() ? 'Друзей и соседей обошли: ' + book.users.length + ' из ' + book.total + '. ' : '') + (today && today.quests ? 'Выполнено заданий: ' + today.quests + '. Награда за задание входит в строку, на которой оно закончилось. ' : '') + 'Сутки в игре начинаются в 00:00 по Москве.' }),
         ...(past.length ? [h('h3', { className: 'past', textContent: 'Прошлые дни' }), h('table', { className: 'day' }, h('tbody', {}, ...past.map((x) => line('td', dayName(x.day), sums(x)))))] : []));
     });
     return el;

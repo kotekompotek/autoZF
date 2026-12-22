@@ -516,7 +516,7 @@ def test_saves_coins_for_the_trader_and_buys_him(web):
     wait_state(page, "s.cycles === 1 && s.nextAt")
     mode = state(page)["mode"]
     assert mode["name"] == "coins" and "Торговец" in mode["why"]
-    assert not [e for e in site.did("buy") if e["itemId"] not in ("P_1", "GROUND")]
+    assert not [e for e in site.did("buy") if e["itemId"] not in ("P_1", "GROUND", "WG")]
     assert "Режим «Монеты»" in page.locator(".panel .mode").inner_text()
     site.coins = 60000
     page.reload()
@@ -612,6 +612,63 @@ def test_page_refreshes_itself_to_pick_up_a_new_version(web):
     page.wait_for_function("!window.old")  # страница обновилась сама
     wait_state(page, "s.cycles === 2 && s.nextAt")
     assert page.locator(".panel").is_visible() and browser.site.paths.count("/zombiesp/items") == 1
+
+
+def test_preset_for_knocking_only(web):
+    browser = web()
+    site = browser.site
+    site.friends = [20, 21, 22]
+    site.levels = {"1.103.20": 5, "1.103.21": 60, "1.103.22": 30}
+    page = browser.open()
+    page.locator(".pill").click()
+    tab(page, "Что делать")
+    page.locator("[data-preset=knock]").click()
+    on = page.locator(".panel input[type=checkbox]:checked").evaluate_all("l => l.map(e => e.name)")
+    assert set(on) == {"takeGifts", "host", "answer", "visits", "treats", "besedka"}
+    tab(page, "Главная")
+    page.locator(".panel .big").click()
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    done = {e["action"] for e in site.events}
+    assert not done & {"dig", "buy", "sell", "gain", "remoteDig", "sendFreeGifts"}
+    assert site.did("remoteTrickTreating") and state(page)["mode"] is None
+    seen = [e["user"].split(".")[-1] for e in site.did("gameState")]
+    order = [u for u in seen if u in ("20", "21", "22")]
+    assert order == ["21", "22", "20"]  # с самого высокого уровня
+
+
+def test_clear_all_and_take_it_back(web):
+    page = web().open(**{"autozf.settings": {"giftMsg": "Привет", "invite": True}})
+    page.locator(".pill").click()
+    tab(page, "Что делать")
+    checked = page.locator(".panel input[type=checkbox]:checked")
+    before = checked.count()
+    page.get_by_role("button", name="Снять все").click()
+    assert checked.count() == 0
+    page.get_by_role("button", name="Вернуть как было").click()
+    assert checked.count() == before and page.locator("input[name=invite]").is_checked()
+    assert page.locator("input[name=giftMsg]").input_value() == "Привет"
+
+
+def test_goes_where_a_gift_note_invites(web):
+    browser = web()
+    site = browser.site
+    site.friends = [20, 21, 22, 23]
+    notes = {
+        20: "Тук-тук!",
+        21: "Спасибо за праздничный подарок!",
+        22: "Дворцы, заходи",
+        23: "Штука",
+    }
+    site.gifts = [
+        {"id": n, "item": "@CR_44", "count": 1, "msg": text, "user": f"1.103.{n}"}
+        for n, text in notes.items()
+    ]
+    day = busy_day() | {"users": busy_day()["users"] + ["1.103.21", "1.103.22", "1.103.23"]}
+    page = browser.open(**{"autozf.guests.1.103.777": day})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    went = {e["user"] for e in site.did("gameState")} & {f"1.103.{n}" for n in notes}
+    assert went == {"1.103.20", "1.103.22"} and site.gifts == []
 
 
 def test_catalog_is_downloaded_once(web):
