@@ -76,6 +76,7 @@ class SyncResult:
     next_url: str | None = None
     friends: set[str] = field(default_factory=set)
     strangers: set[str] = field(default_factory=set)
+    asked: set[str] = field(default_factory=set)
     added: int = 0
     accepted: int = 0
 
@@ -101,9 +102,18 @@ class Friends:
         response = self._http.post(f"{BASE_URL}{form.action}", data=data, timeout=30)
         response.raise_for_status()
 
-    def sync(self, start_url: str | None, max_actions: int, max_pages: int) -> SyncResult:
-        """Пройти несколько страниц списка игроков: принять входящие заявки, отправить новые."""
-        result = SyncResult()
+    def sync(
+        self,
+        start_url: str | None,
+        max_actions: int,
+        max_pages: int,
+        asked: frozenset[str] = frozenset(),
+    ) -> SyncResult:
+        """Пройти несколько страниц списка игроков: принять входящие заявки, отправить новые.
+
+        asked: кого уже звали; второй раз не зовём, человек мог отказать.
+        """
+        result = SyncResult(asked=set(asked))
         url = start_url if start_url and start_url.startswith(f"{BASE_URL}/players") else None
         url = url or PLAYERS_URL
         for _ in range(max_pages):
@@ -119,8 +129,9 @@ class Friends:
                     result.accepted += 1
                     result.strangers.discard(form.player)
                     result.friends.add(form.player)
-                elif form.kind == "add" and done < max_actions:
+                elif form.kind == "add" and done < max_actions and form.player not in result.asked:
                     self._act(form)
+                    result.asked.add(form.player)
                     result.added += 1
             if result.added + result.accepted >= max_actions:
                 result.next_url = url  # на этой странице могли остаться игроки

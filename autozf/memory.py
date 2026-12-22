@@ -31,5 +31,5 @@ class Memory:
         """Счётчики текущего игрового дня; в новый день начинаются заново."""
         day = day or game_day()
         if self.data.get("day") != day:
-            self.data.update(day=day, visited=[], digs=0)
+            self.data.update(day=day, visited=[], answered=[], digs=0)
         return self.data

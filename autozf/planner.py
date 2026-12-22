@@ -928,6 +928,12 @@ def is_free(item: Item) -> bool:
     return bool(item) and not paid and not item.get("disabled")
 
 
+def knockers(state: State, me: str) -> list[str]:
+    """Кто отметился в наших праздничных постройках (`users`): к ним стоит постучать в ответ."""
+    guests = (guest.get("id") for obj in state.objects for guest in obj.get("users", []))
+    return list(dict.fromkeys(user for user in guests if user and user != me))
+
+
 def plan_visit(
     farm: dict[str, Any],
     catalog: Catalog,

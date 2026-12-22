@@ -457,29 +457,76 @@
     L.friendsDay = mskDay();
     return L.friends;
   }
-  // принять входящие заявки и отправить новые со страниц /players; сайт, не игра. Не чаще одной в 6,5 с (меньше 10 в минуту)
-  async function friendSync() {
-    if (L.syncing) return;
-    L.syncing = true;
-    try {
-      const load = async (u) => new DOMParser().parseFromString(await (await fetch(u)).text(), 'text/html');
-      const send = async (f) => { const fd = new URLSearchParams(); for (const i of f.querySelectorAll('input')) fd.append(i.name, i.value); if (f.getAttribute('action').includes('/answer')) fd.set('accept', '1'); const r = await fetch(f.getAttribute('action'), { method: 'POST', body: fd }); await sleep(6500); return r.ok; };
-      let took = 0, asked = 0, left = 10;
-      for (const f of (await load('/profile?tab=friends')).querySelectorAll('form[action^="/profile/friends/answer"]')) { if (left <= 0 || !L.running) break; left--; if (await send(f)) took++; }
-      let url = L.players || '/players?sort=id';
-      try { url = localStorage.getItem('zfPlayers') || url; } catch (e) { /* без хранилища */ }
-      for (let page = 0; page < 3 && left > 0 && L.running; page++) {
-        const d = await load(url), forms = [...d.querySelectorAll('form[action^="/profile/friends/add"]')];
-        for (const f of forms.slice(0, left)) { if (!L.running) break; left--; if (await send(f)) asked++; }
-        if (forms.length && left <= 0) break; // на этой странице могли остаться незаявленные
+  // Дружба идёт своим потоком, не дожидаясь игровых кругов: не чаще одной заявки в 6,5 с (меньше 10 в минуту).
+  // Кого уже звали, помним (zfAsked) и второй раз не зовём: человек мог отказать.
+  async function friendFlow() {
+    if (L.friendFlow) return;
+    L.friendFlow = true;
+    const load = async (u) => new DOMParser().parseFromString(await (await fetch(u)).text(), 'text/html');
+    const idOf = (f) => (f.querySelector('input[name=id]') || {}).value;
+    const send = async (f) => { const fd = new URLSearchParams(); for (const i of f.querySelectorAll('input')) fd.append(i.name, i.value); if (f.getAttribute('action').includes('/answer')) fd.set('accept', '1'); const r = await fetch(f.getAttribute('action'), { method: 'POST', body: fd }); await sleep(6500); return r.ok; };
+    let asked = new Set(), url = '/players?sort=id';
+    try { asked = new Set(JSON.parse(localStorage.getItem('zfAsked') || '[]')); url = localStorage.getItem('zfPlayers') || url; } catch (e) { /* без хранилища */ }
+    const F = (L.friendStat = { asked: 0, accepted: 0, passes: 0, last: null });
+    while (L.running) {
+      let pause = 5000;
+      L.friendsDay = ''; // кто-то мог принять нашу заявку: перечитать список друзей к следующему кругу
+      try {
+        for (const f of (await load('/profile?tab=friends')).querySelectorAll('form[action^="/profile/friends/answer"]')) { if (!L.running) break; if (await send(f)) { F.accepted++; L.friendsDay = ''; } }
+        const d = await load(url);
+        for (const f of d.querySelectorAll('form[action^="/profile/friends/add"]')) {
+          if (!L.running) break;
+          if (asked.has(idOf(f))) continue;
+          asked.add(idOf(f));
+          if (await send(f)) { F.asked++; F.last = new Date().toTimeString().slice(0, 8); }
+          try { localStorage.setItem('zfAsked', JSON.stringify([...asked])); } catch (e) { /* без хранилища */ }
+        }
+        if (!L.running) break;
         const next = [...d.querySelectorAll('a')].find((a) => a.textContent.trim().startsWith('Дальше'));
         url = next ? next.getAttribute('href') : '/players?sort=id';
+        try { localStorage.setItem('zfPlayers', url); } catch (e) { /* без хранилища */ }
+        if (!next) { F.passes++; pause = 9e5; L.friendsDay = ''; } // список пройден: новички появятся позже
+        if (F.asked + F.accepted) say('друзья: отправлено заявок ' + F.asked + ', принято ' + F.accepted);
+      } catch (e) { say('друзья: ' + e.message); pause = 3e5; }
+      await sleep(pause);
+    }
+    L.friendFlow = false;
+  }
+  // Ответный стук: к тем, кто отметился в наших постройках (users), и к друзьям, у кого под ёлкой не было места.
+  // Сами ёлки и дворцы в первый визит за день простукивает visits().
+  async function answerKnocks(c) {
+    const g = L.guests, H3 = 3 * 36e5;
+    if (!g) return 0;
+    const next = (g.knock = g.knock || {}), answered = (g.answered = g.answered || []);
+    const came = new Set(c.G.flatMap((o) => (o.users || []).map((u) => u.id)).filter((u) => u && u !== c.user && !answered.includes(u)));
+    for (const u of g.users) if (!(u in next)) next[u] = Date.now() + H3;
+    const todo = [...new Set([...came, ...g.users.filter((u) => next[u] && next[u] <= Date.now())])];
+    let gifts = 0;
+    for (const u of todo) {
+      if (!L.running) break;
+      const v = (await c.act([{ type: 'gameState', action: 'gameState', locationId: 'main', user: u, objId: null, travelId: null }])).find((e) => e.type === 'gameState');
+      if (came.has(u)) answered.push(u);
+      next[u] = 0; // больше сегодня не нужно
+      if (!v) continue;
+      const used = new Set((c.S.remoteTrickTreating || []).filter((e) => e.user === u).map((e) => c.bare(e.item)));
+      const trees = new Set((c.S.remoteNewYear || []).filter((e) => e.user === u).map((e) => String(e.treeId))), ev = [];
+      for (const o of v.gameObjects) {
+        const it = c.IT[c.bare(o.item)] || {}, ids = (o.users || []).map((q) => q.id);
+        if (it.type === 'newYearTree' && !ids.includes(c.user) && !trees.has(String(o.id))) {
+          if (ids.length < (it.placesCount || 99)) ev.push(c.item('remoteNewYear', { objId: o.id, itemId: 'CAKE_PACK_FREE1' }));
+          else next[u] = Date.now() + H3; // мест нет: хозяин соберёт пряники, зайдём ещё раз
+        }
+        const pack = it.type === 'halloweenTower' && c.items.find((i) => i.type === 'bellBox' && i.item === it.material && !i.buyCash && !i.buyCoins && !i.disabled);
+        if (pack && !used.has(pack.id)) { used.add(pack.id); ev.push(c.item('remoteTrickTreating', { objId: o.id, itemId: pack.id })); }
       }
-      L.players = url;
-      try { localStorage.setItem('zfPlayers', url); } catch (e) { /* без хранилища */ }
-      if (took) L.friendsDay = ''; // перечитать список друзей
-      if (took || asked) say('друзья: принял ' + took + ', отправил заявок ' + asked);
-    } catch (e) { say('друзья: ' + e.message); } finally { L.syncing = false; }
+      if (ev.length) { await c.take(await c.act(ev)); gifts += ev.length; }
+    }
+    try { localStorage.setItem('zfGuests', JSON.stringify(g)); } catch (e) { /* без хранилища */ }
+    if (!todo.length) return 0;
+    await c.act([{ type: 'gameState', action: 'gameState', locationId: 'main', user: c.user, objId: null, travelId: null }]);
+    await c.restart();
+    c.say('ответный стук: зашёл к ' + todo.length + ' (стучали к нам ' + came.size + '), подарков ' + gifts);
+    return gifts;
   }
   async function freeGifts() { // бесплатный подарок соседям и друзьям раз в сутки; со склада ничего не берёт
     const ok = ((IT.FREE_GIFTS || {}).freeGifts || []).filter((g) => (g.level || 0) <= S.level && !g.startDate && !g.endDate && !g.limit && !g.mission).map((g) => bare(g.item));
@@ -585,7 +632,7 @@
       L.busy = false;
     }
     L.timer = setTimeout(cycle, delay);
-    if (L.running) friendSync();
+    if (L.running) friendFlow();
   }
   // Разметка игры для агента: вместо скриншота — JSON, вместо клика по координатам — действие над объектом по его id.
   const nm = (id) => (IT[bare(id)] || {}).name || bare(id);
@@ -594,7 +641,7 @@
   const junk = () => { const keep = later(); return G.filter((o) => { const it = IT[bare(o.item)] || {}; return it.type === 'decoration' && it.sellCoins > 0 && it.sellCoins <= 1500 && !keep.has(it.id) && it.buyCoins > 0 && !it.buyCash && (it.level || 0) <= S.level; }); };
   // для отладки и добавленных шагов: состояние и действия цикла
   const ctx = { get S() { return S; }, get G() { return G; }, get IT() { return IT; }, get items() { return items; }, SOC, MAP, act, restart, take, item, now, T, bare, reserve, say, nm, needs, activeMissions, later, nearSpot, brains, wantedItems, get user() { return user; } };
-  L.steps = [];
+  L.steps = [answerKnocks];
   async function exclusive(f) { if (L.busy) throw new Error('занято: идёт другой цикл'); L.busy = true; try { return await f(); } finally { L.busy = false; } }
   L.view = (section, o) => exclusive(async () => {
     if (!S || (o && o.fresh)) await restart();

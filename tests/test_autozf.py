@@ -19,6 +19,7 @@ from autozf.planner import (
     achievement_bonus,
     coin_priced,
     free_gift_item,
+    knockers,
     next_wakeup,
     plan,
     plan_buildings,
@@ -393,6 +394,9 @@ def test_friends_sync_accepts_adds_and_respects_limits():
     assert result.friends == {"20", "25"} and result.strangers == {"13", "27", "44"}
     assert waits == [6.0, 6.0]  # между заявками не меньше 6 секунд: 10 в минуту
 
+    again = make_friends(site)[0].sync(None, 10, 5, frozenset(result.asked))
+    assert result.asked == {"13", "44"} and again.added == 0  # второй раз не зовём
+
     site = FakeSite({first: PLAYERS_HTML})
     limited = make_friends(site)[0].sync("https://evil.example/players", max_actions=1, max_pages=5)
     assert len(site.posts) == 1 and limited.next_url == first and site.gets[0] == first
@@ -437,6 +441,26 @@ def test_bot_visits_each_friend_once_a_day(tmp_path):
     before = len(server.events)
     bot.cycle()
     assert not [e for e in server.events[before:] if e["action"] == "gameState"]
+
+
+def test_bot_answers_a_knock_once(monkeypatch):
+    server = FakeServer()
+    bot = make_bot(server, visit_friends=True, neighbours=["b1"])
+    bot.cycle()
+    monkeypatch.setattr("autozf.bot.knockers", lambda state, me: ["1.103.b1"])
+    before = len(server.events)
+    bot.cycle()
+    bot.cycle()
+    later = server.events[before:]
+    assert [e["user"] for e in later if e["action"] == "gameState"] == ["1.103.b1", "1.103.5"]
+    assert not [e for e in later if e["action"] == "remoteDig"]  # копки только в первый визит
+
+
+def test_knockers_skips_self_and_repeats():
+    guest = {"id": "1.103.7"}
+    farm = type("Farm", (), {})()
+    farm.objects = [{"users": [guest, {"id": "me"}]}, {"users": [guest]}, {}]
+    assert knockers(farm, "me") == ["1.103.7"]
 
 
 def soc(entries):

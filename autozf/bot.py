@@ -15,6 +15,7 @@ from .layout import Layout
 from .memory import Memory
 from .needs import Needs
 from .planner import (
+    knockers,
     next_wakeup,
     plan,
     plan_bury,
@@ -113,10 +114,13 @@ class Bot:
     def sync_friends(self) -> None:
         data, config = self.memory.data, self.config
         result = self.friends.sync(
-            data.get("players_url"), config.friend_actions_per_cycle, config.friend_pages_per_cycle
+            data.get("players_url"),
+            config.friend_actions_per_cycle,
+            config.friend_pages_per_cycle,
+            frozenset(data.get("asked", [])),
         )
         known = (set(data.get("friends", [])) | result.friends) - result.strangers
-        data.update(players_url=result.next_url, friends=sorted(known))
+        data.update(players_url=result.next_url, friends=sorted(known), asked=sorted(result.asked))
         self.memory.save()
         log.info(
             "друзья: принято %d, отправлено заявок %d, всего друзей известно %d",
@@ -130,16 +134,23 @@ class Bot:
         today, config = self.memory.today(), self.config
         prefix = self.client.user.rsplit(".", 1)[0]
         users = [f"{prefix}.{name}" for name in [*config.neighbours, *today.get("friends", [])]]
-        todo = [user for user in users if user not in today["visited"]][: config.visits_per_cycle]
+        # ответный стук: гость отметился в наших постройках, а мы с тех пор у него не были
+        answered = today.setdefault("answered", [])
+        came = [user for user in knockers(state, self.client.user) if user not in answered]
+        todo = [user for user in users if user not in today["visited"]]
+        todo = list(dict.fromkeys([*came, *todo]))[: config.visits_per_cycle]
+        answered += [user for user in todo if user in came]
         total: Counter[str] = Counter()
         # сверх дневного лимита каждая копка тратит супер-лопату со склада
         shovels = state.storage.get("SHOVEL_EXTRA", 0) if config.use_shovels else 0
         limit = max(config.digs_per_day, today["digs"]) + shovels
         for user in todo:
             farm = self.client.visit(user)
-            today["visited"].append(user)
+            again = user in today["visited"]
+            if not again:
+                today["visited"].append(user)
             if farm is not None:
-                digs = min(config.digs_per_friend, limit - today["digs"])
+                digs = 0 if again else min(config.digs_per_friend, limit - today["digs"])
                 done = frozenset(
                     str(gift.get("treeId") or gift.get("item", "")).removeprefix("@")
                     for gift in state.gifted
