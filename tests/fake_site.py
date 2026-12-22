@@ -124,7 +124,7 @@ class FakeSite:
             return route.fulfill(body=self.game(data["data"][0], data["crc"][0]))
         if request.method == "POST":
             self.posts.append((url.path, parse_qs(request.post_data)))
-            return route.fulfill(content_type="text/html", body="Нельзя" if self.refuse else SENT)
+            return route.fulfill(content_type="text/html", body=self.refuse or SENT)
         headers = {"content-type": "text/html; charset=utf-8"}
         if self.csp:
             headers["content-security-policy"] = self.csp

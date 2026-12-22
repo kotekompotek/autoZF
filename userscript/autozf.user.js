@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.8.2
+// @version      1.8.3
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -21,7 +21,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.8.2';
+  const VERSION = '1.8.3';
   if (window.top !== window || document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -91,7 +91,7 @@
     ['Друзья', [
       ['accept', 'Принимать заявки в друзья', '', true],
       ['invite', 'Самому рассылать заявки', 'Скрипт будет звать в друзья незнакомых игроков со страницы «Игроки»: каждого один раз. Если сайт откажет три раза подряд, сделает паузу на полчаса.', false],
-      ['invitePace', 'Заявок в минуту, не больше', '', 9, { min: 1, max: 20 }],
+      ['invitePace', 'Заявок в минуту, не больше', 'На 20 сайт отвечает «Слишком часто», на 16 принимает все.', 9, { min: 1, max: 15 }],
     ]],
     ['Необратимое', [
       ['sellJunk', 'Продавать дешёвые украшения с поля', 'Вернуть их нельзя, а купить заново стоит в десять раз дороже.', false, { danger: true }],
@@ -989,6 +989,11 @@
     let text;
     sending = true;
     try { text = await (await request(f.getAttribute('action'), { method: 'POST', body })).text(); } finally { sending = false; }
+    if (/Слишком часто/i.test(text)) { // просьба сайта: ждём с запасом и не торопимся
+      store.set('friendNext', Date.now() + 2 * MINUTE);
+      say('друзья: сайт просит реже, жду две минуты');
+      return null;
+    }
     return answer || text.includes('Заявка в друзья отправлена');
   }
   async function friendFlow() {

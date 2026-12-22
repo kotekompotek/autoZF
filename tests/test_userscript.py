@@ -820,16 +820,29 @@ def test_friend_requests_are_slow_and_never_repeated(web):
 
 def test_friend_request_pace_follows_the_setting(web):
     browser = web()
-    stored = {"autozf.settings": {"invite": True, "invitePace": 20}}
+    stored = {"autozf.settings": {"invite": True, "invitePace": 15}}
     page = browser.open(**stored, **{"autozf.guests.1.103.777": busy_day()})
     started = time.monotonic()
     launch(page)
-    for _ in range(60):
+    for _ in range(130):
         page.wait_for_timeout(200)
         if len(browser.site.posts) >= 3:
             break
-    assert len(browser.site.posts) >= 3 and time.monotonic() - started >= 6  # раз в 3 секунды
-    assert page.evaluate("JSON.parse(localStorage['autozf.friendNext']) - Date.now()") <= 3000
+    assert len(browser.site.posts) >= 3 and time.monotonic() - started >= 8  # раз в 4 секунды
+    assert page.evaluate("JSON.parse(localStorage['autozf.friendNext']) - Date.now()") <= 4000
+
+
+def test_slows_down_when_the_site_asks(web):
+    browser = web()
+    browser.site.refuse = "Слишком часто. Подождите минуту и попробуйте снова."
+    stored = {"autozf.settings": {"invite": True, "accept": False}}
+    page = browser.open(**stored, **{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.log.some((l) => l.text.includes('сайт просит реже'))")
+    page.wait_for_timeout(1500)
+    assert len(browser.site.posts) == 1  # больше не стучимся
+    assert page.evaluate("JSON.parse(localStorage['autozf.friendNext']) - Date.now()") > 100_000
+    assert "31" not in page.evaluate("localStorage['autozf.asked.1.103.777'] || ''")
 
 
 def test_old_browser_loop_records_are_adopted(web):
