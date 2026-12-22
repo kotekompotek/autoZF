@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.8.3
+// @version      1.9.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -21,7 +21,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.8.3';
+  const VERSION = '1.9.0';
   if (window.top !== window || document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -54,6 +54,7 @@
     ['Постройки', [
       ['upgrade', 'Улучшать постройки', 'Когда на складе есть всё нужное.', true],
       ['trader', 'Копить на Торговца', 'Первый стоит 50 000 монет, продаётся с 10-го уровня. Пока копим, деньги идут только на семена.', false],
+      ['land', 'Копить на участок «За забором»', '400 000 монет. Прочие траты, кроме семян, грядок и работников, подождут. Открывать участок пока нужно самому.', false],
       ['build', 'Покупать постройки', 'За монеты: те, что просят задания, а также Маяк, Мельницу и Пирамиду.', true],
     ]],
     ['Задания и коллекции', [
@@ -94,6 +95,7 @@
       ['invitePace', 'Заявок в минуту, не больше', 'На 20 сайт отвечает «Слишком часто», на 16 принимает все.', 9, { min: 1, max: 15 }],
     ]],
     ['Необратимое', [
+      ['sellSpare', 'Продавать лишние бесплатные подарки', 'Цемент, доски, снежки и другое, что друзья дарят даром. Остаётся запас на все улучшения ваших построек и на задания. Брёвна и камни не продаются.', false, { danger: true }],
       ['sellJunk', 'Продавать дешёвые украшения с поля', 'Вернуть их нельзя, а купить заново стоит в десять раз дороже.', false, { danger: true }],
       ['junkPrice', 'Дешёвым считать украшение до, монет', '', 1500, { min: 1, max: 100000 }],
     ]],
@@ -662,6 +664,23 @@
     return null;
   }
 
+  // Бесплатные подарки копятся быстрее, чем нужны. Лишнее — сверх всех оставшихся улучшений своих построек, заданий
+  // (до 200 штук на вещь: остальное успеют подарить снова) и запаса в 20.
+  function spareGifts() {
+    const free = new Set(((IT.FREE_GIFTS || {}).freeGifts || []).filter((g) => !g.limit && !g.startDate && !g.endDate && !g.mission).map((g) => bare(g.item)));
+    const done = new Set((S.allMissions || []).filter((q) => q.finished).map((q) => bare(q.item))), hold = reserve(), out = [];
+    for (const { item: ref, count } of S.storageItems) {
+      const id = bare(ref), it = IT[id] || {};
+      if (!free.has(id) || it.type !== 'storage' || !(it.sellCoins > 0)) continue;
+      let build = 0, quests = 0;
+      for (const o of G) for (const u of ((IT[bare(o.item)] || {}).upgrades || []).slice(o.level || 0)) for (const m of u.materials || []) if (bare(m.item) === id) build += m.count;
+      for (const [q, m] of Object.entries(needs().missions)) if (!done.has(q) && !(m.endDate && +m.endDate < Date.now())) for (const t of m.tasks) if (['giveItems', 'removeStorageItems', 'sendGift'].includes(t.type) && (t.item || []).length === 1 && bare(t.item[0]) === id) quests += t.count || 0;
+      const n = count - Math.max(hold[id] || 0, build + Math.min(quests, 200)) - 20;
+      if (n > 0) out.push({ id, n, coins: n * it.sellCoins });
+    }
+    return out;
+  }
+  const LAND_PRICE = 400000;
   const TRADER = 'SC_TRADER_GRAVE_FIRST', TRADER_PRICE = 50000; // отдельный предмет для первой покупки; обычный за монеты стоит миллион
   let traderWait = 0;
   const hasTrader = () => G.some((o) => T(o) === 'traderGrave') || (S.storageObjects || []).concat(S.storageGameObjects || []).some((o) => (IT[bare((o || {}).item || '')] || {}).type === 'traderGrave');
@@ -675,6 +694,7 @@
     const rate = 0.7 * plots.length * Math.max(0, ...seeds().filter((i) => canBuy(i, Infinity) && i.harvestTime > 0).map(profit)); // часть времени грядки ждут
     const add = (name, cost, first) => { if (cost > money && rate > 0) goals.push({ name, lack: cost - money, hours: (cost - money) / rate, first }); };
     if (wantsTrader()) add(nm(TRADER), TRADER_PRICE, true);
+    if (on('land')) add('участок «За забором»', LAND_PRICE, true);
     if (on('upgrade')) for (const o of G) {
       const next = ((IT[bare(o.item)] || {}).upgrades || [])[o.level || 0], need = Object.fromEntries(((next || {}).materials || []).map((m) => [bare(m.item), m.count])), coins = need.COINS || 0;
       delete need.COINS;
@@ -877,7 +897,10 @@
       if (old.length) say('продаю украшения с поля: ' + old.map((o) => nm(o.item)).join(', '));
       sell.push(...old.map((o) => item('sell', { objId: o.id })));
     }
+    const extra = on('sellSpare') ? spareGifts() : [];
+    sell.push(...extra.map((x) => item('sell', { itemId: x.id, count: x.n })));
     if (sell.length) { await act(sell); await restart(); }
+    if (extra.length) say('продал лишние подарки: ' + extra.map((x) => nm(x.id) + ' (' + x.n + ')').join(', ') + ', на ' + extra.reduce((a, x) => a + x.coins, 0).toLocaleString('ru') + ' монет');
     tally('crops'); step = 'spend';
 
     const wants = await repack();

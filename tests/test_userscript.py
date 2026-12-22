@@ -776,6 +776,25 @@ def test_never_pays_to_skip_and_stops_if_cash_drops(web):
     assert page.evaluate("localStorage['autozf.on']") == "false"
 
 
+@pytest.mark.parametrize("sell", [False, True])
+def test_only_spare_free_gifts_are_sold(web, sell):
+    house = {"id": "HOUSE", "type": "building", "name": "Дом", "objAnim": ["small"]}
+    house["upgrades"] = [{"materials": [{"item": "@CR_44", "count": n}]} for n in (10, 30)]
+    logs = {"id": "LOG", "type": "storage", "name": "Брёвна", "sellCoins": 9}
+    peace = {"id": "CR_44", "type": "storage", "name": "Мир", "sellCoins": 500}
+    source = with_items(house, logs, peace)
+    browser = web(source)
+    site = browser.site
+    site.storage |= {"CR_44": 100, "LOG": 300}
+    site.objects.append({**site.obj(50, "HOUSE", 60, 60), "level": 1})
+    stored = {"autozf.settings": {"sellSpare": sell, "upgrade": False, "freeGifts": False}}
+    page = browser.open(**stored, **{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    sold = {e["itemId"]: e["count"] for e in site.did("sell")}
+    assert sold.get("CR_44") == (50 if sell else None) and "LOG" not in sold  # 30 на дом и 20 запас
+
+
 def test_catalog_is_downloaded_once(web):
     browser = web()
     page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
