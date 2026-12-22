@@ -1023,6 +1023,119 @@ def test_old_consent_is_asked_again_when_terms_change(web):
     assert mail(page) == {}
 
 
+def workers():
+    kinds = {"WG2": "woodGraveDouble", "SG": "stoneGrave", "ROCK": "stone"}
+    return [{"id": i, "type": t, "name": i, "objAnim": ["small"]} for i, t in kinds.items()]
+
+
+def test_goal_clear_places_stored_workers_and_buys_nothing(web):
+    browser = web(with_items(*workers()))
+    site = browser.site
+    site.objects += [site.obj(70 + n, "TREE", 70 + n * 3, 70, materialCount=5) for n in range(5)]
+    site.stored = [{"item": "@WG", "count": 5}, {"item": "@WG2", "count": 1}]
+    site.brains, site.coins = 5, 90000  # один мозг занят дровосеком на поле
+    page = browser.open(**{"autozf.settings": {"goal": "clear"}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert [e["itemId"] for e in site.did("placeFromStorage")] == ["WG2", "WG", "WG"]  # пара первой
+    assert len(site.did("gain")) == 4  # работают и новые, и прежний
+    assert not site.did("buy") and not site.did("sell") and not site.did("gameState")
+    assert "Осталось: деревьев 6, камней 0" in page.locator(".panel").inner_text()
+
+
+@pytest.mark.parametrize(("first", "placed"), [("stone", "SG"), ("wood", "WG")])
+def test_goal_clear_follows_the_chosen_priority(web, first, placed):
+    browser = web(with_items(*workers()))
+    site = browser.site
+    site.objects = [o for o in site.objects if o["item"] != "@WG"]
+    site.objects.append(site.obj(80, "ROCK", 80, 80, materialCount=5))
+    site.stored = [{"item": "@WG", "count": 1}, {"item": "@SG", "count": 1}]
+    site.brains = 1
+    page = browser.open(**{"autozf.settings": {"goal": "clear", "clearFirst": first}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert [e["itemId"] for e in site.did("placeFromStorage")] == [placed]
+
+
+def second_seed():
+    return {"id": "P_2", "type": "seed", "name": "Мак", "buyCoins": 10, "xp": 0, "level": 1,
+            "harvestTime": 7200, "storageItem": "@S_2", "objAnim": ["ground"]}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("plan", "grown"),
+    [
+        ({"mode": "cycle", "list": [{"id": "P_1"}, {"id": "P_2"}]}, {"P_1": 4, "P_2": 4}),
+        ({"mode": "count", "list": [{"id": "P_1", "n": 3}, {"id": "P_2", "n": 2}], "then": "P_1"},
+         {"P_1": 6, "P_2": 2}),
+        ({"mode": "count", "list": [{"id": "P_2", "n": 2}], "then": ""}, {"P_2": 2}),
+    ],
+)  # fmt: skip
+def test_goal_crops_follows_the_plan(web, plan, grown):
+    browser = web(with_items(second_seed()))
+    site = browser.site
+    site.objects += [site.obj(90 + n, "GROUND", 60 + n * 4, 60) for n in range(5)]
+    plan["list"] = [{"n": 0, **x} for x in plan["list"]]
+    stored = {"autozf.settings": {"goal": "crops"}, "autozf.plan.1.103.777": plan}
+    page = browser.open(**stored)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    bought = [e["itemId"] for e in site.did("buy")]
+    assert {i: bought.count(i) for i in set(bought)} == grown
+    assert not site.did("sell") and not site.did("gameState") and not site.did("gain")
+    assert page.evaluate("JSON.parse(localStorage.getItem('autozf.grown.1.103.777'))") == grown
+
+
+def test_goal_is_set_up_on_the_home_tab(web):
+    browser = web()
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    panel = page.locator(".panel")
+    panel.get_by_label("Цель", exact=True).select_option("crops")
+    panel.get_by_label("Как растить").select_option("count")
+    panel.get_by_label("Добавить растение").select_option("P_1")
+    amount = panel.get_by_label("Сколько, растение 1")
+    amount.fill("7")
+    amount.blur()
+    panel.get_by_label("Потом сажать").select_option("P_1")
+    plan = page.evaluate("JSON.parse(localStorage.getItem('autozf.plan.1.103.777'))")
+    assert plan == {"mode": "count", "list": [{"id": "P_1", "n": 7}], "then": "P_1"}
+    assert not panel.get_by_label("Что сажать").is_visible()
+
+
+def test_goal_guests_walks_by_level_and_counts(web):
+    pit = {"id": "PIT", "type": "monsterPit", "name": "Яма", "objAnim": ["small"]}
+    spade = {"id": "MONSTER_PIT_1_INSTRUMENT_PACK_DEFAULT", "type": "storageBox", "buyCash": 0}
+    browser = web(with_items(pit, spade))
+    site = browser.site
+    site.friends = [31, 32, 33]
+    site.levels = {"1.103.31": 5, "1.103.32": 40, "1.103.33": 20}
+    site.bare, site.pit_owners = {"1.103.33"}, {"1.103.32"}
+    page = browser.open(**{"autozf.settings": {"goal": "guests"}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    went = [e["user"] for e in site.did("gameState")]
+    order = [went.index(f"1.103.{n}") for n in (32, 33, 31)]
+    assert order == sorted(order)  # от старшего уровня к младшему
+    assert site.pits == [{"user": "1.103.32"}] and len(site.did("remoteMonsterPit")) == 1
+    assert not site.did("remoteDig") and not site.did("buy")
+    text = page.locator(".panel").inner_text()
+    assert "Обошёл друзей: 3, осталось: 0. Постучал: 2, стучать некуда: 1" in text
+
+
+def test_guest_streak_is_shown(web):
+    from datetime import UTC, datetime, timedelta
+
+    today = datetime.now(UTC) + timedelta(hours=3)
+    days = {(today - timedelta(days=n)).strftime("%Y-%m-%d"): 1 for n in (1, 2, 3, 5)}
+    guest = {"name": "Аня", "days": days, "free": 4, "paid": 0, "gifts": 4, "cash": 0}
+    page = web().open(**{"autozf.user": "1.103.777", "autozf.book.1.103.777": {"1.103.9": guest}})
+    page.locator(".pill").click()
+    tab(page, "Гости")
+    page.locator(".panel").get_by_text("подряд 3").wait_for()
+
+
 def test_report_is_shown_to_the_player_and_has_no_names(web):
     browser = web()
     page = browser.open(**{"autozf.settings": {"giftMsg": "Секретная подпись"}})

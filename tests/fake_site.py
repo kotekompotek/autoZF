@@ -75,6 +75,13 @@ class FakeSite:
         self.dug, self.missions, self.talk, self.news = [], [], [], ""
         self.swaps, self.level, self.wishes = "", 3, {}
         self.gifts, self.levels = [], {}
+        self.stored, self.brains, self.buffs, self.pits = (
+            [],
+            0,
+            [],
+            [],
+        )  # склад построек, мозги, бонусы, ямы
+        self.pit_owners, self.bare = set(), set()  # у кого яма; у кого стучать некуда
         self.areas, self.islands = [], []  # купленные участки; другие острова игрока
         self.world = None  # своя карта, если нужна тесная ферма
         self.cash, self.thief = 7, False  # thief: зомбаксы пропадают сами
@@ -181,7 +188,8 @@ class FakeSite:
                 "gameMoney": self.coins, "cashMoney": self.cash, "experience": self.xp, "level": self.level,
                 "storageItems": [{"item": f"@{k}", "count": n} for k, n in self.storage.items()],
                 "remoteNewYear": self.trees, "remoteTrickTreating": self.packs,
-                "locationInfos": self.islands, "allMissions": self.missions, "gifts": self.gifts, "collectionItems": {},
+                "locationInfos": self.islands, "storageGameObjects": self.stored, "brainsCount": self.brains,
+                "buffs": {"list": self.buffs}, "remoteMonsterPit": self.pits, "allMissions": self.missions, "gifts": self.gifts, "collectionItems": {},
             }  # fmt: skip
             place = {
                 "location": {"id": "main", "openedAreas": self.areas},
@@ -217,6 +225,10 @@ class FakeSite:
                 self.obj(3, "ELKA", 2, 2),
             ]
             guest.append(self.obj(4, "PALACE", 3, 3))
+            if self.here in self.pit_owners:
+                guest.append(self.obj(5, "PIT", 7, 7))
+            if self.here in self.bare:
+                guest = [self.obj(2, "FENCE", 1, 1)]
             if self.here in self.rich:
                 guest += [self.obj(n, "D_IDOL2", n, 9) for n in range(10, 15)]
             return {"type": "gameState", "haveTreasure": True, "gameObjects": guest}
@@ -233,6 +245,13 @@ class FakeSite:
             self.trees.append({"treeId": str(event["objId"]), "user": self.here})
         if action == "sell" and self.thief:
             self.cash -= 1
+        if action == "placeFromStorage":
+            row = next(x for x in self.stored if x["item"] == f"@{event['itemId']}")
+            row["count"] -= 1
+            self.stored = [x for x in self.stored if x["count"] > 0]
+            self.objects.append(self.obj(event["objId"], event["itemId"], event["x"], event["y"]))
+        if action == "remoteMonsterPit":
+            self.pits.append({"user": self.here})
         if action == "move":
             target.update(x=event["x"], y=event["y"])
         if action == "applyGift":
