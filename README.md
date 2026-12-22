@@ -134,7 +134,7 @@ ruff check . && ruff format --check . && pytest
 
 Скрипт для Tampermonkey — один файл без сборки, `userscript/autozf.user.js`. Меняете его — поднимите номер версии в двух местах, `@version` и `VERSION`: Tampermonkey обновляет скрипт только при росте номера, это проверяет `tools/check_userscript_version.py` в CI. Тесты в настоящем браузере на поддельном сайте: `pip install -e ".[browser]"`, `playwright install chromium`, `pytest tests/test_userscript.py`.
 
-Описание API: [docs/protocol.md](docs/protocol.md), все события из кода клиента: [docs/client.md](docs/client.md), откуда берётся опыт: [docs/experience.md](docs/experience.md).
+Описание API: [docs/protocol.md](docs/protocol.md), все события из кода клиента: [docs/client.md](docs/client.md), выводы из справочника: [docs/catalog.md](docs/catalog.md), откуда берётся опыт: [docs/experience.md](docs/experience.md).
 
 ## Планы
 

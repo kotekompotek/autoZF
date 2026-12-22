@@ -938,7 +938,7 @@ def test_report_is_sealed_signed_and_can_be_erased(web):
     sealed = sent.pop(slot)
     assert not sent and "Отчёт" not in sealed
     text = reader.decrypt(reader.verify(slot, sealed), secret)
-    assert "Отчёт autoZF " in text and "круг закончен" in text and ", 14000, " in text
+    assert "Отчёт autoZF " in text and "собрано грядок" in text and ", 14000, " in text
     for private in ("Аня", "Вася", "1.103.", "Секретная", "13991"):
         assert private not in text
     fake = json.loads(sealed)
@@ -957,11 +957,58 @@ def test_report_is_sealed_signed_and_can_be_erased(web):
 
 def test_failed_report_does_not_stop_the_game(web):
     browser = web(with_mail())
-    page = browser.open(**{"autozf.share": True, "autozf.guests.1.103.777": busy_day()})
+    page = browser.open(
+        **{"autozf.share": True, "autozf.shareTerms": 2, "autozf.guests.1.103.777": busy_day()}
+    )
     page.evaluate("localStorage.mailDown = 1")
     launch(page)
     page.wait_for_function("(localStorage['autozf.shareFail'] || '').includes('нет связи')")
     wait_state(page, "s.cycles === 1 && s.nextAt && !s.problem")
+
+
+def kitchen():
+    return [
+        {"id": "COOK", "type": "cookGrave", "name": "Повара", "objAnim": ["small"]},
+        {"id": "S_9", "type": "storage", "name": "Суп", "sellCoins": 300},
+        {"id": "S_8", "type": "storage", "name": "Пустышка", "sellCoins": 1},
+    ] + [
+        {"id": f"RECIPE_{n}", "type": "recipe", "name": dish, "cookingTime": 300,
+         "result": f"@{dish}", "ingridients": [{"item": "@S_1", "count": 2}]}
+        for n, dish in ((1, "S_9"), (2, "S_8"))
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize("sale", [True, False])
+def test_free_cooks_make_the_dish_that_pays_best(web, sale):
+    browser = web(with_items(*kitchen()))
+    site = browser.site
+    site.objects.append(site.obj(60, "COOK", 60, 60))
+    site.storage |= {"S_1": 5, "S_9": 3}
+    stored = {"autozf.settings": {"cookSell": sale}, "autozf.guests.1.103.777": busy_day()}
+    page = browser.open(**stored)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert [e["itemId"] for e in site.did("cook")] == (["RECIPE_1"] * 2 if sale else [])
+    assert ("S_9" in [e.get("itemId") for e in site.did("sell")]) == sale
+
+
+def test_worker_pairs_are_sent_to_work(web):
+    pair = {"id": "WG2", "type": "woodGraveDouble", "name": "Пара", "objAnim": ["small"]}
+    browser = web(with_items(pair))
+    site = browser.site
+    site.objects = [o for o in site.objects if o["item"] != "@WG"]
+    site.objects.append(site.obj(61, "WG2", 60, 60))
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert (61, 5) in [(e["objId"], e.get("extraId")) for e in site.did("gain")]
+
+
+def test_old_consent_is_asked_again_when_terms_change(web):
+    page = web(with_mail()).open(**{"autozf.share": True, "autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    page.locator(".panel").get_by_text("Отправлять автору отчёты").wait_for()
+    assert mail(page) == {}
 
 
 def test_report_is_shown_to_the_player_and_has_no_names(web):
