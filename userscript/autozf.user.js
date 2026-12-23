@@ -2761,7 +2761,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     .top b { font-size: 17px; }
     .close { border: 0; background: none; padding: 8px 10px; border-radius: 8px; color: var(--soft); }
     .close:hover { background: var(--card); }
-    .tabs { display: flex; overflow-x: auto; flex: none; padding: 0 12px; border-bottom: 1px solid var(--line); }
+    .tabs { display: flex; flex-wrap: wrap; flex: none; padding: 0 12px; border-bottom: 1px solid var(--line); }
     .tabs button { flex: 1 1 auto; border: 0; background: none; padding: 10px 4px; font-size: 14px; color: var(--soft); border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
     .tabs button[aria-selected=true] { color: var(--text); font-weight: 600; border-color: var(--main); }
     .body { flex: 1; min-height: 0; overflow: auto; padding: 20px; overscroll-behavior: contain; }
