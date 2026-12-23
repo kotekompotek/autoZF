@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.13.1
+// @version      1.14.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -23,7 +23,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.13.1';
+  const VERSION = '1.14.0';
   if (document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -146,7 +146,7 @@
     none: { title: 'Обычная игра', hint: 'Всё, что включено на вкладке «Что делать».' },
     clear: { title: 'Очистка острова', hint: 'Ставит дровосеков и камнетёсов со склада, сначала пары, рубит всё, что можно, собирает материалы и сразу открывает сундуки. Ничего не покупает.', must: ['workers', 'place'], may: ['bury', 'takeGifts', 'bonus'] },
     crops: { title: 'Растить урожай', hint: 'Собирает и сажает то, что вы выбрали. Урожай остаётся на складе. Подходит для «Супер-урожая»: включаете его вы сами, скрипт бонусы не тратит.', must: ['crops'], may: ['takeGifts', 'bonus'] },
-    guests: { title: 'Ходить в гости', hint: 'Принимает гостей, отвечает каждому, потом обходит всех друзей от старшего уровня к младшему и стучит бесплатно в праздничные постройки.', must: ['host', 'answer', 'treats', 'visits', 'takeGifts'], may: ['palace', 'bonus', 'freeGifts', 'besedka'] },
+    guests: { title: 'Ходить в гости', hint: 'Обходит всех друзей от старшего уровня к младшему и оставляет бесплатные подарки: сначала в ивентовых постройках, потом под обычными ёлками. По пути удобряет деревья и открывает сундуки без сторожа. Клады не копает, в ответ не стучит, но записывает, кто стучал к вам.', must: ['host', 'treats', 'visits', 'boxes', 'fertilize', 'takeGifts'], may: ['palace', 'bonus', 'freeGifts', 'besedka'] },
   };
   const goal = () => settings.goal;
   const on = (name) => (mask ? mask(name) : goal() === 'none' ? settings[name] : GOALS[goal()].must.includes(name) || (GOALS[goal()].may.includes(name) && settings[name]));
@@ -287,7 +287,7 @@
     const out = [], list = evs.filter(harmless);
     for (let i = 0; i < list.length; i += 20) {
       const r = await go({ type: 'EVT', events: list.slice(i, i + 20).map((e) => { if (e.action === 'remoteDig') sent.set(evId + 1, e); return { ...e, id: ++evId }; }), time: now() });
-      for (const e of r.events || []) if (e && e.type === 'alert' && /^SERVER_[A-Z_]+$/.test(e.msg)) refusals[e.msg] = (refusals[e.msg] || 0) + 1; // только код: текста игроков в нём нет
+      for (const e of r.events || []) if (e && e.type === 'alert' && /^SERVER_[A-Z_]+$/.test(e.msg) && !/_(OK|BEGIN)$/.test(e.msg)) refusals[e.msg] = (refusals[e.msg] || 0) + 1; // только код: текста игроков в нём нет
       out.push(...(r.events || []));
     }
     return out;
@@ -597,7 +597,8 @@
   }
   function goalNote() { // что показать под целью
     if (goal() === 'none') return;
-    const out = { goal: goal(), wood: targets('wood').length, stone: targets('stone').length, workers: G.filter(isWorker).length, busy: G.filter((o) => isWorker(o) && o.jobEndTime > now()).length, boost: boost() ? Date.now() + boost() : 0, growing: G.filter((o) => T(o) === 'seed').length };
+    const out = { goal: goal(), wood: targets('wood').length, stone: targets('stone').length, workers: G.filter(isWorker).length, busy: G.filter((o) => isWorker(o) && o.jobEndTime > now()).length, boost: boost() ? Date.now() + boost() : 0, growing: G.filter((o) => T(o) === 'seed').length,
+      event: (S.remoteTrickTreating || []).length + (S.remoteMonsterPit || []).length + Object.entries(spent).reduce((a, [k, n]) => a + (k === 'tree' ? 0 : n), 0), tree: (S.remoteNewYear || []).length + (spent.tree || 0), water: watered().length };
     if (goal() === 'clear' && !out.wood && !out.stone && (store.get('goalNow.' + user, {}).wood || store.get('goalNow.' + user, {}).stone)) say('остров очищен: на открытой земле не осталось ни деревьев, ни камней');
     keep('goalNow', out);
   }
@@ -782,6 +783,15 @@
     if (!treeBoxes || treeBoxes.of !== items) treeBoxes = { of: items, ids: new Set(items.filter((i) => ['woodTree', 'stone'].includes(i.type) && i.box).map((i) => bare(i.box))) };
     return T(o) === 'pickupBox' && treeBoxes.ids.has(bare(o.item)) && isFree(IT[bare(o.item)]);
   };
+  // Полив плодовых деревьев у друзей: как в игре, до 20 в сутки, у каждого раз, у соседей-ботов нельзя, созревшее не поливают.
+  const WATER = 20, watered = () => S.remoteFertilizeFruitTree || [];
+  function water(u, objects) {
+    if (!on('fertilize') || /\.b\d+$/.test(u) || watered().length >= WATER || watered().some((e) => e.user === u)) return [];
+    if (!objects.some((x) => T(x) === 'fruitTree' && x.fertilized === false && !(x.jobFinishTime <= now()))) return [];
+    S.remoteFertilizeFruitTree = [...watered(), { user: u }];
+    return [{ type: 'item', action: 'remoteFertilizeFruitTree' }];
+  }
+  const guarded = (objects) => objects.some((o) => T(o) === 'guardGrave'); // сторож не даёт открыть ни одного сундука
   const looseBox = (o) => T(o) === 'pickupBox' && isFree(IT[bare(o.item)]);
   function spareGifts() {
     const free = new Set(((IT.FREE_GIFTS || {}).freeGifts || []).filter((g) => !g.limit && !g.startDate && !g.endDate && !g.mission).map((g) => bare(g.item)));
@@ -1303,6 +1313,7 @@
   const LIMIT = { kind: 100, tree: 150 }, PIT = 'MONSTER_PIT_1_INSTRUMENT_PACK_DEFAULT'; // бесплатная лопатка для ямы, раз в день у каждого
   // Запас для ответа тем, кто постучит к нам позже: столько, сколько гостей бывает за день (по книге гостей), но не меньше 15.
   function reserved() {
+    if (!on('answer')) return 0; // в ответ не ходим — и беречь подарки не для кого
     const days = {};
     for (const r of Object.values(guestBook)) for (const d of Object.keys(r.days || {})) days[d] = (days[d] || 0) + 1;
     const usual = Math.max(0, ...Object.entries(days).sort(([a], [b]) => (a < b ? 1 : -1)).slice(0, 3).map(([, n]) => n));
@@ -1316,8 +1327,12 @@
   const quota = (kind, spare = 0) => ((refused()[kind] || 0) > Date.now() ? 0 : (kind === 'tree' ? LIMIT.tree : LIMIT.kind) - givenOf(kind) - (spent[kind] || 0) - spare);
   const gave = (u, kind, id) => (kind === 'pit' ? (S.remoteMonsterPit || []).some((e) => e.user === u) : kind === 'tree' ? (S.remoteNewYear || []).some((e) => e.user === u && String(e.treeId) === String(id)) : (S.remoteTrickTreating || []).some((e) => e.user === u && bare(e.item) === kind));
   const postBook = () => { if (!posts || posts.user !== user) posts = { user, list: store.get('posts.' + user, {}) }; return posts.list; };
-  function knocks(u, objects, spare) { // во что постучать на этой ферме; заодно запомнить её постройки
-    const ev = [], kinds = new Set(), trees = [];
+  const treated = (u) => (S.remoteNewYear || []).some((e) => e.user === u); // под какой-нибудь ёлкой уже лежит наш подарок
+  // Бесплатной лопатой копают, только пока яма открыта и не глубже первых 100 метров.
+  const openPit = (o, it) => o.state === 'DIGGING' && (o.users || []).reduce((a, q) => a + (q.depth || 0), 0) < (((it.instruments || [])[0] || {}).depth || 100);
+  // Во что постучать на этой ферме; заодно запомнить её постройки. only: 'event' — только ивентовые, 'tree' — только ёлки, которые стоят круглый год, 'one' — одна такая ёлка, если у друга ещё ни под одной нет нашего подарка.
+  function knocks(u, objects, spare, only = '') {
+    const ev = [], kinds = new Set(), trees = [], had = treated(u);
     let later = false;
     for (const o of objects) {
       const it = IT[bare(o.item)] || {}, ids = (o.users || []).map((q) => q.id);
@@ -1325,19 +1340,19 @@
         trees.push(String(o.id));
         if (gave(u, 'tree', o.id)) continue;
         if (ids.includes(user) || ids.length >= (it.placesCount || 99)) { later = true; continue; } // хозяин ещё не забрал пряники
-        if (quota('tree') <= 0) continue;
+        if (only === 'event' || quota('tree') <= 0 || (only === 'one' && (had || ev.length))) continue;
         spent.tree = (spent.tree || 0) + 1;
         ev.push(item('remoteNewYear', { objId: o.id, itemId: treePack(it) }));
       } else if (it.type === 'halloweenTower') {
         const kind = packOf(it);
         if (!kind || kinds.has(kind)) continue;
         kinds.add(kind);
-        if (gave(u, kind) || quota(kind, spare) <= 0) continue;
+        if (only === 'tree' || only === 'one' || gave(u, kind) || quota(kind, spare) <= 0) continue;
         spent[kind] = (spent[kind] || 0) + 1;
         ev.push(item('remoteTrickTreating', { objId: o.id, itemId: kind }));
-      } else if (it.type === 'monsterPit' && isFree(IT[PIT]) && !kinds.has('pit')) {
+      } else if (it.type === 'monsterPit' && isFree(IT[PIT]) && !kinds.has('pit') && openPit(o, it)) {
         kinds.add('pit');
-        if (gave(u, 'pit') || quota('pit', spare) <= 0) continue;
+        if (only === 'tree' || only === 'one' || gave(u, 'pit') || quota('pit', spare) <= 0) continue;
         spent.pit = (spent.pit || 0) + 1;
         ev.push(item('remoteMonsterPit', { objId: o.id, itemId: PIT }));
       }
@@ -1362,31 +1377,33 @@
     if (total !== seen.total) keep('knocks', { total, at: Date.now() });
   }
   // Обход по известным постройкам: только туда, где есть место в лимите. За круг не больше 30 ферм, чтобы не ждал урожай.
-  async function patrol() {
+  async function patrol(only = '', most = 30) {
     if (!on('treats')) return 0;
     const mates = new Set(await friendIds()), asks = settings.besedka ? requests.knock : new Set(), idOf = (u) => u.split('.').pop();
-    const todo = [];
+    const todo = [], soft = only === 'tree' || only === 'one', places = (u, p, guest) => (soft ? 0 : p.k.filter((kind) => !gave(u, kind) && quota(kind, guest ? 0 : reserved()) > 0).length)
+      + (only !== 'event' && !(only === 'one' && (treated(u) || /\.b\d+$/.test(u))) && p.again <= Date.now() && quota('tree') > 0 ? p.t.filter((id) => !gave(u, 'tree', id)).length : 0);
     for (const [u, p] of Object.entries(postBook())) {
       if (!mates.has(idOf(u)) && !/^b\d+$/.test(idOf(u))) continue;
       const guest = (guestBook[u] || {}).last > Date.now() - 7 * 864e5;
-      const n = p.k.filter((kind) => !gave(u, kind) && quota(kind, guest ? 0 : reserved()) > 0).length + (p.again <= Date.now() && quota('tree') > 0 ? p.t.filter((id) => !gave(u, 'tree', id)).length : 0);
+      const n = places(u, p, guest);
       if (n) todo.push({ u, guest, rank: (guest ? 100 : 0) + (asks.has(idOf(u)) ? 50 : 0) + n });
     }
     if (order() === 'level') { const level = await levelOf(todo.map((x) => x.u)); todo.sort((a, b) => level(b.u) - level(a.u)); }
     else todo.sort((a, b) => b.rank - a.rank);
     let farms = 0, gifts = 0;
-    for (const { u, guest } of todo.slice(0, 30)) {
+    for (const { u, guest } of todo.slice(0, most)) {
       if (!alive()) break;
-      doing('Стучит в праздничные постройки: ' + ++farms + ' из ' + Math.min(todo.length, 30));
+      if (!places(u, postBook()[u] || { k: [], t: [], again: 0 }, guest)) continue; // лимит кончился по дороге
+      doing((soft ? 'Кладёт подарки под обычные ёлки: ' : 'Стучит в праздничные постройки: ') + ++farms + ' из ' + Math.min(todo.length, most));
       const v = (await goTo(u)).find((e) => e.type === 'gameState');
-      const ev = v ? knocks(u, v.gameObjects, guest ? 0 : reserved()) : [];
-      if (ev.length) { await take(await act(ev)); gifts += ev.length; }
+      const ev = v ? knocks(u, v.gameObjects, guest ? 0 : reserved(), only) : [];
+      if (ev.length) { await take(await act(ev)); gifts += ev.length; if (goal() === 'guests') goalNote(); }
     }
     if (!farms) return 0;
     await goTo(user); await restart();
 const walk = guests().walk; // у кого не было мест или лимита, а теперь получилось
     if (walk && accepted) { const got = walk.later.filter((u) => [S.remoteTrickTreating, S.remoteNewYear, S.remoteMonsterPit].some((l) => (l || []).some((e) => e.user === u))); walk.later = walk.later.filter((u) => !got.includes(u)); walk.hit.push(...got); saveGuests(); }
-    if (gifts) say('стук по постройкам: ферм ' + farms + ', сервер принял подарков ' + accepted + ' из ' + gifts);
+    if (gifts) say((soft ? 'подарки под обычные ёлки: ферм ' : 'стук по постройкам: ферм ') + farms + ', сервер принял подарков ' + accepted + ' из ' + gifts);
     return accepted;
   }
 
@@ -1493,10 +1510,11 @@ const walk = guests().walk; // у кого не было мест или лим�
     const tried = (g.trees = g.trees || []), todo = [...requests.trees].filter((id) => mates.has(id) && !tried.includes(id) && !(S.remoteFertilizeFruitTree || []).some((e) => e.user === prefix + id));
     let helped = 0;
     for (const id of todo) {
-      if (!alive()) break;
+      if (!alive() || watered().length >= WATER) break;
       tried.push(id);
       const v = (await goTo(prefix + id)).find((e) => e.type === 'gameState');
-      if (v && v.gameObjects.some((x) => x.fertilized === false)) { await take(await act([{ type: 'item', action: 'remoteFertilizeFruitTree' }])); helped++; }
+      const ev = v ? water(prefix + id, v.gameObjects) : [];
+      if (ev.length) { await take(await act(ev)); helped++; }
     }
     if (!todo.length) return;
     saveGuests();
@@ -1629,16 +1647,16 @@ const walk = guests().walk; // у кого не было мест или лим�
       const v = (await goTo(u)).find((e) => e.type === 'gameState');
       today.users.push(u);
       if (!v) { saveGuests(); continue; }
-      const o = v.gameObjects, ev = !on('boxes') ? [] : o.filter(looseBox).map((x) => item('pick', { objId: x.id }));
+      const o = v.gameObjects, ev = !on('boxes') || guarded(o) ? [] : o.filter(looseBox).map((x) => item('pick', { objId: x.id }));
       if (on('digs') && v.haveTreasure && !v.isAway) { const spots = digSpots(o); if (spots.length) today.plan[u] = spots; }
       if (on('treats')) {
-        const hits = knocks(u, o, (guestBook[u] || {}).last ? 0 : reserved()), p = postBook()[u];
+        const hits = knocks(u, o, (guestBook[u] || {}).last ? 0 : reserved(), goal() === 'guests' ? 'event' : ''), p = postBook()[u]; // цель «в гости»: под ёлки кладём вторым заходом
         ev.push(...hits);
         if (!/\.b\d+$/.test(u)) { const w = (today.walk = today.walk || { hit: [], empty: [], later: [] }); w[!p ? 'empty' : hits.length || p.k.some((k) => gave(u, k)) || p.t.some((id) => gave(u, 'tree', id)) ? 'hit' : 'later'].push(u); }
       }
-      // удобрить плодовое дерево друга (раз в день у каждого; дерево сервер выбирает сам)
-      if (on('fertilize') && o.some((x) => x.fertilized === false) && !(S.remoteFertilizeFruitTree || []).some((e) => e.user === u)) ev.push({ type: 'item', action: 'remoteFertilizeFruitTree' });
+      ev.push(...water(u, o)); // дерево сервер выбирает сам
       if (ev.length) await take(await act(ev));
+      if (ev.length && goal() === 'guests') goalNote(); // счёт под целью растёт на ходу
       saveGuests();
     }
     if (alive() && on('digs') && Object.keys(today.plan).length) {
@@ -1705,8 +1723,11 @@ const walk = guests().walk; // у кого не было мест или лим�
     if (alive()) { doing('Встречает гостей'); await stage('guests', async () => { await hostGuests(); await answerKnocks(); }); }
     if (alive() && ['none', 'guests'].includes(goal())) { doing('Читает Беседку, новости и обмены'); try { if (goal() === 'none' || on('besedka')) await readBesedka(); if (goal() === 'none') { await readNews(); await readTrades(); } } catch (e) { if (e.kind !== 'net') throw e; } } // без неё круг тоже полезен
     if (alive()) { doing('Раздаёт подарки'); await stage('gifts', wishGifts); }
-    if (alive()) await stage('knocks', async () => { await patrol(); await helpTrees(); });
+    const touring = goal() === 'guests';
+    if (alive()) await stage('knocks', async () => { if (!touring) await patrol(); await helpTrees(); });
     if (alive()) await visits(); // только те, у кого сегодня ещё не были: новые друзья попадают сюда сразу
+    // цель «в гости»: ивентовые постройки в приоритете, потом обычные ёлки: сначала по одной у каждого друга, остаток — у кого их несколько
+    if (alive() && touring) await stage('knocks', async () => { for (const only of ['event', 'one', 'tree']) if (alive()) await patrol(only, Infinity); });
     await restart();
     refusalNote(); strikes = 0; shared.cycles++; goalNote();
     // пока обходили друзей, урожай мог созреть: тогда следующий круг через минуту
@@ -2133,7 +2154,13 @@ const walk = guests().walk; // у кого не было мест или лим�
     const g = store.get('guests.' + store.get('user', ''), null);
     if (!g || g.day !== mskDay()) return 'Сегодня ещё не ходил.';
     const real = (g.users || []).filter((u) => !/\.b\d+$/.test(u)).length, w = g.walk || { hit: [], empty: [], later: [] }, came = (g.came || []).length, back = (g.came || []).filter((u) => (g.answered || []).includes(u)).length;
-    return 'Сегодня к вам пришли: ' + came + ', ответил: ' + back + ', осталось ответить: ' + (came - back) + '. Обошёл друзей: ' + real + (g.total ? ', осталось: ' + Math.max(0, g.total - 10 - real) : '') + '. Постучал: ' + w.hit.length + ', стучать некуда: ' + w.empty.length + ', нет мест или кончился лимит: ' + w.later.length + '.';
+    const walked = 'Обошёл друзей: ' + real + (g.total ? ', осталось: ' + Math.max(0, g.total - 10 - real) : '') + '. ';
+    if (goal() === 'guests') {
+      const n = store.get('goalNow.' + store.get('user', ''), {});
+      return 'Сегодня к вам стучали: ' + came + '. ' + walked + 'Подарки оставил у ' + w.hit.length + ', стучать некуда у ' + w.empty.length + ', ещё ждут: ' + w.later.length + '.'
+        + (n.goal === 'guests' ? ' За сутки: в ивентовые постройки ' + n.event + ', под обычные ёлки ' + n.tree + ' из ' + LIMIT.tree + ', удобрено деревьев ' + n.water + ' из ' + WATER + '.' : '');
+    }
+    return 'Сегодня к вам пришли: ' + came + ', ответил: ' + back + ', осталось ответить: ' + (came - back) + '. ' + walked + 'Постучал: ' + w.hit.length + ', стучать некуда: ' + w.empty.length + ', нет мест или кончился лимит: ' + w.later.length + '.';
   }
   function sowView() { // что сажать: сам, ждать или выбранное растение
     const pick = h('select', { ariaLabel: 'Что сажать' }), note = h('p', { className: 'soft' });

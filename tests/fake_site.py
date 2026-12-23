@@ -83,10 +83,14 @@ class FakeSite:
             [],
         )  # склад построек, мозги, бонусы, ямы
         self.pit_owners, self.bare = set(), set()  # у кого яма; у кого стучать некуда
+        self.pit = {"state": "DIGGING", "users": [{"user": "x", "depth": 7}]}  # яма друга
+        self.guarded, self.opened = set(), set()  # у кого сторож; у кого открывали сундуки
+        self.orchards, self.ripe, self.watered = set(), set(), []  # сады; созревшие; кого полили
         self.areas, self.islands = [], []  # купленные участки; другие острова игрока
         self.world = None  # своя карта, если нужна тесная ферма
         self.cash, self.thief = 7, False  # thief: зомбаксы пропадают сами
         self.broken = 0  # столько раз справочник ответит ошибкой
+        self.forest = 1  # сколько обычных ёлок у друга
         self.trees, self.packs, self.limit = [], [], 100  # что уже подарено; предел сервера
         self.coins, self.xp, self.storage = 1000, 40, {}
         self.objects = [
@@ -190,7 +194,7 @@ class FakeSite:
                 "storageItems": [{"item": f"@{k}", "count": n} for k, n in self.storage.items()],
                 "remoteNewYear": self.trees, "remoteTrickTreating": self.packs,
                 "locationInfos": self.islands, "storageGameObjects": self.stored, "brainsCount": self.brains,
-                "burySlots": self.bury_slots,
+                "burySlots": self.bury_slots, "remoteFertilizeFruitTree": self.watered,
                 "buffs": {"list": self.buffs}, "remoteMonsterPit": self.pits, "allMissions": self.missions, "gifts": self.gifts, "collectionItems": {},
             }  # fmt: skip
             place = {
@@ -228,9 +232,16 @@ class FakeSite:
             ]
             guest.append(self.obj(4, "PALACE", 3, 3))
             if self.here in self.pit_owners:
-                guest.append(self.obj(5, "PIT", 7, 7))
+                guest.append(self.obj(5, "PIT", 7, 7, **self.pit))
             if self.here in self.bare:
                 guest = [self.obj(2, "FENCE", 1, 1)]
+            for n in range(1, self.forest):
+                guest.append(self.obj(100 + n, "ELKA", 10 + n, 2))
+            if self.here in self.guarded:
+                guest.append(self.obj(6, "GUARD", 8, 8))
+            if self.here in self.orchards | self.ripe:
+                end = -1 if self.here in self.ripe else 9_000_000
+                guest.append(self.obj(8, "APPLE", 9, 9, fertilized=False, jobFinishTime=end))
             if self.here in self.rich:
                 guest += [self.obj(n, "D_IDOL2", n, 9) for n in range(10, 15)]
             return {"type": "gameState", "haveTreasure": True, "gameObjects": guest}
@@ -256,6 +267,10 @@ class FakeSite:
             row["count"] -= 1
             self.stored = [x for x in self.stored if x["count"] > 0]
             self.objects.append(self.obj(event["objId"], event["itemId"], event["x"], event["y"]))
+        if action == "remoteFertilizeFruitTree":
+            self.watered.append({"user": self.here})
+        if action == "pick" and event.get("objId") and self.here != ME:
+            self.opened.add(self.here)
         if action == "remoteMonsterPit":
             self.pits.append({"user": self.here})
         if action == "move":

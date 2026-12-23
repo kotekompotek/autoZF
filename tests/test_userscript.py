@@ -1126,10 +1126,19 @@ def test_goal_is_set_up_on_the_home_tab(web):
     assert not panel.get_by_label("Что сажать").is_visible()
 
 
+def festive():
+    """Яма, бесплатная лопата к ней, сторож и плодовое дерево."""
+    return [
+        {"id": "PIT", "type": "monsterPit", "name": "Яма", "objAnim": ["small"],
+         "instruments": [{"depth": 100}, {"depth": 500}]},
+        {"id": "MONSTER_PIT_1_INSTRUMENT_PACK_DEFAULT", "type": "storageBox", "buyCash": 0},
+        {"id": "GUARD", "type": "guardGrave", "name": "Сторож", "objAnim": ["small"]},
+        {"id": "APPLE", "type": "fruitTree", "name": "Яблоня", "objAnim": ["small"]},
+    ]  # fmt: skip
+
+
 def test_goal_guests_walks_by_level_and_counts(web):
-    pit = {"id": "PIT", "type": "monsterPit", "name": "Яма", "objAnim": ["small"]}
-    spade = {"id": "MONSTER_PIT_1_INSTRUMENT_PACK_DEFAULT", "type": "storageBox", "buyCash": 0}
-    browser = web(with_items(pit, spade))
+    browser = web(with_items(*festive()))
     site = browser.site
     site.friends = [31, 32, 33]
     site.levels = {"1.103.31": 5, "1.103.32": 40, "1.103.33": 20}
@@ -1143,7 +1152,77 @@ def test_goal_guests_walks_by_level_and_counts(web):
     assert site.pits == [{"user": "1.103.32"}] and len(site.did("remoteMonsterPit")) == 1
     assert not site.did("remoteDig") and not site.did("buy")
     text = page.locator(".panel").inner_text()
-    assert "Обошёл друзей: 3, осталось: 0. Постучал: 2, стучать некуда: 1" in text
+    assert "Обошёл друзей: 3, осталось: 0. Подарки оставил у 2, стучать некуда у 1" in text
+
+
+def test_goal_guests_gives_event_buildings_first_and_owes_nothing(web):
+    browser = web(with_items(*festive()))
+    site = browser.site
+    site.friends = [31, 32]
+    page = browser.open(**{"autozf.settings": {"goal": "guests"}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    gifts = [e["action"] for e in site.events if e["action"].startswith("remote")]
+    towers, trees = gifts.count("remoteTrickTreating"), gifts.count("remoteNewYear")
+    assert towers and trees  # сначала все дворцы, потом все обычные ёлки
+    assert gifts == ["remoteTrickTreating"] * towers + ["remoteNewYear"] * trees
+    went = {e["user"] for e in site.did("gameState")}
+    assert not {"1.103.8", "1.103.9"} & went  # к постучавшим в ответ не ходит
+    day = page.evaluate("JSON.parse(localStorage['autozf.guests.1.103.777'])")
+    book = page.evaluate("JSON.parse(localStorage['autozf.book.1.103.777'])")
+    assert {"1.103.8", "1.103.9"} <= set(day["came"]) and {"1.103.8", "1.103.9"} <= set(book)
+
+
+def test_goal_guests_gives_every_friend_one_tree_before_second_ones(web):
+    browser = web(with_items(*festive()))
+    site = browser.site
+    site.friends, site.forest = [31, 32, 33], 3
+    site.levels = {"1.103.31": 50, "1.103.32": 40, "1.103.33": 30}
+    site.trees = [{"user": "1.103.900", "treeId": n} for n in range(146)]  # осталось 4 из 150
+    page = browser.open(**{"autozf.settings": {"goal": "guests"}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    fed = [t["user"][-2:] for t in site.trees[146:]]
+    assert fed == ["31", "32", "33", "31"]  # каждому по одной, остаток старшему
+
+
+@pytest.mark.parametrize("goal", ["guests", "none"])
+def test_guarded_boxes_are_left_alone(web, goal):
+    browser = web(with_items(*festive()))
+    site = browser.site
+    site.friends, site.guarded = [31, 32], {"1.103.31"}
+    page = browser.open(**{"autozf.settings": {"goal": goal}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert "1.103.32" in site.opened and "1.103.31" not in site.opened
+
+
+@pytest.mark.parametrize("used, helped", [(0, 2), (19, 1), (20, 0)])
+def test_fruit_trees_are_watered_up_to_the_daily_limit(web, used, helped):
+    browser = web(with_items(*festive()))
+    site = browser.site
+    site.friends, site.orchards = [31, 32, 33], {"1.103.31", "1.103.32", "1.103.b1"}
+    site.ripe = {"1.103.33"}
+    site.watered = [{"user": f"1.103.{900 + n}"} for n in range(used)]
+    page = browser.open(**{"autozf.settings": {"goal": "guests"}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert len(site.did("remoteFertilizeFruitTree")) == helped
+    assert f"удобрено деревьев {used + helped} из 20" in page.locator(".panel").inner_text()
+
+
+@pytest.mark.parametrize(
+    "pit", [{"state": "BURIED"}, {}, {"state": "DIGGING", "users": [{"user": "x", "depth": 100}]}]
+)
+def test_pit_is_dug_only_while_the_free_spade_works(web, pit):
+    browser = web(with_items(*festive()))
+    site = browser.site
+    site.friends, site.pit_owners, site.pit = [31], {"1.103.31"}, pit
+    page = browser.open(**{"autozf.settings": {"goal": "guests"}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert "1.103.31" in [e["user"] for e in site.did("gameState")]
+    assert not site.did("remoteMonsterPit")
 
 
 def test_guest_streak_is_shown(web):
