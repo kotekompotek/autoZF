@@ -683,7 +683,7 @@ def test_page_refreshes_itself_to_pick_up_a_new_version(web):
     for old, new in (
         ("FRESH = 60 * MINUTE", "FRESH = 3000"),
         ("touched < 2 * MINUTE", "touched < 1000"),
-        ("publish(true); renew(); }, 60e3)", "publish(true); renew(); }, 300)"),
+        ("renew(); shareReport(); }, 60e3)", "renew(); shareReport(); }, 300)"),
     ):
         assert source.count(old) == 1
         source = source.replace(old, new)
@@ -1021,6 +1021,7 @@ def test_report_is_sealed_signed_and_can_be_erased(web):
     assert not sent and "Отчёт" not in sealed
     text = reader.decrypt(reader.verify(slot, sealed), secret)
     assert "Отчёт autoZF " in text and "собрано грядок" in text and ", 14000, " in text
+    assert "Подробности:" in text and '"мозги"' in text and "запуск: " in text
     for private in ("Аня", "Вася", "1.103.", "Секретная", "13991"):
         assert private not in text
     fake = json.loads(sealed)
@@ -1037,15 +1038,83 @@ def test_report_is_sealed_signed_and_can_be_erased(web):
     assert page.evaluate("localStorage['autozf.share']") == "false"
 
 
+def last_report(page):
+    return page.evaluate(
+        "(JSON.parse(localStorage['autozf.shareSent'] || 'null') || {}).text || ''"
+    )
+
+
+def quick_beat():
+    """Проверка «не пора ли отправить» идёт раз в минуту; в тесте пять раз в секунду."""
+    old = "shareReport(); }, 60e3);"
+    assert SOURCE.count(old) == 1
+    return with_mail(SOURCE.replace(old, "shareReport(); }, 200);"))
+
+
+def test_old_consent_keeps_only_the_old_reports_until_answered(web):
+    browser = web(quick_beat())
+    page = browser.open(**{
+        "autozf.on": True, "autozf.share": True, "autozf.shareTerms": 2,
+        "autozf.guests.1.103.777": busy_day(),
+    })  # fmt: skip
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    page.wait_for_function("!!localStorage['autozf.shareSent']")
+    assert "Журнал:" in last_report(page) and "Подробности:" not in last_report(page)
+    if not page.locator(".panel").is_visible():
+        page.locator(".pill").click()
+    panel = page.locator(".panel")
+    panel.get_by_text("Отчёты стали чаще и подробнее").wait_for()  # работа при этом не стоит
+    assert panel.locator(".big").inner_text() == "Остановить"
+    panel.get_by_role("button", name="Отправлять", exact=True).click()
+    page.wait_for_function("localStorage['autozf.shareSent'].includes('Подробности:')")
+    assert not panel.get_by_text("Отчёты стали чаще и подробнее").is_visible()
+
+
+def test_important_news_go_out_soon_and_silence_sends_nothing(web):
+    browser = web(quick_beat())
+    page = browser.open(**{
+        "autozf.share": True, "autozf.shareTerms": 3, "autozf.guests.1.103.777": busy_day(),
+    })  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    page.wait_for_function("!!localStorage['autozf.shareSent']")
+    ago = "(m, hot) => { localStorage['autozf.shareLast'] = Date.now() - m * 6e4;"
+    ago += " localStorage['autozf.shareHot'] = hot; }"
+    page.evaluate(ago.replace("(m, hot)", "([m, hot])"), [1, False])
+    tab(page, "Что делать")
+    page.evaluate("window.wasSent = localStorage['autozf.shareSent']")
+    page.locator("select[name=speed]").wait_for()
+    page.locator("select[name=speed]").select_option("x2")
+    page.wait_for_timeout(700)
+    assert page.evaluate("window.wasSent === localStorage['autozf.shareSent']")  # минуты мало
+    page.evaluate("localStorage['autozf.shareLast'] = Date.now() - 3 * 6e4")
+    page.wait_for_function("window.wasSent !== localStorage['autozf.shareSent']")
+    assert "speed real → x2" in last_report(page)
+    sent = page.evaluate("localStorage['autozf.shareSent']")
+    page.evaluate("localStorage['autozf.shareNext'] = 1")  # срок настал, а нового нет
+    page.wait_for_timeout(700)
+    assert page.evaluate("localStorage['autozf.shareSent']") == sent
+
+
+def test_refusal_names_the_action_in_details(web):
+    source = broken(("S.playerStatus.useBrain === true ? 1 : 0", "false ? 1 : 0"))
+    browser, _ = seven_pairs(web, True, source=source)
+    page, _ = clear_round(browser, "wood")
+    lines = [x["text"] for x in page.evaluate("JSON.parse(localStorage['autozf.trace'])")]
+    assert any(x.startswith("отказ сервера: SERVER_NO_BRAINS ← gain WG") for x in lines)
+    assert any("Действия: " in x and "gain 10" in x and "Этапы: " in x for x in lines)
+    assert any(x.startswith("рабочие: ") and "WG2: в пути (7)" in x for x in lines)
+
+
 def test_report_goes_as_a_file_when_the_manager_spoils_the_type(web):
-    page = web(with_mail()).open(**{"autozf.share": True, "autozf.shareTerms": 2})
+    page = web(with_mail()).open(**{"autozf.share": True, "autozf.shareTerms": 3})
     page.evaluate("localStorage.mailPicky = 1")
     launch(page)
     page.wait_for_function("Object.keys(JSON.parse(localStorage.mail || '{}')).length === 2")
 
 
 def test_unread_report_list_is_not_wiped(web):
-    page = web(with_mail()).open(**{"autozf.share": True, "autozf.shareTerms": 2})
+    page = web(with_mail()).open(**{"autozf.share": True, "autozf.shareTerms": 3})
     page.evaluate("localStorage.mailTorn = 1")
     launch(page)
     page.wait_for_function("(localStorage['autozf.shareFail'] || '').includes('не прочитан')")
@@ -1055,7 +1124,7 @@ def test_unread_report_list_is_not_wiped(web):
 def test_failed_report_does_not_stop_the_game(web):
     browser = web(with_mail())
     page = browser.open(
-        **{"autozf.share": True, "autozf.shareTerms": 2, "autozf.guests.1.103.777": busy_day()}
+        **{"autozf.share": True, "autozf.shareTerms": 3, "autozf.guests.1.103.777": busy_day()}
     )
     page.evaluate("localStorage.mailDown = 1")
     launch(page)
@@ -1288,11 +1357,11 @@ def test_clear_replaces_singles_with_a_stored_pair(web, brains, crew):
     assert len(site.did("moveToStorage")) == again == 2
 
 
-def seven_pairs(web, zombie, **look):
+def seven_pairs(web, zombie, source=None, **look):
     """Ферма игрока из отчёта 23.12.2026: 17 мозгов, 7 пар и 3 одиночных."""
     field = {n: ("WG2", n * 12 - 12, 0, {}) for n in range(1, 8)}
     field |= {n: ("WG", n * 10 - 80, 20, dict(look)) for n in range(8, 11)}
-    browser, site = clear_farm(web, field, {}, brains=17, trees=12)
+    browser, site = clear_farm(web, field, {}, brains=17, trees=12, source=source)
     site.extra = {"playerStatus": {"id": "PS", "useBrain": zombie}}
     return browser, site
 

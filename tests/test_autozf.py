@@ -1,7 +1,9 @@
+import importlib.util
 import io
 import json
 import struct
 import zlib
+from pathlib import Path
 
 import pytest
 
@@ -1231,3 +1233,16 @@ def test_example_config_puts_settings_at_the_top_level():
 
     example = config.load(Path(__file__).parent.parent / "config.example.toml")
     assert example.other_window_wait == 900 and example.keep == {}
+
+
+def test_reader_shows_only_new_lines():
+    pytest.importorskip("cryptography")
+    path = Path(__file__).parent.parent / "tools/read_reports.py"
+    spec = importlib.util.spec_from_file_location("reader", path)
+    reader = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reader)
+    old = "Отчёт\n\nЖурнал:\nа\nб\nв\n\nПодробности:\n1"
+    new = "Отчёт\n\nЖурнал:\nб\nв\nг\n\nСоставлен: х\n\nПодробности:\n1\n2"
+    assert reader.news(old, new) == ["г", "2"]
+    assert reader.news("", new) == ["б", "в", "г", "1", "2"]
+    assert reader.news(new, new) == []

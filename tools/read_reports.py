@@ -1,6 +1,8 @@
 """Скачать, проверить и расшифровать отчёты autoZF. Нужен закрытый ключ автора, в репозитории его нет.
 
-Запуск: pip install cryptography requests; python tools/read_reports.py autozf-reports-key.pem [папка]
+Запуск: pip install cryptography requests; python tools/read_reports.py autozf-reports-key.pem [папка] [--watch]
+Печатает только новые строки. Всё, что приходило, копится рядом в файлах «….history.txt».
+--watch: проверять раз в две минуты, пока не остановят.
 Подпись говорит, что отчёт прислала та же установка и его не меняли. Подробнее: docs/reports.md.
 """
 
@@ -58,15 +60,45 @@ def decrypt(body: str, secret) -> str:
     return text.decode()
 
 
-def main() -> int:
-    import requests
+def news(old: str, new: str) -> list[str]:
+    """Чего из нового отчёта не было в прошлом: и журнал, и подробности только дописываются."""
+    out = []
+    for title in ("Журнал:", "Подробности:"):
+        was, now = (part(text, title) for text in (old, new))
+        same = next((k for k in range(min(len(was), len(now)), 0, -1) if was[-k:] == now[:k]), 0)
+        out += now[same:]
+    return out
 
-    if len(sys.argv) < 2:
+
+def part(text: str, title: str) -> list[str]:
+    """Строки раздела: от заголовка до пустой строки."""
+    lines = text.split("\n")
+    if title not in lines:
+        return []
+    rest = lines[lines.index(title) + 1 :]
+    return rest[: rest.index("")] if "" in rest else rest
+
+
+def main() -> int:
+    args = [x for x in sys.argv[1:] if x != "--watch"]
+    if not args:
         print(__doc__)
         return 1
-    secret = serialization.load_pem_private_key(Path(sys.argv[1]).read_bytes(), None)
-    folder = Path(sys.argv[2] if len(sys.argv) > 2 else "reports")
+    secret = serialization.load_pem_private_key(Path(args[0]).read_bytes(), None)
+    folder = Path(args[1] if len(args) > 1 else "reports")
     folder.mkdir(exist_ok=True)
+    if "--watch" not in sys.argv:
+        return fetch(secret, folder)
+    while True:
+        try:
+            fetch(secret, folder, quiet=True)
+        except OSError as error:  # сайт временно не отвечает: requests наследует OSError
+            print(f"не прочиталось, попробую снова: {error}", flush=True)
+        time.sleep(120)
+
+
+def fetch(secret, folder: Path, quiet: bool = False) -> int:
+    import requests
 
     def get(key):
         answer = requests.get(SITE + key, timeout=30)
@@ -83,14 +115,23 @@ def main() -> int:
         if sealed == "deleted":
             continue
         try:
-            (folder / f"{slot}.txt").write_text(
-                decrypt(verify(slot, sealed), secret), encoding="utf-8"
-            )
+            text = decrypt(verify(slot, sealed), secret)
             good += 1
+            file, past = folder / f"{slot}.txt", folder / f"{slot}.history.txt"
+            old = file.read_text(encoding="utf-8") if file.exists() else ""
+            if old == text:
+                continue
+            fresh = news(old, text)
+            file.write_text(text, encoding="utf-8")
+            with past.open("a", encoding="utf-8") as history:
+                history.writelines(line + "\n" for line in fresh)
+            print(f"\n=== {slot}: {text.splitlines()[0]}, новых строк {len(fresh)}")
+            print("\n".join(fresh), flush=True)
         except ValueError as error:
             bad += 1
             print(f"{slot}: отброшен, {error}")
-    print(f"отчётов: {good}, отброшено: {bad}, папка: {folder}")
+    if not quiet:
+        print(f"отчётов: {good}, отброшено: {bad}, папка: {folder}")
     return 0
 
 

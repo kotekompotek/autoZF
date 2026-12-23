@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.19.4
+// @version      1.20.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -23,7 +23,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.19.4';
+  const VERSION = '1.20.0';
   if (document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -148,7 +148,11 @@
   const readSettings = () => { const saved = store.get('settings', {}) || {}; settings = Object.fromEntries(Object.keys(DEFAULTS).map((k) => [k, k in saved ? cleaned(k, saved[k]) : DEFAULTS[k]])); };
   readSettings();
   // храним только отличия: новые версии смогут менять значения по умолчанию
-  const saveSettings = () => store.set('settings', Object.fromEntries(Object.entries(settings).filter(([k, v]) => v !== DEFAULTS[k])));
+  const saveSettings = () => {
+    const was = store.get('settings', {}) || {}, changed = Object.keys(DEFAULTS).filter((k) => (k in was ? was[k] : DEFAULTS[k]) !== settings[k]);
+    store.set('settings', Object.fromEntries(Object.entries(settings).filter(([k, v]) => v !== DEFAULTS[k])));
+    if (changed.length) trace('настройки: ' + changed.map((k) => (k === 'giftMsg' ? 'подпись к подарку изменена' : k + ' ' + (k in was ? was[k] : DEFAULTS[k]) + ' → ' + settings[k])).join(', '), true);
+  };
   // Доля игрового времени, которую ждём после действия. 0: «Турбо», не ждём совсем.
   const SPEED = { real: 1, x2: 0.5 };
   const share = () => (settings.turbo ? 0 : SPEED[settings.speed]);
@@ -201,8 +205,14 @@
     if (now) { clearTimeout(publishTimer); save(); } else if (!publishTimer) publishTimer = setTimeout(save, 300);
     draw();
   }
-  const say = (text, bad = false) => { shared.log.push({ t: Date.now(), text, bad }); shared.log.splice(0, shared.log.length - 200); publish(); };
-  const doing = (phase) => { shared.phase = phase; shared.nextAt = 0; publish(); };
+  let lastBad = '';
+  const say = (text, bad = false) => { shared.log.push({ t: Date.now(), text, bad }); shared.log.splice(0, shared.log.length - 200); if (bad && text !== lastBad) { lastBad = text; store.set('shareHot', true); } publish(); };
+  // Подробности для отчёта. На панель не выводятся. Имён и номеров игроков здесь быть не должно: только названия предметов, действия и числа.
+  // hot: важная новость, отчёт уйдёт в ближайшие минуты.
+  const trace = (text, hot = false) => { store.set('trace', [...store.get('trace', []), { t: Date.now(), text: String(text).slice(0, 700) }].slice(-400)); if (hot) store.set('shareHot', true); };
+  let acts = {}, stages = {}, stageName = '', stageAt = 0; // что сделано в этом круге и сколько длился каждый этап
+  function stageMark(name) { if (name === stageName) return; if (stageName) stages[stageName] = (stages[stageName] || 0) + Date.now() - stageAt; stageName = name; stageAt = Date.now(); }
+  const doing = (phase) => { stageMark(phase.replace(/[:(].*$/, '').trim()); shared.phase = phase; shared.nextAt = 0; publish(); };
   const working = () => shared.active && (mine || Date.now() - shared.beat < 150e3); // вкладка могла закрыться, не попрощавшись
   const allowed = () => store.get('allowed', false) === true; // человек подтвердил, что поддержка ему разрешила
   const wanted = () => allowed() && store.get('on', false) === true;
@@ -296,10 +306,16 @@
     return true;
   }
   // Отказы сервера приходят событием alert, а не ошибкой. Раньше они терялись, и было не понять, почему действие не сработало.
-  let refusals = {};
+  let refusals = {}, denied = {}; // denied: то же, но с действием, на которое сервер ответил отказом
+  function deedName(e) { // «gain Дровосек к Ель»: только названия из справочника игры
+    const named = (id) => { const o = id !== undefined && scene.get(id); return o && o.item ? nm(o.item) : ''; }, what = typeof e.itemId === 'string' && e.itemId ? nm(e.itemId) : named(e.objId), to = named(e.extraId);
+    return e.action + (what ? ' ' + what : '') + (to ? ' к ' + to : '');
+  }
   function refusalNote() {
     const list = Object.entries(refusals);
     refusals = {};
+    for (const [key, n] of Object.entries(denied)) if (n > 1) trace('отказов за круг: ' + n + ', ' + key);
+    denied = {};
     if (list.length) say('сервер отказал: ' + list.map(([code, n]) => code + (n > 1 ? ' (' + n + ')' : '')).join(', '));
   }
   // Сколько действие занимает в самой игре, мс. Числа из кода клиента, откуда какое: docs/client.md, «Скорость».
@@ -368,7 +384,13 @@
   }
   async function send(events) {
     const r = await go({ type: 'EVT', events: events.map((e) => { if (e.action === 'remoteDig') sent.set(evId + 1, e); if (e.type === 'game') playedGame(e); return { ...e, id: ++evId }; }), time: now() });
-    for (const e of r.events || []) if (e && e.type === 'alert' && /^SERVER_[A-Z_]+$/.test(e.msg) && !/_(OK|BEGIN|SUCCESFULL)$/.test(e.msg)) refusals[e.msg] = (refusals[e.msg] || 0) + 1; // только код: текста игроков в нём нет
+    for (const e of r.events || []) if (e && e.type === 'alert' && /^SERVER_[A-Z_]+$/.test(e.msg) && !/_(OK|BEGIN|SUCCESFULL)$/.test(e.msg)) { // только код: текста игроков в нём нет
+      refusals[e.msg] = (refusals[e.msg] || 0) + 1;
+      const key = e.msg + ' ← ' + [...new Set(events.map(deedName))].slice(0, 6).join(', ');
+      if (!denied[key]) trace('отказ сервера: ' + key, !/STOLEN|GUARDED|NO_TRIES|TREASURE|_PIT_/.test(e.msg)); // чужой сундук и дневной предел — обычное дело, не новость
+      denied[key] = (denied[key] || 0) + 1;
+    }
+    for (const e of events) acts[e.action] = (acts[e.action] || 0) + 1;
     return r.events || [];
   }
   async function rush(evs) { // «Турбо»: пачками по 20
@@ -1346,6 +1368,27 @@
     for (const o of G) { const t = T(o) || '?'; if (['woodTree', 'stone', 'seed', 'ground', 'slag', 'decoration'].includes(t)) kinds[t] = (kinds[t] || 0) + 1; else { const k = nm(o.item) + (o.level ? ' ур. ' + o.level : ''); kinds[k] = (kinds[k] || 0) + 1; } }
     const b = brains();
     keep('farm', { objects: kinds, brains: { всего: b.have, временных: b.temporary, занято: b.used }, islands: (S.locationInfos || []).map((l) => l.id || l.locationId || '').filter(Boolean), quests: activeMissions().map((q) => bare(q.item)) });
+  }
+  let toldCrew = '';
+  function farmDetail() { // снимок фермы для подробного отчёта: рабочие, мозги, склад, грядки. Сбой здесь не должен мешать игре
+    try {
+      const t = now(), count = (list) => list.reduce((a, k) => ({ ...a, [k]: (a[k] || 0) + 1 }), {}), seeds = G.filter((o) => T(o) === 'seed'), wait = seeds.map((o) => o.jobFinishTime).filter((x) => x > t);
+      const crew = count(G.filter((o) => isWorker(o) || isStaff(o)).map((o) => nm(o.item) + ': ' + (atHome(o) ? 'дома' : isWorker(o) ? (onJob(o) ? 'в пути' : 'вернулся') : 'занят') + (loot(o).length ? ', готового ' + loot(o).length : '')));
+      const left1 = (kind) => ({ доступно: targets(kind).length, всего: G.filter((o) => T(o) === TARGET[kind]).length });
+      keep('snap', {
+        рабочие: crew,
+        мозги: { постоянных: S.brainsCount || 0, соседей: (S.burySlots || []).filter((b) => b.user).length, мест_для_соседей: (S.burySlots || []).filter((b) => b.enabled).length, временных_часов_осталось: (S.buyedBrains || []).filter((b) => b.endTime > t).map((b) => (b.count || 1) + ' на ' + Math.round((b.endTime - t) / 36e4) / 10), персонаж: selfBrain(), держат_рабочие: G.reduce((a, o) => a + holds(o), 0) },
+        на_складе: Object.fromEntries((S.storageGameObjects || []).filter((x) => x && x.item).map((x) => [nm(x.item), x.count || 1])),
+        деревья: left1('wood'), камни: left1('stone'), грядки: { ...count(seeds.map((o) => nm(o.item))), пустых: G.filter((o) => ['ground', 'slag'].includes(T(o))).length, созрело: seeds.length - wait.length, минут_до_урожая: wait.length ? Math.round((Math.min(...wait) - t) / 6e4) : null },
+        план_посадок: cropPlan(user),
+      });
+      const text = Object.entries(crew).map(([k, n]) => k + ' (' + n + ')').join('; ');
+      if (text !== toldCrew) { toldCrew = text; trace('рабочие: ' + (text || 'нет')); }
+    } catch (e) { trace('снимок фермы не собрался: ' + e.message, true); }
+  }
+  function roundDetail(ms, wait) { // чем был занят круг
+    const time = (x) => (x < 6e4 ? Math.round(x / 1000) + ' с' : Math.round(x / 6e3) / 10 + ' мин'), list = (o, f) => Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, n]) => k + ' ' + f(n)).join(', ') || 'нет';
+    trace('круг ' + shared.cycles + ': ' + time(ms) + '. Действия: ' + list(acts, String) + '. Этапы: ' + list(stages, time) + '. Следующий через ' + time(wait) + '. Скорость ' + (settings.turbo ? 'turbo' : settings.speed) + (document.hidden ? ', вкладка в фоне' : ''));
   }
   async function field() { // своя ферма: всё, что включено в настройках
     await restart();
@@ -2328,10 +2371,14 @@ const walk = guests().walk; // у кого не было мест или лим�
     return Math.min(strikes, 15) * MINUTE;
   }
   async function full() { // полный круг; возвращает, сколько ждать следующего
+    const began = Date.now();
+    acts = {}; stages = {}; stageName = '';
+    doing('Подключается к игре');
     await open();
     const was = shared.me;
     doing('Работает на ферме');
     await field(); // сначала своя ферма: обход друзей долгий, урожай не ждёт
+    farmDetail();
     shareReport(); // первый отчёт не ждёт конца круга
     if (alive()) { doing('Встречает гостей'); await stage('guests', async () => { await hostGuests(); await answerKnocks(); }); }
     if (alive() && ['none', 'guests'].includes(goal())) { doing('Читает Беседку, новости и обмены'); try { if (goal() === 'none' || on('besedka')) await readBesedka(); if (goal() === 'none') { await readNews(); await readTrades(); } } catch (e) { if (e.kind !== 'net') throw e; } } // без неё круг тоже полезен
@@ -2349,8 +2396,10 @@ const walk = guests().walk; // у кого не было мест или лим�
     const t = now();
     const times = ripe() ? [t] : G.map((o) => o.jobFinishTime || o.jobEndTime).filter((x) => x > t), signed = (n) => (n >= 0 ? '+' : '−') + Math.abs(n).toLocaleString('ru');
     say('круг закончен: опыт ' + signed(S.experience - was.xp) + ', монеты ' + signed(S.gameMoney - was.coins));
+    const wait = Math.min(Math.max((times.length ? Math.min(...times) - t : 15 * MINUTE) + 5e3, MINUTE), 15 * MINUTE);
+    stageMark(''); farmDetail(); roundDetail(Date.now() - began, wait);
     shareReport();
-    return Math.min(Math.max((times.length ? Math.min(...times) - t : 15 * MINUTE) + 5e3, MINUTE), 15 * MINUTE);
+    return wait;
   }
 
   // Отдельные действия с кнопок. Кнопка разрешает своё, даже если в настройках оно выключено.
@@ -2411,7 +2460,9 @@ const walk = guests().walk; // у кого не было мест или лим�
     store.set('version', VERSION);
     if (before && !store.get('speedTold', false)) say('теперь скорость реалистичная: каждое действие длится столько же, сколько в игре. Сменить её можно на вкладке «Что делать»: «х2» или «Турбо».');
     store.set('speedTold', true);
-    const beat = setInterval(() => { publish(true); renew(); }, 60e3);
+    trace('запуск: ' + VERSION + ', цель ' + goal() + ', вкладка ' + (document.hidden ? 'в фоне' : 'открыта'));
+    if (renewing() && store.get('shareTold', 0) !== SHARE_TERMS) { store.set('shareTold', SHARE_TERMS); say('условия отчётов изменились: ответьте на главной вкладке, отправлять ли их дальше', true); }
+    const beat = setInterval(() => { publish(true); renew(); shareReport(); }, 60e3); // обход друзей долгий: новости не ждут конца круга
     const flow = friendFlow();
     while (alive()) {
       if (pending) { const name = pending; pending = ''; await perform(name); if (!alive()) break; }
@@ -2427,7 +2478,8 @@ const walk = guests().walk; // у кого не было мест или лим�
     await flow;
     clearInterval(beat);
     say('остановлено');
-    shareReport(10);
+    store.set('shareHot', true);
+    shareReport(10, 0.5);
     finish();
   }
   let asking = null; // что сделать, когда человек подтвердит разрешение поддержки
@@ -2437,7 +2489,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     if (canShare && shareChoice() === null) { choosing = then; show('home'); return false; }
     return true;
   }
-  function choose(yes) { const then = choosing; store.set('share', yes); store.set('shareTerms', SHARE_TERMS); choosing = null; if (yes) store.set('shareNext', 0); if (then) then(); draw(); }
+  function choose(yes) { const then = choosing; store.set('share', yes); store.set('shareTerms', SHARE_TERMS); choosing = null; if (yes) store.set('shareNext', 0); if (then) then(); if (yes && mine) shareReport(); draw(); }
   function confirmed() { const then = asking; store.set('allowed', true); asking = null; then(); draw(); }
   const HOME = '/about'; // лёгкая страница «Об игре»: сама игра на ней не запущена и сессию не занимает
   function start() {
@@ -2810,22 +2862,26 @@ const walk = guests().walk; // у кого не было мест или лим�
     return el;
   }
   // Отчёт для автора: человек видит его целиком и отправляет сам. Имена, номера игроков и подпись к подаркам не попадают.
-  function report(rounded = false) { // rounded: для отправки, чтобы по точному опыту нельзя было найти игрока в рейтинге
+  function report(rounded = false, detail = true) { // rounded: для отправки, чтобы по точному опыту нельзя было найти игрока в рейтинге
     const who = store.get('user', ''), farm = store.get('farm.' + who, {}), own = Object.fromEntries(Object.entries(settings).filter(([k, v]) => k !== 'giftMsg' && v !== DEFAULTS[k]));
     const clean = (t) => t.replace(/^гости: .*?;/, 'гости: (имена скрыты);').replace(/\b\d+\.\d+\.\d+\b(?!\s*→)/g, (x) => (/^1\.\d{1,2}\.\d{1,2}$/.test(x) ? x : '(номер)'));
     const time = (t) => new Date(t).toLocaleString('ru', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
     return ['Отчёт autoZF ' + VERSION, 'Браузер: ' + navigator.userAgent, 'Уровень, опыт, монеты: ' + (shared.me ? [shared.me.level, ...[shared.me.xp, shared.me.coins].map((x) => (rounded ? Math.round(x / 1000) * 1000 : x))].join(', ') : 'ещё не запускался'),
       'Изменённые настройки: ' + JSON.stringify(own), 'Режим: ' + (shared.mode ? shared.mode.name + ', ' + shared.mode.why : 'нет'), 'Ферма: ' + JSON.stringify(farm),
       'Сводка по дням: ' + JSON.stringify(store.get('days.' + who, []).slice(-3)), '', 'Ошибки:', ...store.get('errors', []).map((x) => time(x.t) + ' ' + x.v + ' ' + x.phase + '\n' + x.text), '', 'Журнал:',
-      ...shared.log.map((l) => time(l.t) + (l.bad ? ' ! ' : ' ') + clean(l.text))].join('\n');
+      ...shared.log.map((l) => time(l.t) + (l.bad ? ' ! ' : ' ') + clean(l.text)),
+      ...(detail ? ['', 'Составлен: ' + new Date().toLocaleString('ru'), 'Снимок фермы: ' + JSON.stringify(store.get('snap.' + who, {})), '', 'Подробности:', ...store.get('trace', []).map((l) => new Date(l.t).toLocaleString('ru', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' ' + clean(l.text))] : [])].join('\n');
   }
   // Отчёты автору. Отправляются, только если человек ответил «Отправлять»; без ответа — нет.
   // Текст сжат, зашифрован ключом автора и подписан ключом этой установки. Чем подпись является и чем нет: docs/reports.md.
   const REPORT_KEY = 'MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAs25ZbW9zvlLlc6WgLObD8Di01Hsfd3vNL13s6n+vvDUSnXklk9kzrIRMEMAWLl8HehacXJKLkLySIOmISbSXncboglkg4J9x+i9nja8yj3CsJYAqN3z1XpjaB1XcaE2u1rbtKwlhyyFi9hL51eXFSgHrQ2n7hBCbIi/mM2XmgimJL7z6VLvfleHAVJ3O/lpZNWIYFsijy7vNEQPYirVYWMYhQ2t+K6qwYIOr1XxI+Wu82cto0/6M5kHDwAC2FXmy0uRBy5hC2cW51Ibe3jZhEl1c0f/1/XKQbIV076Iote1kvZyaRKOLbEqFrGK+ei0bBztPff60BioxBAmZG62hBHJERdSFXtmYdv+x54wCkhsUIvfEsesw9VAT+xXoz7wER2jRzO1zumKBF2J9Q6mPQUuBEBhLGoJGhug6/YK43sCJm2gpd7lBJdU6Tv/vVwyJMjl5GKyzwmyMEQhVUXbEK8aZJXwgX4ClEcY5JIWAwYW73hfls3XjJruCEL8+bvt5AgMBAAE=';
-  const REPORT_SITE = 'https://textdb.dev/api/data/', REPORT_INDEX = 'autozf-reports-1', REPORT_EVERY = 6 * 60 * MINUTE;
+  const REPORT_SITE = 'https://textdb.dev/api/data/', REPORT_INDEX = 'autozf-reports-1', REPORT_EVERY = 10 * MINUTE, REPORT_SOON = 2, OLD_EVERY = 6 * 60 * MINUTE;
   const canShare = typeof GM_xmlhttpRequest === 'function' && !!(window.crypto && crypto.subtle && window.CompressionStream);
-  const SHARE_TERMS = 2; // поднять, если меняется, что или когда уходит: согласие на прежнее не считается
+  const SHARE_TERMS = 3, OLD_TERMS = 2; // с согласием на прежние условия уходит только прежнее: раз в 6 часов и без подробностей
+  // поднять, если меняется, что или когда уходит: согласие на прежнее не считается
   const shareChoice = () => { const v = store.get('share', null); return v === false || (v === true && store.get('shareTerms', 1) === SHARE_TERMS) ? v : null; };
+  const renewing = () => canShare && store.get('share', null) === true && shareChoice() === null; // согласился раньше, но условия изменились
+  const sharesOld = () => store.get('share', null) === true && store.get('shareTerms', 1) === OLD_TERMS;
   const b64 = (buf) => { let t = ''; for (const x of new Uint8Array(buf)) t += String.fromCharCode(x); return btoa(t); };
   const unb64 = (t) => Uint8Array.from(atob(t), (c) => c.charCodeAt(0));
   const ask = (key, data) => new Promise((ok, no) => GM_xmlhttpRequest({
@@ -2862,40 +2918,51 @@ const walk = guests().walk; // у кого не было мест или лим�
     return JSON.stringify({ v: 1, slot, open: me.open, body, sign: await me.sign(slot + '\n' + body) });
   }
   let sharing = false;
-  async function shareReport(gap = 0) { // раз в 6 часов; gap: раньше срока, но не чаще, чем раз в столько минут
-    if (!canShare || shareChoice() !== true || sharing) return;
-    const last = store.get('shareLast', 0);
-    // после неудачи повторяем через 5 минут, а не через 6 часов
-    if (Date.now() < (store.get('shareFail', '') ? last + 5 * MINUTE : gap ? last + gap * MINUTE : store.get('shareNext', 0))) return;
+  // Раз в 10 минут, если есть новое; о важном (отказ сервера, ошибка, смена настроек) — через soon минут после прошлого.
+  // gap: только для согласия на прежние условия, раньше срока, но не чаще, чем раз в столько минут.
+  async function shareReport(gap = 0, soon = REPORT_SOON) {
+    const full1 = shareChoice() === true, may = () => shareChoice() === true || sharesOld();
+    if (!canShare || !may() || sharing) return;
+    const last = store.get('shareLast', 0), since = Date.now() - last, next = store.get('shareNext', 0), newest = Math.max(...[shared.log, store.get('trace', [])].map((x) => (x.length ? x[x.length - 1].t : 0)));
+    const due = store.get('shareFail', '') ? since >= 5 * MINUTE // после неудачи не долбим чужой сайт
+      : !full1 ? (gap ? since >= gap * MINUTE : Date.now() >= next)
+        : (Date.now() >= next && (newest >= last || !next)) || (store.get('shareHot', false) && since >= soon * MINUTE);
+    if (!due) return;
     sharing = true;
-    store.set('shareLast', Date.now()); store.set('shareNext', Date.now() + REPORT_EVERY); // и при неудаче не долбим чужой сайт
+    store.set('shareLast', Date.now()); store.set('shareNext', Date.now() + (full1 ? REPORT_EVERY : OLD_EVERY)); store.set('shareHot', false);
     try {
-      const me = await signer(), slot = 'autozf-' + me.id + '-' + new Date().toISOString().slice(0, 10), text = report(true);
+      const me = await signer(), slot = 'autozf-' + me.id + '-' + new Date().toISOString().slice(0, 10), text = report(true, full1);
       const sealed = await pack(text, slot, me);
-      if (shareChoice() !== true) return; // передумал, пока шифровали
+      if (!may()) return; // передумал, пока шифровали
       await remote(slot, sealed);
       store.set('shareSent', { at: Date.now(), text }); store.set('shareSlots', [...new Set([...store.get('shareSlots', []), slot])]);
-      const list = (await remote(REPORT_INDEX)).split('\n').filter((x) => /^autozf-[0-9a-f]{20}-\d{4}-\d\d-\d\d$/.test(x));
-      if (!list.includes(slot)) await remote(REPORT_INDEX, [...list, slot].slice(-5000).join('\n'));
+      const listed = store.get('shareListed', null) || {}; // общий список трогаем раз в час, а не с каждым отчётом
+      if (listed.slot !== slot || Date.now() - listed.at > 60 * MINUTE) {
+        const list = (await remote(REPORT_INDEX)).split('\n').filter((x) => /^autozf-[0-9a-f]{20}-\d{4}-\d\d-\d\d$/.test(x));
+        if (!list.includes(slot)) await remote(REPORT_INDEX, [...list, slot].slice(-5000).join('\n'));
+        store.set('shareListed', { slot, at: Date.now() });
+      }
       store.set('shareFail', '');
     } catch (e) { store.set('shareFail', String(e.message).slice(0, 120)); } finally { sharing = false; draw(); }
   }
   async function eraseReports() { // затирает всё, что отправила эта установка
     const slots = store.get('shareSlots', []);
     while (slots.length) { await remote(slots[0], 'deleted'); slots.shift(); store.set('shareSlots', slots); }
-    store.set('shareSent', null); store.set('signKey', null);
+    store.set('shareSent', null); store.set('signKey', null); store.set('shareListed', null);
   }
   const SHARE_TEXT = [
-    'Отчёт уходит в начале игры, потом раз в 6 часов, а ещё при остановке и после внутренней ошибки. В нём журнал, ошибки, настройки, состав фермы, сводка по дням, уровень, округлённые опыт и монеты, версия браузера.',
+    'Отчёт уходит, пока autoZF играет: раз в 10 минут, если появилось новое, а после ошибки, отказа сервера, смены настроек и при остановке раньше, но не чаще раза в 2 минуты; при остановке может уйти сразу.',
+    'В нём журнал, ошибки, настройки и их изменения, состав фермы, рабочие, мозги, склад и грядки, счёт и время действий за круг, отказы сервера и на что они пришли, сводка по дням, уровень, округлённые опыт и монеты, версия браузера.',
     'Имён, номеров игроков, подписи к подаркам и пароля в нём нет.',
     'Отчёт зашифрован, прочитать его может только автор. Хранится он на чужом открытом сайте textdb.dev, срок хранения там не указан. Этот сайт видит ваш IP-адрес, как любой сайт.',
     'Без отчётов autoZF работает точно так же. Передумать можно в любой момент на вкладке «Действия».',
   ];
   function shareQuestion() {
+    const ask1 = h('b');
     const text = h('textarea', { readOnly: true, rows: 10, hidden: true, ariaLabel: 'Пример отчёта' }), button = (textContent, onclick) => h('button', { type: 'button', className: 'second', textContent, onclick });
-    const el = h('div', { className: 'note rules share', role: 'status' }, h('b', { textContent: 'Отправлять автору отчёты о работе скрипта?' }), ...SHARE_TEXT.map((textContent) => h('p', { textContent })),
+    const el = h('div', { className: 'note rules share', role: 'status' }, ask1, ...SHARE_TEXT.map((textContent) => h('p', { textContent })),
       h('div', { className: 'row' }, button('Отправлять', () => choose(true)), button('Не отправлять', () => choose(false)), button('Показать, что уйдёт', () => { text.value = report(true); text.hidden = !text.hidden; })), text);
-    views.push(() => { el.hidden = !choosing; });
+    views.push(() => { const again = renewing(); el.hidden = !choosing && !again; ask1.textContent = again ? 'Отчёты стали чаще и подробнее. Отправлять автору отчёты о работе скрипта?' : 'Отправлять автору отчёты о работе скрипта?'; });
     return el;
   }
   function shareView() { // вкладка «Действия»: включить, выключить, посмотреть отправленное, удалить
@@ -2909,7 +2976,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     views.push(() => {
       const yes = shareChoice() === true, sent = store.get('shareSent', null), fail = store.get('shareFail', '');
       flip.textContent = yes ? 'Больше не отправлять отчёты' : 'Отправлять отчёты автору';
-      state.textContent = (yes ? 'Отчёты отправляются: в начале игры, раз в 6 часов, при остановке и после ошибки.' : 'Отчёты не отправляются.') + (sent ? ' Последний ушёл ' + new Date(sent.at).toLocaleString('ru', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) + '.' : '') + (yes && fail ? ' Не отправился: ' + fail + '.' : '');
+      state.textContent = (yes ? 'Отчёты отправляются: раз в 10 минут, если есть новое, а после ошибки, отказа сервера, смены настроек и при остановке раньше.' : renewing() ? 'Условия отчётов изменились, ответьте на главной вкладке.' + (sharesOld() ? ' Пока отчёты уходят по-прежнему: раз в 6 часов и без подробностей.' : '') : 'Отчёты не отправляются.') + (sent ? ' Последний ушёл ' + new Date(sent.at).toLocaleString('ru', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) + '.' : '') + ((yes || sharesOld()) && fail ? ' Не отправился: ' + fail + '.' : '');
       look.hidden = !sent; wipe.hidden = !store.get('shareSlots', []).length;
     });
     return h('div', { className: 'task' }, h('div', { className: 'row' }, flip, look, wipe), state, text, told);
