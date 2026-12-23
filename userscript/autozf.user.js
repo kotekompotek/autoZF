@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.20.0
+// @version      1.21.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -23,7 +23,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.20.0';
+  const VERSION = '1.21.0';
   if (document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -295,6 +295,7 @@
   const ALLOWED = new Set(['add', 'applyGift', 'applyNewYearGift', 'applyThanksgivingGift', 'bury', 'buy', 'cancel', 'collect', 'cook', 'craft', 'dig', 'gain', 'gameState', 'getInfo', 'move', 'moveToStorage', 'pick', 'play', 'placeFromStorage', 'remoteDig', 'remoteExchange', 'remoteFertilizeFruitTree', 'remoteFriendTransform', 'remoteMonsterPit', 'remoteNewYear', 'remoteThanksgiving', 'remoteTrickTreating', 'remoteValentineCollect', 'sell', 'sendFreeGifts', 'sendGift', 'start', 'stop', 'trick', 'upgrade']);
   function harmless(e) { // последняя проверка перед отправкой: ничего за зомбаксы
     if (!ALLOWED.has(e.action)) return false;
+    if (parcel) return ['gameState', 'getInfo'].includes(e.action) || (e.action === 'sendGift' && e.gift.user === parcel.uid && e.gift.count === 1 && parcel.ids.has(bare(e.gift.item)) && (S.collectionItems[bare(e.gift.item)] || 0) > 0);
     const i = IT[bare(e.itemId || '')];
     if (e.action === 'buy') return !!i && i.buyCoins > 0 && !i.buyCash && !i.buyReal;
     if (e.action === 'remoteNewYear' || e.action === 'remoteTrickTreating' || e.action === 'remoteThanksgiving') return isFree(i);
@@ -2419,6 +2420,149 @@ const walk = guests().walk; // у кого не было мест или лим�
   }
   let pending = ''; // действие, которое ждёт конца круга
 
+  // ---------------------------------------------------------------- отправка коллекций
+
+  // Отдельный инструмент: с целями, кругами и настройками не связан, при работающем autoZF не запускается.
+  // Откуда известны правила: docs/client.md, «Отправка коллекций». Ник и номер получателя в журнал и отчёты не пишем, только в этот браузер.
+  let parcel = null; // идёт отправка: { uid, ids }. Пока она идёт, harmless() не пропустит ни другого получателя, ни других вещей
+  let offer = null; // что показано человеку на подтверждение: { to, total, kept, changed }
+  let parcelNote = '';
+  const CHECK_EVERY = 50, GIVE_UP = 5, RETRY = [5000, 15000, 30000]; // сверка остатков; отказов подряд; паузы, если пропала связь
+  const parcelIds = () => { // предметы коллекций, кроме тех, что игра передавать не даёт (excluded_collections)
+    const no = new Set(((IT.excluded_collections || {}).items || []).map(bare)), yes = new Set(), closed = new Set();
+    for (const c of Object.values(IT)) if (c.type === 'collection') for (const x of c.items || []) if ((IT[bare(x)] || {}).type === 'collectionItem') (no.has(c.id) ? closed : yes).add(bare(x));
+    for (const id of closed) yes.delete(id);
+    return yes;
+  };
+  function parcelStock() {
+    const ids = parcelIds(), all = Object.entries(S.collectionItems || {}).filter(([, n]) => Number.isInteger(n) && n > 0), list = all.filter(([id]) => ids.has(id)).map(([id, n]) => ({ id, n }));
+    const sum = (rows) => rows.reduce((a, [, n]) => a + n, 0), total = list.reduce((a, x) => a + x.n, 0);
+    return { list, total, kept: sum(all) - total };
+  }
+  async function findPlayers(name, level) { // тот же поиск, что на странице «Игроки»: ник или номер
+    const rows = new Map(), me = store.get('user', '').split('.').pop();
+    let url = '/players?sort=id&q=' + encodeURIComponent(name), cut = false;
+    for (let n = 0; url; n++) {
+      if (n === 10) { cut = true; break; }
+      const d = await page(url);
+      for (const li of d.querySelectorAll('[data-friend-id]')) {
+        const id = li.getAttribute('data-friend-id'), text = (sel) => ((li.querySelector(sel) || {}).textContent || '').trim(), lv = text('.person-login').match(/Уровень\s+(\d+)/), src = (li.querySelector('img.ava') || { getAttribute: () => '' }).getAttribute('src') || '';
+        if (/^\d+$/.test(id) && id !== me) rows.set(id, { id, name: text('.person-name'), level: lv ? +lv[1] : null, avatar: /^\/(?!\/)/.test(src) ? src : '', friend: !!li.querySelector('form[action^="/profile/friends/remove"]') });
+      }
+      const next = [...d.querySelectorAll('a')].find((a) => a.textContent.trim().startsWith('Дальше')), href = next ? next.getAttribute('href') : '';
+      url = href.startsWith('/players') ? href : '';
+    }
+    const all = [...rows.values()], low = name.toLowerCase(), exact = all.filter((p) => (p.name.toLowerCase() === low || p.id === name) && (!level || p.level === level));
+    return { exact: exact.length > 0, list: exact.length ? exact : all, cut };
+  }
+  // Работает одна, как действие с кнопки: замок общий со всеми вкладками, вторая отправка рядом не начнётся.
+  async function solo(run) {
+    if (working() || wanted() || pending || siteWarning() || !navigator.locks) return false;
+    takeOver();
+    return navigator.locks.request('autozf', { ifAvailable: true }, async (lock) => {
+      if (!lock) return false;
+      store.set('state', { ...store.get('state', EMPTY), base: null, cycles: 0 });
+      begin();
+      shared.task = 'parcel';
+      try { await run(); } catch (e) { trouble(e, false); parcelNote = shared.problem; } finally { parcel = null; cancelled = false; finish(); }
+      return true;
+    });
+  }
+  const BUSY = 'autoZF сейчас занят. Остановите его на главной вкладке и повторите.';
+  async function parcelCount(to) { // шаг перед подтверждением: только читает
+    offer = null; parcelNote = '';
+    const ok = await solo(async () => {
+      doing('Считает предметы коллекций');
+      await open();
+      const uid = user.split('.').slice(0, 2).join('.') + '.' + to.id;
+      if (uid === user) { parcelNote = 'Это ваш собственный аккаунт.'; return; }
+      if (!(await cards([uid])).has(uid)) { parcelNote = 'Игра не нашла этого игрока: возможно, он ещё ни разу не заходил на ферму.'; return; }
+      const { total, kept } = parcelStock();
+      if (!alive()) return;
+      if (total) offer = { to: Object.freeze({ ...to, uid }), total, kept }; else parcelNote = 'Предметов коллекций, которые можно передать, у вас нет.';
+    });
+    if (!ok) parcelNote = BUSY;
+    draw();
+  }
+  async function parcelSend(deal) { // вызывается только кнопкой «Подтвердить отправку»
+    parcelNote = '';
+    const ok = await solo(async () => {
+      doing('Готовит отправку коллекций');
+      await open();
+      const { list, total, kept } = parcelStock(), began = Date.now();
+      if (total !== deal.total) { offer = { ...deal, total, kept, changed: true }; return; } // подтверждали другое число: спросить ещё раз
+      const { uid, ...to } = deal.to, run = { to, total, kept, sent: 0, skipped: 0, why: {}, now: '', stop: '', active: true, at: began, end: 0 }, log = [];
+      const purse = [S.cashMoney, S.gameMoney], halt = (text) => { throw new Trouble('parcel', text); };
+      const save = () => { keep('parcel', run); keep('parcelLog', log.slice(-5000)); const n = run.sent + run.skipped; doing('Отправляет коллекции: ' + n + ' из ' + total + (n > 4 && n < total ? ', ещё ' + left((Date.now() - began) / n * (total - n)) : '')); };
+      let open1 = ''; // отправлен, а исход ещё не записан
+      const note = (id, result) => { open1 = ''; log.push([Date.now(), nm(id) + ' (' + id + ')', result]); save(); };
+      const check = () => { // после каждого чтения состояния: деньги целы, остаток сходится с тем, что отправлено
+        if (S.cashMoney < purse[0] || S.gameMoney < purse[1]) halt('Во время отправки уменьшились монеты или зомбаксы. Такого быть не должно, напишите автору.');
+        const have = list.reduce((a, x) => a + (S.collectionItems[x.id] || 0), 0);
+        if (have !== total - run.sent) halt('Остаток предметов не сошёлся: должно быть ' + (total - run.sent) + ', на сервере ' + have + '.');
+      };
+      const reread = async (lost) => { // что с предметом на самом деле
+        if (!lost) return restart();
+        for (const pause of RETRY) {
+          await nap(pause, 'hero');
+          key = null;
+          try { return await open(); } catch (e) { if (e.kind !== 'net') throw e; }
+        }
+        halt('Нет связи с игрой. Дошёл ли последний предмет, неизвестно: «' + run.now + '». При новом запуске остатки будут прочитаны заново.');
+      };
+      parcel = { uid, ids: new Set(list.map((x) => x.id)) };
+      say('отправка коллекций: начата, предметов ' + total);
+      let refused = 0, sure = 0, lostNow = 0;
+      try {
+        for (const { id, n } of list) {
+          run.now = nm(id); save();
+          for (let k = 0; k < n;) {
+            if (!alive()) halt('Вы остановили отправку.');
+            const e = { type: 'gift', action: 'sendGift', gift: { item: '@' + id, count: 1, user: uid, msg: '' } }, had = S.collectionItems[id] || 0;
+            if (!harmless(e)) halt('Предмета «' + nm(id) + '» больше нет в коллекции.');
+            let got = [], lost = false;
+            open1 = id;
+            try { got = await send([e]); } catch (x) { if (x.kind !== 'net') throw x; lost = true; }
+            const start = fired, sendId = evId;
+            let done = got.some((x) => x && x.action === 'sendOk' && String(x.id) === String(sendId)), how = 'ok';
+            if (done) S.collectionItems[id] = had - 1;
+            else { // не подтвердил: повторять вслепую нельзя, смотрим остаток
+              await reread(lost);
+              const now1 = S.collectionItems[id] || 0;
+              done = now1 === had - 1; how = 'checked';
+              if (!done && now1 !== had) halt('Остаток «' + nm(id) + '» изменился не так, как ожидалось: было ' + had + ', стало ' + now1 + '.');
+            }
+            if (done) {
+              run.sent++; k++; refused = lostNow = 0; note(id, how);
+              if (how === 'checked') check(); else if (run.sent === 1 || ++sure % CHECK_EVERY === 0) { await restart(); check(); }
+            } else if (lost) {
+              note(id, 'нет связи, предмет остался');
+              if (++lostNow > 2) halt('Сайт игры не отвечает.');
+            } else {
+              const code = (got.find((x) => x && x.type === 'alert' && /^[A-Z0-9_]+$/.test(x.msg)) || {}).msg || 'сервер не подтвердил отправку, предмет остался';
+              check();
+              if (/LIMIT/.test(code)) { note(id, code); halt('Сервер сообщил о лимите: ' + code + '.'); }
+              run.skipped += n - k; run.why[code] = (run.why[code] || 0) + n - k; note(id, code);
+              if (++refused >= GIVE_UP) halt('Сервер отказал ' + GIVE_UP + ' раз подряд, последний ответ: ' + code + '.');
+              k = n;
+            }
+            for (let wait; alive() && (wait = start + GAME.menu * share() - Date.now()) > 0;) await nap(wait, 'hero'); // как в игре: на каждый подарок открывается окно
+          }
+        }
+        await restart(); check();
+      } catch (e) {
+        run.stop = e.message || String(e);
+        if (open1) note(open1, 'исход неизвестен. ' + run.stop);
+        if (e.kind !== 'parcel') throw e;
+      } finally {
+        Object.assign(run, { active: false, end: Date.now(), now: '' }); save();
+        say('отправка коллекций: отправлено ' + run.sent + ' из ' + total + (run.skipped ? ', пропущено ' + run.skipped + ' (' + Object.keys(run.why).join(', ') + ')' : '') + (run.stop ? '. ' + run.stop : ''));
+      }
+    });
+    if (!ok) parcelNote = BUSY;
+    draw();
+  }
+
   function begin() { // эта вкладка берёт работу на себя
     shared = { ...EMPTY, ...store.get('state', {}), active: true, trouble: '', problem: '', task: '', phase: '', nextAt: 0 };
     mine = true; cancelled = false;
@@ -2617,8 +2761,8 @@ const walk = guests().walk; // у кого не было мест или лим�
     .top b { font-size: 17px; }
     .close { border: 0; background: none; padding: 8px 10px; border-radius: 8px; color: var(--soft); }
     .close:hover { background: var(--card); }
-    .tabs { display: flex; overflow-x: auto; flex: none; padding: 0 12px; border-bottom: 1px solid var(--line); }
-    .tabs button { flex: 1 1 auto; border: 0; background: none; padding: 10px 6px; color: var(--soft); border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
+    .tabs { display: flex; flex-wrap: wrap; flex: none; padding: 0 12px; border-bottom: 1px solid var(--line); }
+    .tabs button { flex: 1 1 auto; border: 0; background: none; padding: 10px 4px; font-size: 14px; color: var(--soft); border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
     .tabs button[aria-selected=true] { color: var(--text); font-weight: 600; border-color: var(--main); }
     .body { flex: 1; min-height: 0; overflow: auto; padding: 20px; overscroll-behavior: contain; }
 
@@ -2668,6 +2812,10 @@ const walk = guests().walk; // у кого не было мест или лим�
     .quest li { display: flex; justify-content: space-between; gap: 14px; padding: 4px 0; }
     .quest li > span { min-width: 0; } .quest li > b { flex: none; font-variant-numeric: tabular-nums; }
     .quest .done { color: var(--soft); } .quest .done b { font-weight: 400; } .quest .lack { display: block; color: var(--warn); }
+    .person { display: flex; align-items: center; gap: 12px; min-width: 0; overflow-wrap: anywhere; } .person > div { min-width: 0; flex: 1; } .person img { flex: none; border-radius: 8px; } .person button { flex: none; }
+    .parcel form input { font: inherit; color: inherit; width: 100%; min-height: 40px; padding: 0 10px; border: 1px solid var(--off); border-radius: 8px; background: var(--bg); } .parcel form button { align-self: flex-start; margin-top: 6px; } .parcel progress { width: 100%; accent-color: var(--main); }
+    .confirm { padding: 14px; border-radius: 10px; background: var(--warnbg); display: flex; flex-direction: column; gap: 10px; } .confirm .person { width: 100%; }
+    .facts { margin: 0; } .facts div { display: flex; justify-content: space-between; gap: 14px; padding: 6px 0; border-top: 1px solid var(--line); } .facts dt { color: var(--soft); flex: none; } .facts dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; min-width: 0; }
     .foot { margin-top: 20px; } .home .stats + p { margin-top: 10px; }
     .stack { display: flex; flex-direction: column; gap: 14px; margin-bottom: 20px; }
 
@@ -2698,7 +2846,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     let drawn = '';
     views.push(() => {
       const busy = working(), run = wanted(), bad = shared.problem;
-      const task = shared.task && TASKS[shared.task] ? TASKS[shared.task][0] : '';
+      const task = shared.task === 'parcel' ? 'Отправка коллекций' : shared.task && TASKS[shared.task] ? TASKS[shared.task][0] : '';
       title.textContent = blocked ? 'Остановлен сайтом' : !busy ? (run ? 'Запускается' : 'Не запущен') : !run && !task ? 'Останавливается' : shared.trouble === 'other' ? 'Ждёт, пока игра закроется' : shared.trouble === 'login' ? 'Ждёт входа на сайт' : task || (shared.nextAt ? 'Ждёт следующего круга' : 'Играет');
       sub.textContent = !busy ? (run ? 'Подключается к игре.' : 'Нажмите «Запустить», остальное autoZF сделает сам.') : shared.nextAt ? 'Продолжит через ' + left(shared.nextAt - Date.now()) : shared.phase || 'Подключается к игре';
       big.textContent = busy && !run && !task ? 'Останавливается' : run || busy ? 'Остановить' : 'Запустить';
@@ -2759,6 +2907,71 @@ const walk = guests().walk; // у кого не было мест или лим�
     const hint = h('p', { className: 'soft' });
     views.push(() => { const no = blocked || !!shared.task && working() || !!pending; for (const b of buttons) b.firstChild.disabled = no; hint.textContent = working() && wanted() ? 'autoZF сейчас играет. Выбранное действие он выполнит, когда закончит текущий круг.' : 'Разовые действия, без запуска постоянной игры.'; });
     return h('div', {}, h('div', { className: 'stack' }, hint), ...buttons, shareView(), reportView());
+  }
+
+  function parcelView() {
+    const button = (textContent, onclick, className = 'second') => h('button', { type: 'button', className, textContent, onclick });
+    const name = h('input', { type: 'text', maxLength: 60, autocomplete: 'off' }), level = h('input', { type: 'number', min: '1', max: '999' }), find = h('button', { type: 'submit', className: 'second', textContent: 'Найти игрока' });
+    const told = h('p', { role: 'status' }), who = h('div', { className: 'stack' }), ask = h('div', { className: 'confirm', role: 'alertdialog', ariaLabel: 'Подтверждение отправки' }), track = h('div', { className: 'stack' }), ops = h('details', {}, h('summary', { textContent: 'Журнал отправки' })), lines = h('ol', { className: 'log' });
+    const copied = h('p', { className: 'soft', role: 'status' });
+    let found = null, to = null, seeking = false, text = '', drawnWho = '', drawnAsk = '', drawnTrack = '';
+    const card = (p, ...more) => h('div', { className: 'person' }, p.avatar ? h('img', { src: p.avatar, alt: '', width: 44, height: 44 }) : null, h('div', {}, h('a', { href: '/players/' + encodeURIComponent(p.id), target: '_blank', rel: 'noopener', textContent: p.name || 'Игрок без имени' }), h('p', { className: 'soft', textContent: 'Уровень ' + (p.level ?? 'неизвестен') + ', ID ' + p.id })), ...more);
+    const form = h('form', { className: 'sow', onsubmit: async (e) => {
+      e.preventDefault();
+      const q = name.value.trim();
+      if (!q || seeking || working()) return;
+      seeking = true; found = to = offer = null; parcelNote = ''; text = 'Ищу игрока…'; draw();
+      try {
+        found = await findPlayers(q, +level.value || 0);
+        if (found.exact && found.list.length === 1 && !found.cut) to = found.list[0];
+        text = !found.list.length ? 'Никого не нашёл. Проверьте ник.' : to ? 'Найден один игрок. Проверьте, что это он.' : (found.exact ? 'Подходят несколько игроков, выберите нужного.' : 'Точного совпадения нет. Вот похожие, выберите нужного или уточните ник и уровень.') + (found.cut ? ' Показаны не все: ник слишком общий.' : '');
+      } catch (x) { text = x instanceof Trouble ? x.message : 'Не получилось найти: ' + x.message; }
+      seeking = false; draw();
+    } }, h('label', {}, 'Ник игрока', name), h('label', {}, 'Уровень, можно не указывать', level), find);
+    const all = button('Отправить всё', () => { const p = to; if (!p || !p.friend || working() || wanted() || !permitted(() => { show('parcel'); parcelCount(p); })) return; parcelCount(p); }, 'big');
+    const halt = button('Остановить отправку', () => { cancel(); draw(); }, 'big stop');
+    const bar = h('progress', { max: 1, value: 0 });
+    const copy = button('Скопировать журнал', async () => {
+      const list = store.get('parcelLog.' + store.get('user', ''), []);
+      try { await navigator.clipboard.writeText(list.map(([t, id, x]) => new Date(t).toLocaleString('ru') + '\t' + id + '\t' + result(x)).join('\n')); copied.textContent = 'Скопировано строк: ' + list.length + '.'; } catch (e) { copied.textContent = 'Браузер не дал скопировать.'; }
+    });
+    const result = (x) => (x === 'ok' ? 'отправлен' : x === 'checked' ? 'отправлен, проверено по остатку' : 'не отправлен: ' + x);
+    ops.append(lines, copy, copied);
+    views.push(() => {
+      const mine1 = store.get('user', ''), run = store.get('parcel.' + mine1, null), busy = working(), going = busy && shared.task === 'parcel', sending1 = going && run && run.active;
+      name.disabled = level.disabled = find.disabled = seeking || going; all.disabled = busy || wanted() || blocked || !navigator.locks || !to || !to.friend;
+      told.textContent = going ? (sending1 ? '' : shared.phase + '…') : busy || wanted() ? 'autoZF сейчас играет. Чтобы отправить коллекции, остановите его на главной вкладке: сервер пускает только одно окно.' : parcelNote || text;
+      told.hidden = !told.textContent; form.hidden = !!sending1; who.hidden = !!(sending1 || offer);
+      const markWho = JSON.stringify([found, to]);
+      if (markWho !== drawnWho) {
+        drawnWho = markWho;
+        who.replaceChildren(...(to ? [card(to), to.friend ? null : h('p', { className: 'soft', textContent: 'Этого игрока нет у вас в друзьях, а дарить игра даёт только друзьям. Добавьте его на его странице и найдите снова.' }), all].filter(Boolean)
+          : found ? found.list.slice(0, 50).map((p) => card(p, button('Выбрать', () => { to = p; text = 'Проверьте, что это нужный игрок.'; draw(); }))) : []));
+      }
+      const markAsk = JSON.stringify(offer);
+      ask.hidden = !offer || busy;
+      if (markAsk !== drawnAsk) {
+        drawnAsk = markAsk;
+        ask.replaceChildren(...(offer ? [h('h3', { textContent: 'Подтверждение отправки' }), offer.changed ? h('p', { textContent: 'Количество предметов изменилось, поэтому нужно подтвердить ещё раз.' }) : null, card(offer.to),
+          h('p', {}, 'Предметов коллекций к отправке: ', h('b', { textContent: num(offer.total) })), h('p', { textContent: 'Все доступные для передачи предметы коллекций будут отправлены этому игроку. Вернуть их нельзя.' }),
+          offer.kept ? h('p', { textContent: 'Останутся у вас, потому что игра не даёт их передавать: ' + num(offer.kept) + '.' }) : null,
+          h('div', { className: 'row' }, button('Подтвердить отправку', () => { const deal = offer; if (!deal || working()) return; offer = null; parcelSend(deal); }), button('Отмена', () => { offer = null; text = 'Отправка отменена, ничего не отправлено.'; draw(); }))].filter(Boolean) : []));
+      }
+      track.hidden = ops.hidden = !run || (going && !sending1) || !!offer;
+      halt.hidden = !sending1; halt.disabled = cancelled;
+      const markTrack = JSON.stringify([run, sending1, cancelled]);
+      if (run && markTrack !== drawnTrack) {
+        drawnTrack = markTrack;
+        const n = run.sent + run.skipped, line = (k, v) => h('div', {}, h('dt', { textContent: k }), h('dd', { textContent: v }));
+        bar.max = run.total || 1; bar.value = n;
+        const status = sending1 ? (cancelled ? 'останавливается' : 'отправка выполняется') : run.active ? 'прервана: страницу закрыли' : run.stop ? 'остановлена. ' + run.stop : 'завершена';
+        track.replaceChildren(h('h3', { textContent: sending1 ? 'Отправка предметов коллекций' : 'Итог последней отправки' }), h('p', { className: 'soft', textContent: new Date(run.at).toLocaleString('ru', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) }), card(run.to), bar,
+          h('dl', { className: 'facts' }, line('Всего предметов', num(run.total)), line('Успешно отправлено', num(run.sent)), line('Осталось', num(run.total - n)), line('Пропущено', num(run.skipped)), line('Прогресс', (run.total ? n / run.total * 100 : 0).toLocaleString('ru', { maximumFractionDigits: 1 }) + '%'), sending1 && run.now ? line('Сейчас', run.now) : null, line('Статус', status)),
+          ...Object.entries(run.why).map(([why, k]) => h('p', { className: 'soft', textContent: 'Пропущено ' + num(k) + ': ' + why })), halt);
+        lines.replaceChildren(...store.get('parcelLog.' + mine1, []).slice(-100).reverse().map(([t, id, x]) => h('li', {}, h('time', { textContent: clock(t) }), h('span', { className: /^(ok|checked)$/.test(x) ? '' : 'bad', textContent: id + ': ' + result(x) }))));
+      }
+    });
+    return h('div', { className: 'parcel stack' }, h('h3', { textContent: 'Отправка коллекций' }), h('p', { className: 'soft', textContent: 'Отправляет другу все ваши предметы коллекций по одному, вместе с повторами и собранными наборами. Монеты, зомбаксы и другие вещи не трогает. Перед отправкой закройте игру в других вкладках.' }), form, told, who, ask, track, ops);
   }
 
   // «2026-12-22» → «22 декабря»; игровые сутки идут по Москве, поэтому без пересчёта в местное время
@@ -3077,7 +3290,7 @@ const walk = guests().walk; // у кого не было мест или лим�
 
   const dot = h('span', { className: 'dot' }), pillText = h('span');
   const pill = h('button', { type: 'button', className: 'pill', onclick: () => show() }, dot, pillText);
-  const TABS = { home: ['Главная', homeView(false)], settings: ['Что делать', settingsView()], quests: ['Задания', questsView()], tasks: ['Действия', tasksView()], guests: ['Гости', h('div', {}, tourView(), guestsView())] };
+  const TABS = { home: ['Главная', homeView(false)], settings: ['Что делать', settingsView()], quests: ['Задания', questsView()], tasks: ['Действия', tasksView()], guests: ['Гости', h('div', {}, tourView(), guestsView())], parcel: ['Коллекции', parcelView()] };
   const tabs = h('div', { className: 'tabs', role: 'tablist' }), body = h('div', { className: 'body' });
   for (const [name, [title, view]] of Object.entries(TABS)) {
     const tab = h('button', { type: 'button', role: 'tab', id: 'tab-' + name, textContent: title, onclick: () => show(name) });

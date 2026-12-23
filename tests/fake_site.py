@@ -1,10 +1,11 @@
 """Поддельный zombiefarm.top для проверки скрипта в браузере: те же адреса и тот же протокол."""
 
 import hashlib
+import html
 import json
 import struct
 import zlib
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 ME = "1.103.777"
 FREE = {"id": "CAKE_PACK_FREE1", "type": "prizeStorageBox", "buyCash": 0, "buyCoins": 0}
@@ -76,6 +77,9 @@ class FakeSite:
         self.dug, self.missions, self.talk, self.news = [], [], [], ""
         self.swaps, self.level, self.wishes = "", 3, {}
         self.gifts, self.levels = [], {}
+        self.album, self.people = [], []  # коллекции в справочнике; кого находит поиск игроков
+        self.refusing, self.silent = {}, False  # каким предметам отказ; сервер не пишет sendOk
+        self.lose = []  # «after»: принял, но ответ пропал; «before»: запрос не дошёл
         self.bury_slots, self.bury_refusal = [], ""  # места для соседей; чем сервер отказывает
         self.stored, self.brains, self.buffs, self.pits = (
             [],
@@ -138,9 +142,13 @@ class FakeSite:
             self.broken -= 1
             return route.fulfill(status=502, body="")
         if url.path == "/zombiesp/items":
-            return route.fulfill(json=ITEMS)
+            return route.fulfill(json=ITEMS + self.album)
         if url.path == "/zombiesp/go":
             data = parse_qs(request.post_data)
+            if self.lose and '"sendGift"' in data["data"][0]:
+                if self.lose.pop(0) == "after":
+                    self.game(data["data"][0], data["crc"][0])
+                return route.fulfill(status=502, body="")
             return route.fulfill(body=self.game(data["data"][0], data["crc"][0]))
         if request.method == "POST":
             self.posts.append((url.path, parse_qs(request.post_data)))
@@ -148,7 +156,28 @@ class FakeSite:
         headers = {"content-type": "text/html; charset=utf-8"}
         if self.csp:
             headers["content-security-policy"] = self.csp
+        if url.path == "/players" and "q" in parse_qs(url.query):
+            return route.fulfill(headers=headers, body=self.search(parse_qs(url.query)))
         return route.fulfill(headers=headers, body=self.html(url.path))
+
+    def search(self, query):
+        """Поиск по нику или номеру: разметка как на настоящем сайте, по два игрока на странице."""
+        q, number = query["q"][0], int(query.get("page", ["1"])[0])
+        rows = [p for p in self.people if q.lower() in p["name"].lower() or q == str(p["id"])]
+        body = ""
+        for p in rows[number * 2 - 2 : number * 2]:
+            action = "remove" if p.get("friend", True) else "add"
+            body += (
+                f'<li class="person" data-friend-id="{p["id"]}"><img class="ava" src="/ava.png">'
+                f'<a href="/players/{p["id"]}"><span class="person-name">{html.escape(p["name"])}'
+                f'</span></a><span class="person-login">ID {p["id"]} · Уровень {p["level"]}</span>'
+                f"{form(action, p['id'])}</li>"
+            )
+        if number * 2 < len(rows):
+            body += (
+                f'<a href="/players?q={quote(q)}&amp;sort=id&amp;page={number + 1}">Дальше →</a>'
+            )
+        return f"<!doctype html><body><ul>{body}</ul></body>"
 
     def html(self, path):
         menu = '<nav><ul><li class="m"><a class="l" href="/players">Игроки</a></li></ul></nav>'
@@ -314,6 +343,15 @@ class FakeSite:
             target.update(x=event["x"], y=event["y"])
         if action == "applyGift":
             self.gifts = [g for g in self.gifts if g["id"] != event["gift"]["id"]]
+        if action == "sendGift" and event["gift"]["item"][1:] in self.extra.get(
+            "collectionItems", {}
+        ):
+            thing, have = event["gift"]["item"][1:], self.extra["collectionItems"]
+            if thing in self.refusing:
+                return {"id": event["id"], "type": "alert", "msg": self.refusing[thing]}
+            assert have[thing] > 0 and event["gift"]["count"] == 1
+            have[thing] -= 1
+            return None if self.silent else {"id": event["id"], "type": "gift", "action": "sendOk"}
         if action == "sendGift":
             self.storage["GIFT"] -= 1
         if action == "dig":
