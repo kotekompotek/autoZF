@@ -20,11 +20,12 @@ from fake_site import EVIL, FakeSite
 ROOT = Path(__file__).parent.parent
 SOURCE = (ROOT / "userscript/autozf.user.js").read_text(encoding="utf-8")
 RAW = "https://raw.githubusercontent.com/kotekompotek/autoZF/main/userscript/autozf.user.js"
+LOADER = (ROOT / "userscript/autozf-loader.user.js").read_text(encoding="utf-8")
 SITE = "https://zombiefarm.top"
 
 
-def header(name):
-    return re.findall(rf"^// @{name}\s+(.+)$", SOURCE, re.MULTILINE)
+def header(name, source=SOURCE):
+    return re.findall(rf"^// @{name}\s+(.+)$", source, re.MULTILINE)
 
 
 def test_header_allows_one_click_install_and_updates():
@@ -34,6 +35,19 @@ def test_header_allows_one_click_install_and_updates():
     assert not header("require") and not header("resource")
     assert re.search(r"const VERSION = '(.+)'", SOURCE).group(1) == header("version")[0]
     assert RAW in (ROOT / "README.md").read_text(encoding="utf-8")
+
+
+def test_loader_takes_the_place_of_the_script_and_only_points_at_it():
+    """Загрузчик: то же имя и права, свой адрес обновления, код берёт из main. Версии растут вместе."""
+    same = ("name", "namespace", "version", "match", "run-at", "grant", "connect", "icon")
+    for name in same:
+        assert header(name, LOADER) == header(name) != [], name
+    assert LOADER.count("// @noframes\n") == SOURCE.count("// @noframes\n") == 1
+    own = RAW.replace("autozf.user.js", "autozf-loader.user.js")
+    assert header("updateURL", LOADER) == header("downloadURL", LOADER) == [own]
+    assert header("require", LOADER) == [RAW] and not header("resource", LOADER)
+    assert all(line.startswith("//") for line in LOADER.splitlines() if line)  # своего кода нет
+    assert own in (ROOT / "README.md").read_text(encoding="utf-8")
 
 
 def test_changed_script_needs_a_higher_version():
@@ -678,10 +692,15 @@ def test_header_changes_would_ask_the_player_again():
     assert rights == {"match": [f"{SITE}/*"], "include": [], "require": []} | asked
 
 
-def test_page_refreshes_itself_to_pick_up_a_new_version(web):
-    source = SOURCE
+@pytest.mark.parametrize("loader", [False, True])
+def test_page_refreshes_itself_to_pick_up_a_new_version(web, loader):
+    """С загрузчиком страница обновляется чаще: здесь второй срок длиннее теста, поэтому перепутать их нельзя."""
+    source, times = SOURCE, "3000 : 9e6" if loader else "9e6 : 3000"
+    if loader:
+        meta = json.dumps({"scriptMetaStr": LOADER})
+        source = f"const GM_info = {meta};\n{source}"
     for old, new in (
-        ("FRESH = 60 * MINUTE", "FRESH = 3000"),
+        ("FRESH = (LOADER ? 15 : 60) * MINUTE", f"FRESH = LOADER ? {times}"),
         ("touched < 2 * MINUTE", "touched < 1000"),
         ("renew(); shareReport(); }, 60e3)", "renew(); shareReport(); }, 300)"),
     ):
@@ -696,6 +715,7 @@ def test_page_refreshes_itself_to_pick_up_a_new_version(web):
     page.wait_for_function("!window.old")  # страница обновилась сама
     wait_state(page, "s.cycles === 2 && s.nextAt")
     assert page.locator(".panel").is_visible() and browser.site.paths.count("/zombiesp/items") == 1
+    assert page.get_by_text("через загрузчик").count() == int(loader)
 
 
 def test_preset_for_knocking_only(web):

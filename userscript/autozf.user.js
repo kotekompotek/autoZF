@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.21.0
+// @version      1.22.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -23,7 +23,9 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.21.0';
+  const VERSION = '1.22.0';
+  // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
+  const LOADER = typeof GM_info === 'object' && /^\/\/ @require\s/m.test((GM_info && GM_info.scriptMetaStr) || '');
   if (document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -2586,7 +2588,8 @@ const walk = guests().walk; // у кого не было мест или лим�
   }
   // Новую версию ставит Tampermonkey, но открытая страница работает на старой. Поэтому раз в час, пока ждём следующего
   // круга и человек ничего не делает, обновляем страницу «Об игре»: скрипт продолжит сам, уже новый.
-  const FRESH = 60 * MINUTE, started = Date.now();
+  // С загрузчиком чаще: на первой странице Tampermonkey только скачивает новую версию, работает она со следующей.
+  const FRESH = (LOADER ? 15 : 60) * MINUTE, started = Date.now();
   let touched = 0; // когда человек последний раз что-то делал на странице
   for (const kind of ['pointerdown', 'keydown', 'wheel']) addEventListener(kind, () => { touched = Date.now(); }, { capture: true, passive: true });
   function renew() {
@@ -3301,7 +3304,7 @@ const walk = guests().walk; // у кого не было мест или лим�
   }
   const slowHint = 'Браузер замедляет фоновые вкладки, а сайт не даёт это обойти: держите эту вкладку видимой, например в отдельном окне.';
   const slow = h('p', { className: 'soft foot', textContent: slowHint });
-  TABS.home[1].append(slow, h('p', { className: 'soft' }, 'Правила сайта запрещают ботов: нужно письменное разрешение поддержки для вашего аккаунта. Зомбаксы autoZF не тратит. ', h('a', { href: 'https://github.com/kotekompotek/autoZF', target: '_blank', rel: 'noopener', textContent: 'Справка, версия ' + VERSION })));
+  TABS.home[1].append(slow, h('p', { className: 'soft' }, 'Правила сайта запрещают ботов: нужно письменное разрешение поддержки для вашего аккаунта. Зомбаксы autoZF не тратит. ', h('a', { href: 'https://github.com/kotekompotek/autoZF', target: '_blank', rel: 'noopener', textContent: 'Справка, версия ' + VERSION + (LOADER ? ', через загрузчик' : '') })));
   const panel = h('div', { className: 'panel', role: 'dialog', hidden: true }, h('div', { className: 'top' }, h('b', { textContent: 'autoZF' }), h('button', { type: 'button', className: 'close', textContent: 'Закрыть', onclick: () => hide() })), tabs, body);
   panel.setAttribute('aria-label', 'autoZF');
   panel.onkeydown = (e) => { if (e.key === 'Escape') hide(); };
