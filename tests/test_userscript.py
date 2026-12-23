@@ -2335,3 +2335,252 @@ def test_strict_site_policy_does_not_break_the_panel(web):
     page.locator(".panel h2", has_text="Ждёт следующего круга").wait_for()
     assert page.locator(".panel .big").evaluate("e => getComputedStyle(e).fontSize") == "17px"
     assert page.get_by_text("держите эту вкладку видимой").is_visible()
+
+
+# Отправка коллекций
+
+
+LEV = {"id": 2683, "name": "Lev", "level": 39}
+
+
+def album():
+    """Полный набор C_1, неполный C_2, закрытая для передачи C_29 и предмет вне коллекций."""
+    groups = {"C_1": 3, "C_2": 3, "C_29": 2}
+    out = [{"id": "excluded_collections", "type": "group", "items": ["@C_29"]}]
+    for group, size in groups.items():
+        parts = [f"{group}_{n}" for n in range(1, size + 1)]
+        out.append(
+            {
+                "id": group,
+                "type": "collection",
+                "name": group,
+                "prizes": [],
+                "items": [f"@{x}" for x in parts],
+            }
+        )
+        out += [{"id": x, "type": "collectionItem", "name": f"Вещь {x}"} for x in parts]
+    return [*out, {"id": "REMOTE_SHOVEL", "type": "collectionItem"}]
+
+
+def collector(web, source=SOURCE, people=(LEV,), **things):
+    """Ферма с коллекциями и открытый раздел отправки. Паузы после обрыва связи короткие."""
+    assert "RETRY = [5000, 15000, 30000]" in source
+    browser = web(source=source.replace("RETRY = [5000, 15000, 30000]", "RETRY = [20, 20, 20]"))
+    site = browser.site
+    site.album, site.people = album(), list(people)
+    have = things or {"C_1_1": 3, "C_1_2": 1, "C_1_3": 1, "C_2_1": 2, "C_2_2": 0, "C_29_1": 4}
+    site.extra = {"collectionItems": {**have, "REMOTE_SHOVEL": 5}}
+    site.storage = {"S_1": 9, "GIFT": 3}
+    page = browser.open("/about", **{"autozf.share": False, "autozf.shareTerms": 3})
+    page.locator(".pill").click()
+    tab(page, "Коллекции")
+    return browser, page
+
+
+def find_player(page, name="Lev", level="39"):
+    page.get_by_label("Ник игрока").fill(name)
+    page.get_by_label("Уровень, можно не указывать").fill(level)
+    page.get_by_role("button", name="Найти игрока").click()
+
+
+def offer_all(page):
+    find_player(page)
+    page.get_by_role("button", name="Отправить всё").click()
+    page.get_by_role("button", name="Подтвердить отправку").wait_for()
+
+
+def confirm(page):
+    page.get_by_role("button", name="Подтвердить отправку").click()
+
+
+def parcel(page, done=True):
+    if done:
+        page.wait_for_function(
+            "(() => { const p = JSON.parse(localStorage['autozf.parcel.1.103.777'] || 'null');"
+            " return p && !p.active && !JSON.parse(localStorage['autozf.state']).active; })()"
+        )
+    return page.evaluate("JSON.parse(localStorage['autozf.parcel.1.103.777'] || 'null')")
+
+
+def sent_things(site):
+    return [e["gift"]["item"] for e in site.did("sendGift")]
+
+
+def test_parcel_sends_every_copy_one_by_one_to_the_confirmed_player(web):
+    browser, page = collector(web)
+    site = browser.site
+    row = page.locator(".tabs")
+    assert row.evaluate("e => e.scrollWidth <= e.clientWidth")  # все вкладки видны сразу
+    offer_all(page)
+    box = page.get_by_role("alertdialog")
+    text = box.inner_text()
+    assert "Lev" in text and "Уровень 39, ID 2683" in text and "к отправке: 7" in text
+    assert "не даёт их передавать: 9" in text  # C_29 и вещь вне коллекций
+    assert not site.did("sendGift")  # до подтверждения ничего не ушло
+    confirm(page)
+    run = parcel(page)
+    assert (run["total"], run["sent"], run["skipped"], run["stop"]) == (7, 7, 0, "")
+    assert sent_things(site) == ["@C_1_1"] * 3 + ["@C_1_2", "@C_1_3"] + ["@C_2_1"] * 2
+    assert {e["gift"]["user"] for e in site.did("sendGift")} == {"1.103.2683"}
+    assert {e["gift"]["count"] for e in site.did("sendGift")} == {1}
+    assert site.extra["collectionItems"]["C_29_1"] == 4 and site.storage == {"S_1": 9, "GIFT": 3}
+    assert (site.coins, site.cash) == (1000, 7)
+    # другие сценарии не тронуты: кроме чтения и подарков, событий нет
+    assert {e["action"] for e in site.events} <= {"sendGift", "getInfo", "gameState"}
+    assert page.evaluate("localStorage['autozf.on'] || 'false'") == "false"
+    shown = page.locator(".parcel").inner_text()
+    assert "Итог последней отправки" in shown and "100%" in shown and "завершена" in shown
+    log = page.evaluate("JSON.parse(localStorage['autozf.parcelLog.1.103.777'])")
+    assert len(log) == 7 and all(x[2] == "ok" for x in log) and "Вещь C_1_1" in log[0][1]
+    report = page.evaluate("localStorage['autozf.state'] + localStorage['autozf.trace']")
+    assert "Lev" not in report and "2683" not in report  # получателя в журнале для отчётов нет
+
+
+def test_parcel_search_never_picks_an_ambiguous_player(web):
+    twins = [
+        LEV,
+        {"id": 2700, "name": "lev", "level": 39},
+        {"id": 2701, "name": "Levsha", "level": 39},
+    ]
+    browser, page = collector(web, people=[*twins, {"id": 2702, "name": "Lev", "level": 12}])
+    find_player(page)
+    page.get_by_text("Подходят несколько игроков").wait_for()
+    assert (
+        page.get_by_role("button", name="Выбрать").count() == 2
+    )  # оба Lev 39, со второй страницы тоже
+    assert page.get_by_role("button", name="Отправить всё").count() == 0
+    page.get_by_role("button", name="Выбрать").nth(1).click()
+    page.get_by_role("button", name="Отправить всё").click()
+    page.get_by_role("alertdialog").get_by_text("ID 2700").wait_for()
+    page.get_by_role("button", name="Отмена").click()
+    page.get_by_text("ничего не отправлено").wait_for()
+    find_player(page, "Lev", "50")
+    page.get_by_text("Точного совпадения нет").wait_for()
+    assert page.get_by_role("button", name="Выбрать").count() == 4
+    find_player(page, "2701", "")  # по номеру
+    page.get_by_text("Найден один игрок").wait_for()
+    find_player(page, "Никто", "")
+    page.get_by_text("Никого не нашёл").wait_for()
+    assert not browser.site.did("sendGift")
+
+
+def test_parcel_goes_only_to_friends(web):
+    evil = {"id": 5, "name": EVIL, "level": 1, "friend": False}
+    browser, page = collector(web, people=[evil])
+    find_player(page, "Вася", "")
+    page.get_by_role("button", name="Выбрать").click()
+    page.get_by_text("дарить игра даёт только друзьям").wait_for()
+    assert page.get_by_role("button", name="Отправить всё").is_disabled()
+    assert page.evaluate("window.hacked") is None
+    assert "/zombiesp/go" not in browser.site.paths
+
+
+def test_parcel_skips_refused_items_and_names_the_reason(web):
+    browser, page = collector(web)
+    browser.site.refusing = {"C_1_1": "SERVER_CANT_SEND"}
+    offer_all(page)
+    confirm(page)
+    run = parcel(page)
+    assert (run["sent"], run["skipped"], run["why"]) == (4, 3, {"SERVER_CANT_SEND": 3})
+    assert sent_things(browser.site).count("@C_1_1") == 1  # отказанное не повторяем
+    assert "Пропущено 3: SERVER_CANT_SEND" in page.locator(".parcel").inner_text()
+
+
+def test_parcel_stops_at_a_limit_and_after_refusals_in_a_row(web):
+    browser, page = collector(web)
+    browser.site.refusing = {"C_1_2": "SERVER_GIFTS_LIMIT_REACHED"}
+    offer_all(page)
+    confirm(page)
+    run = parcel(page)
+    assert (run["sent"], run["skipped"]) == (3, 0) and "SERVER_GIFTS_LIMIT_REACHED" in run["stop"]
+    assert len(sent_things(browser.site)) == 4
+    things = {f"C_{g}_{n}": 2 for g in (1, 2) for n in (1, 2, 3)}
+    browser, page = collector(web, **things)
+    browser.site.refusing = dict.fromkeys(things, "SERVER_NO")
+    offer_all(page)
+    confirm(page)
+    run = parcel(page)
+    assert run["sent"] == 0 and "5 раз подряд" in run["stop"]
+    assert len(sent_things(browser.site)) == 5
+
+
+@pytest.mark.parametrize("lost", ["after", "before"])
+def test_parcel_checks_the_stock_when_the_answer_is_lost(web, lost):
+    browser, page = collector(web)
+    offer_all(page)
+    browser.site.lose = [lost]
+    confirm(page)
+    run = parcel(page)
+    assert (run["sent"], run["stop"]) == (7, "")
+    assert len(sent_things(browser.site)) == 7  # ни одного лишнего
+    assert set(browser.site.extra["collectionItems"].values()) == {0, 4, 5}
+
+
+def test_parcel_trusts_the_stock_when_the_server_is_silent(web):
+    browser, page = collector(web)
+    browser.site.silent = True
+    offer_all(page)
+    confirm(page)
+    assert parcel(page)["sent"] == 7
+    log = page.evaluate("JSON.parse(localStorage['autozf.parcelLog.1.103.777'])")
+    assert {x[2] for x in log} == {"checked"}
+
+
+def test_parcel_stop_button_and_fresh_stock_next_time(web):
+    slow = SOURCE.replace("menu: 900,", "menu: 3e6,")  # 0,3 секунды на подарок
+    assert slow != SOURCE
+    browser, page = collector(web, slow, C_1_1=30, C_2_1=5)
+    site = browser.site
+    offer_all(page)
+    confirm(page)
+    page.wait_for_function(
+        "(JSON.parse(localStorage['autozf.parcel.1.103.777'] || '{}').sent || 0) > 1"
+    )
+    shown = page.locator(".parcel").inner_text()
+    assert "отправка выполняется" in shown and "Вещь C_1_1" in shown
+    assert not page.get_by_label("Ник игрока").is_visible()  # получателя на ходу не сменить
+    second = browser.open("/about")  # вторая вкладка второй отправки не начнёт
+    second.locator(".pill").click()
+    tab(second, "Коллекции")
+    assert second.get_by_role("button", name="Отправить всё").count() == 0
+    second.get_by_role("button", name="Остановить отправку").click()
+    run = parcel(page)
+    count = len(sent_things(site))
+    assert run["stop"] == "Вы остановили отправку." and run["sent"] == count < 35
+    page.wait_for_timeout(700)
+    assert len(sent_things(site)) == count
+    site.extra["collectionItems"]["C_2_1"] = 1  # пока стояли, вещи ушли по-другому
+    page.bring_to_front()
+    page.get_by_role("button", name="Отправить всё").click()
+    page.get_by_text(f"к отправке: {30 - count + 1}").wait_for()
+
+
+def test_parcel_asks_again_when_the_number_changed(web):
+    browser, page = collector(web)
+    offer_all(page)
+    browser.site.extra["collectionItems"]["C_1_2"] = 9
+    confirm(page)
+    page.get_by_text("Количество предметов изменилось").wait_for()
+    assert not browser.site.did("sendGift")
+    page.get_by_text("к отправке: 15").wait_for()
+    page.get_by_role("button", name="Подтвердить отправку").dblclick()
+    assert parcel(page)["sent"] == 15 and len(sent_things(browser.site)) == 15
+
+
+def test_parcel_stops_when_the_game_is_opened_elsewhere_and_waits_for_the_bot(web):
+    slow = SOURCE.replace("menu: 900,", "menu: 3e6,")
+    browser, page = collector(web, slow, C_1_1=30)
+    offer_all(page)
+    confirm(page)
+    page.wait_for_function(
+        "(JSON.parse(localStorage['autozf.parcel.1.103.777'] || '{}').sent || 0) > 1"
+    )
+    browser.site.steal()
+    run = parcel(page)
+    assert (
+        "другом окне" in run["stop"]
+        and run["sent"] == 30 - browser.site.extra["collectionItems"]["C_1_1"]
+    )
+    page.evaluate("localStorage.setItem('autozf.on', 'true')")
+    page.get_by_text("autoZF сейчас играет").wait_for()
+    assert page.get_by_role("button", name="Отправить всё").is_disabled()
