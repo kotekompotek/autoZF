@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.19.2
+// @version      1.19.3
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -23,7 +23,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.19.2';
+  const VERSION = '1.19.3';
   if (document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -858,6 +858,7 @@
       else { banned.set(u.item, Date.now() + 36e5); say('не удалось поставить «' + nm(u.item) + '»: сервер его не поставил. Час не пробую', true); }
     }
     if (put.length) say('поставил со склада: ' + tallyUp(put.map((u) => u.item)) + '. Причина: ' + [...new Set(put.map((u) => u.item))].map((x) => nm(x) + ' делает ходку за ' + Math.round((IT[x].gainTime || 0) / 60) + ' мин, занимает мозгов ' + brainCost({ item: '@' + x })).join('; '));
+    if (!alive()) return say('расстановка рабочих прервана, продолжу её при следующем запуске', true);
     // 3. Итог по тому, что получилось.
     p = clearPlan();
     if (!p) return;
@@ -2414,7 +2415,8 @@ const walk = guests().walk; // у кого не было мест или лим�
     while (alive()) {
       if (pending) { const name = pending; pending = ''; await perform(name); if (!alive()) break; }
       let delay;
-      try { delay = await full(); } catch (e) { delay = trouble(e, true); }
+      const wish = () => JSON.stringify([settings.goal, settings.clearFirst, settings.clearPlots]), asked1 = wish();
+      try { delay = await full(); if (wish() !== asked1) delay = Math.min(delay, 1000); /* цель сменили посреди круга: новый круг сразу */ } catch (e) { delay = trouble(e, true); }
       if (!alive() || pending) continue;
       shared.phase = ''; shared.nextAt = Date.now() + delay;
       publish();

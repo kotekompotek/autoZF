@@ -1453,6 +1453,37 @@ def test_clear_says_when_only_the_tick_is_missing(web, plots):
     assert (note in page.locator(".goal").first.inner_text()) != plots
 
 
+def test_clear_applies_the_tick_right_after_the_running_round(web):
+    """Галочку включили посреди круга: не ждём следующего круга по расписанию."""
+    plan = "const text = planText(p);"
+    source = broken(
+        (plan, plan + " if (!shared.cycles) { settings.clearPlots = true; saveSettings(); }")
+    )
+    browser, site = clear_farm(web, bed_row("PPPP"), {"WG": 1}, 9, size=(16, 8), source=source)
+    page, _ = clear_round(browser, "wood")
+    wait_state(page, "s.cycles === 2")
+    assert crew_of(site) == {"WG": 1} and len(site.did("sell")) == 4
+
+
+def test_clear_stopped_halfway_says_so_and_goes_on_later(web):
+    late = "const late = G.filter("
+    source = broken((late, "if (!store.get('once')) { store.set('once', 1); stop(); } " + late))
+    field = singles((0, 0))
+    browser, site = clear_farm(web, field, {"WG2": 1}, 2, size=(12, 12), source=source)
+    page = browser.open(**{
+        "autozf.settings": {"goal": "clear", "clearFirst": "wood"},
+        "autozf.guests.1.103.777": busy_day(),
+    })  # fmt: skip
+    launch(page)
+    wait_state(page, "(s.log || []).some((x) => x.text === 'остановлено')")
+    log = "\n".join(line["text"] for line in state(page)["log"])
+    assert "расстановка рабочих прервана" in log and "продолжу в следующем круге" not in log
+    assert crew_of(site) == {}
+    page.locator(".panel .big").click()
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert crew_of(site) == {"WG2": 1}
+
+
 def blocked_farm(web, source=None):
     """Посреди каждого возможного места стоит забор: без удаления чужого рабочий не встанет."""
     field = bed_row("GGGG") | {11: ("FENCE", 2, 5, {}), 13: ("FENCE", 6, 5, {}),
