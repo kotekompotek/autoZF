@@ -708,7 +708,7 @@ def test_preset_for_knocking_only(web):
     tab(page, "Что делать")
     page.locator("[data-preset=knock]").click()
     on = page.locator(".panel input[type=checkbox]:checked").evaluate_all("l => l.map(e => e.name)")
-    assert set(on) == {"takeGifts", "host", "answer", "visits", "treats", "besedka"}
+    assert set(on) == {"takeGifts", "host", "answer", "visits", "treats", "festive", "besedka"}
     tab(page, "Главная")
     page.locator(".panel .big").click()
     wait_state(page, "s.cycles === 1 && s.nextAt")
@@ -1210,6 +1210,204 @@ def festive():
         {"id": "GUARD", "type": "guardGrave", "name": "Сторож", "objAnim": ["small"]},
         {"id": "APPLE", "type": "fruitTree", "name": "Яблоня", "objAnim": ["small"]},
     ]  # fmt: skip
+
+
+def game(name, level, **extra):
+    return {
+        "id": name,
+        "type": "roulette",
+        "level": level,
+        "delayTime": 86400,
+        "prizes": [],
+    } | extra
+
+
+def test_plays_only_free_building_games_and_not_twice(web):
+    cost = {"item": "@O_CHIPS", "count": 5}
+    fill = {"type": "fillToLimit", "item": "@O_CHIPS", "limit": 10}
+    games = [
+        game("FREE", 4),
+        game("LATER", 5),
+        game("PAID", 0, playCost=cost),
+        game("WAIT", 0),
+        game("SPENT", 0, playsCount=3),
+        game("ENDS", 0, actions=[{"type": "remove"}]),
+        game("FULL", 0, **fill),
+    ]
+    mill = {"id": "MILL", "type": "building", "name": "Мельница", "objAnim": ["small"]}
+    browser = web(with_items(mill | {"games": games}))
+    site = browser.site
+    site.storage["O_CHIPS"] = 10
+    wait = {"nextPlayTimes": {"WAIT": 9_000_000}, "playsCounts": {"SPENT": 3}}
+    site.objects.append(site.obj(50, "MILL", 50, 50, level=4, **wait))
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    page.reload()
+    wait_state(page, "s.cycles === 2 && s.nextAt")
+    played = [
+        (e["type"], e["objId"], e["extraId"]) for e in site.did("play") if e["type"] == "game"
+    ]
+    assert played == [("game", 50, "FREE")]
+    assert any("игры построек: Мельница" in line["text"] for line in state(page)["log"])
+
+
+def fest_items():
+    gifts = {"gifts": ["@BOX_PAID", "@BOX_SWAP", "@BOX_GIFT"]}
+    return [
+        {"id": "LOVE", "type": "valentineTower", "name": "Дерево Страсти", "objAnim": ["small"]},
+        {"id": "TABLE", "type": "thanksgivingTable", "name": "Стол", "platesCount": 2,
+         "objAnim": ["small"]} | gifts,
+        {"id": "CLOTH", "type": "thanksgivingTable", "name": "Скатерть", "platesCount": 2,
+         "objAnim": ["small"], "gifts": ["@BOX_SWAP"]},
+        {"id": "BOX_PAID", "type": "thanksgivingBox", "buyCash": 3},
+        {"id": "BOX_SWAP", "type": "thanksgivingBox", "buyCash": 0,
+         "buyItem": {"item": "@CR_44", "count": 25}},
+        {"id": "BOX_GIFT", "type": "thanksgivingBox", "buyCash": 0},
+        {"id": "ICE", "type": "friendTransformObject", "name": "Ловушка", "objAnim": ["small"]},
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize("goal", ["none", "guests"])
+def test_festive_things_of_friends_are_used_for_free(web, goal):
+    browser = web(with_items(*fest_items()))
+    site, obj = browser.site, browser.site.obj
+    site.friends = [20, 21, 22]
+    site.fest = {
+        "1.103.20": [
+            obj(30, "LOVE", 20, 20, count=5),
+            obj(31, "CLOTH", 22, 20, usedPlatesCount=0),
+            obj(32, "TABLE", 24, 20, usedPlatesCount=1),
+            obj(33, "TABLE", 26, 20, usedPlatesCount=0),
+            obj(34, "ICE", 28, 20),
+        ],
+        "1.103.21": [
+            obj(30, "LOVE", 20, 20, count=0),
+            obj(32, "TABLE", 24, 20, usedPlatesCount=2),
+            obj(34, "ICE", 28, 20, transformed=True),
+            obj(35, "ICE", 30, 20),
+        ],
+        "1.103.22": [obj(30, "LOVE", 20, 20, count=5), obj(32, "TABLE", 24, 20)],
+    }
+    met = [{"user": "1.103.22", "count": 0}]
+    site.extra = {
+        "remoteValentineCollect": met,
+        "remoteThanksgiving": met,
+        "friendsTransformCount": 49,  # до предела осталась одна
+    }
+    page = browser.open(**{"autozf.settings": {"goal": goal}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert [e["objId"] for e in site.did("remoteValentineCollect")] == [30]
+    assert [(e["objId"], e["itemId"]) for e in site.did("remoteThanksgiving")] == [(32, "BOX_GIFT")]
+    assert len(site.did("remoteFriendTransform")) == 1
+
+
+TRADER_CASES = {
+    "good": ({}, {}, 1),
+    "off": ({}, {"friendTrades": False}, 0),
+    "resting": ({"started": False}, {}, 0),
+    "sold_out": ({"countExchange": 0}, {}, 0),
+    "for_another": ({"user": "1.103.5"}, {}, 0),
+    "for_me": ({"user": "1.103.777"}, {}, 1),
+    "too_dear": ({"want": [{"item": "@CR_44", "count": 51}]}, {}, 0),
+    "useless": ({"give": [{"item": "@CR_44", "count": 1}]}, {}, 0),
+}
+
+
+@pytest.mark.parametrize("case", TRADER_CASES)
+def test_trades_with_friends_trader_only_spare_for_needed(web, case):
+    offer, chosen, deals = TRADER_CASES[case]
+    hut = {"id": "HUT", "type": "building", "name": "Склеп", "objAnim": ["small"],
+           "upgrades": [{"materials": [{"item": "@PAINT", "count": 3}]}]}  # fmt: skip
+    paint = {"id": "PAINT", "type": "storage", "name": "Краска"}
+    shop = {"id": "SHOP", "type": "traderGrave", "name": "Торговец", "objAnim": ["small"]}
+    browser = web(with_items(hut, paint, shop))
+    site = browser.site
+    site.friends = [20]
+    site.storage["CR_44"] = 50
+    site.objects.append(site.obj(50, "HUT", 50, 50, level=0))
+    lot = {
+        "started": True,
+        "countExchange": 1,
+        "user": None,
+        "give": [{"item": "@PAINT", "count": 3}],
+        "want": [{"item": "@CR_44", "count": 5}],
+    }
+    site.fest = {"1.103.20": [site.obj(30, "SHOP", 20, 20, **(lot | offer))]}
+    page = browser.open(**{"autozf.settings": {"friendTrades": True} | chosen})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    made = site.did("remoteExchange")
+    assert len(made) == deals
+    if made:
+        assert (made[0]["give"], made[0]["want"]) == (lot["want"], lot["give"])
+        assert any("обменялся с Торговцем друга" in line["text"] for line in state(page)["log"])
+
+
+def test_own_table_takes_gifts_of_friends_only(web):
+    browser = web(with_items(*fest_items()))
+    site, obj = browser.site, browser.site.obj
+    present = {"item": "@CR_44", "count": 1}
+    mine = [{"id": "1.103.20", "present": present}, {"id": "1.103.20", "present": present}]
+    other = [{"id": "1.103.20", "present": present}, {"id": "1.103.99", "present": present}]
+    site.objects += [obj(50, "TABLE", 50, 50, users=mine), obj(51, "TABLE", 53, 50, users=other)]
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    took = {(e["type"], e["objId"], e["index"]) for e in site.did("applyThanksgivingGift")}
+    assert took == {("thanksgivingTable", 50, 0)}
+
+
+DIGGER = {
+    "id": "SC_DIGGER_GRAVE", "type": "diggerGrave", "name": "Кладоискатель", "buyCoins": 300000,
+    "level": 15, "needFriends": 30, "objAnim": ["small"],
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_digger_gives_treasures_and_goes_back_to_work(web, started):
+    browser = web(with_items(DIGGER))
+    site = browser.site
+    site.brains = 5
+    site.objects.append(site.obj(50, "SC_DIGGER_GRAVE", 50, 50, materials=2, started=started))
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert len([e for e in site.did("pick") if e.get("objId") == 50]) == 2
+    assert len([e for e in site.did("start") if e["objId"] == 50]) == (0 if started else 1)
+
+
+@pytest.mark.parametrize("wish, mates, bought", [(True, 30, 1), (True, 29, 0), (False, 30, 0)])
+def test_digger_is_bought_only_on_request(web, wish, mates, bought):
+    browser = web(with_items(DIGGER))
+    site = browser.site
+    site.level, site.coins, site.brains = 15, 400_000, 9
+    site.friends = list(range(20, 20 + mates))
+    day = {"autozf.guests.1.103.777": busy_day()}
+    page = browser.open(**{"autozf.settings": {"digger": wish, "visits": False}} | day)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert [e["itemId"] for e in site.did("buy")].count("SC_DIGGER_GRAVE") == bought
+
+
+def test_own_fruit_tree_is_picked_when_ripe(web):
+    tree = {"id": "FT", "type": "fruitTree", "name": "Яблоня", "storageItem": "@S_51",
+            "objAnim": ["small"]}  # fmt: skip
+    fruit = {"id": "S_51", "type": "storage", "name": "Яблоко", "sellCoins": 719}
+    browser = web(with_items(tree, fruit))
+    site = browser.site
+    site.storage["S_51"] = 1
+    site.objects += [
+        site.obj(50, "FT", 50, 50, jobFinishTime=-1),
+        site.obj(51, "FT", 52, 50, jobFinishTime=9_000_000),
+    ]
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    picked = [e["objId"] for e in site.did("pick") if e.get("objId") in (50, 51)]
+    assert set(picked) == {50}
+    assert "S_51" in {e.get("itemId") for e in site.did("sell")}
 
 
 def test_goal_guests_walks_by_level_and_counts(web):

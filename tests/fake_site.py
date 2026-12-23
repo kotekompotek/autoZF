@@ -86,6 +86,7 @@ class FakeSite:
         self.pit = {"state": "DIGGING", "users": [{"user": "x", "depth": 7}]}  # яма друга
         self.guarded, self.opened = set(), set()  # у кого сторож; у кого открывали сундуки
         self.orchards, self.ripe, self.watered = set(), set(), []  # сады; созревшие; кого полили
+        self.fest, self.extra = {}, {}  # что ещё стоит у друга; добавка к состоянию игрока
         self.areas, self.islands = [], []  # купленные участки; другие острова игрока
         self.world = None  # своя карта, если нужна тесная ферма
         self.cash, self.thief = 7, False  # thief: зомбаксы пропадают сами
@@ -196,7 +197,7 @@ class FakeSite:
                 "locationInfos": self.islands, "storageGameObjects": self.stored, "brainsCount": self.brains,
                 "burySlots": self.bury_slots, "remoteFertilizeFruitTree": self.watered,
                 "buffs": {"list": self.buffs}, "remoteMonsterPit": self.pits, "allMissions": self.missions, "gifts": self.gifts, "collectionItems": {},
-            }  # fmt: skip
+            } | self.extra  # fmt: skip
             place = {
                 "location": {"id": "main", "openedAreas": self.areas},
                 "gameObjects": self.objects,
@@ -244,6 +245,7 @@ class FakeSite:
                 guest.append(self.obj(8, "APPLE", 9, 9, fertilized=False, jobFinishTime=end))
             if self.here in self.rich:
                 guest += [self.obj(n, "D_IDOL2", n, 9) for n in range(10, 15)]
+            guest += self.fest.get(self.here, [])
             return {"type": "gameState", "haveTreasure": True, "gameObjects": guest}
         if action == "remoteDig":
             self.dug.append(self.here)
@@ -267,6 +269,9 @@ class FakeSite:
             row["count"] -= 1
             self.stored = [x for x in self.stored if x["count"] > 0]
             self.objects.append(self.obj(event["objId"], event["itemId"], event["x"], event["y"]))
+        if action == "remoteExchange":
+            msg = "SERVER_TRADER_EXCHANGE_SUCCESFULL"
+            return {"id": event["id"], "type": "alert", "msg": msg}
         if action == "remoteFertilizeFruitTree":
             self.watered.append({"user": self.here})
         if action == "pick" and event.get("objId") and self.here != ME:

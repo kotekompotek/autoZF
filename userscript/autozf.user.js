@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.15.0
+// @version      1.16.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -23,7 +23,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.15.0';
+  const VERSION = '1.16.0';
   if (document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -64,7 +64,9 @@
     ]],
     ['Постройки', [
       ['upgrade', 'Улучшать постройки', 'Когда на складе есть всё нужное.', true],
+      ['games', 'Играть в бесплатные игры построек', 'Рулетки и автоматы, за которые не надо платить: Мельница, Склеп, Маяк и другие. Обычно открываются с 4-го уровня постройки.', true],
       ['trader', 'Копить на Торговца', 'Первый стоит 50 000 монет, продаётся с 10-го уровня. Пока копим, деньги идут только на семена.', false],
+      ['digger', 'Копить на Кладоискателя', '300 000 монет, с 15-го уровня, нужны 30 друзей и свободный мозг. Раз в полтора часа приносит клад.', false],
       ['land', 'Копить на участок «За забором»', '400 000 монет. Прочие траты, кроме семян, грядок и работников, подождут. Открывать участок пока нужно самому.', false],
       ['build', 'Покупать постройки', 'За монеты и только те, что просят открытые задания.', true],
     ]],
@@ -75,6 +77,7 @@
       ['questGifts', 'Дарить со склада, когда просит задание', 'Сначала друзьям, у которых эта вещь в желаниях, иначе соседу-боту.', true],
       ['trades', 'Искать полезные обмены', 'На странице «Торговля»: что нужно вашим заданиям и постройкам и что можно отдать без ущерба. Соглашаетесь вы сами, нужен Торговец.', true],
       ['tradesAuto', 'Соглашаться на них без вас', 'Только когда всё, что просят взамен, лишнее. Отменить обмен нельзя.', false, { danger: true }],
+      ['friendTrades', 'Меняться с Торговцами друзей', 'По пути, когда друг отдаёт нужное вашим заданиям и постройкам, а всё, что он просит, лишнее. Отменить обмен нельзя.', false, { danger: true }],
       ['collections', 'Менять собранные коллекции на награду', 'Нужные ближайшим заданиям остаются.', true],
       ['wishlist', 'Заполнять список желаний', 'Тем, что нужно заданиям и постройкам.', true],
     ]],
@@ -95,6 +98,7 @@
       ['treats', 'Стучать в праздничные постройки и ёлки', 'Весь день, пока сервер принимает бесплатные подарки. Сначала к тем, кто стучит к вам.', true],
       ['besedka', 'Отвечать на просьбы в Беседке', 'Друзьям: постучать, удобрить деревья, подарить то, что просят, если это бесплатно. Записей и комментариев скрипт не пишет.', true],
       ['fertilize', 'Удобрять плодовые деревья', '', true],
+      ['festive', 'Праздничные деревья, столы и ловушки', 'Собирать с Дерева Страсти, Сада Бабочек и похожих, класть бесплатный подарок на праздничный стол, помогать с ледяными ловушками и мячами. Всё бесплатно.', true],
     ]],
     ['Гости у вас', [
       ['host', 'Принимать подарки гостей', 'И записывать, кто приходил, на вкладку «Гости».', true],
@@ -116,10 +120,10 @@
   // Заготовки: что включено, остальное выключается. all: рекомендуемое, а то, что человек включил сам, остаётся.
   const PRESETS = {
     all: ['Всё рекомендуемое', 'Ферма, задания, друзья и подарки.', null],
-    knock: ['Только ходить и стучать', 'Принимать подарки, отвечать на стуки и приглашения, обходить друзей по уровню и стучать бесплатными подарками.', ['takeGifts', 'host', 'answer', 'visits', 'treats', 'besedka'], { order: 'level' }],
-    farm: ['Только своя ферма', 'Урожай, работники, постройки и задания. К друзьям не ходит.', ['crops', 'sellCrops', 'plots', 'pack', 'workers', 'hire', 'bury', 'upgrade', 'build', 'cook', 'cookSell', 'craft', 'questGifts', 'collections', 'wishlist', 'takeGifts', 'bonus', 'host', 'palace']],
+    knock: ['Только ходить и стучать', 'Принимать подарки, отвечать на стуки и приглашения, обходить друзей по уровню и стучать бесплатными подарками.', ['takeGifts', 'host', 'answer', 'visits', 'treats', 'festive', 'besedka'], { order: 'level' }],
+    farm: ['Только своя ферма', 'Урожай, работники, постройки и задания. К друзьям не ходит.', ['crops', 'sellCrops', 'plots', 'pack', 'workers', 'hire', 'bury', 'upgrade', 'build', 'games', 'cook', 'cookSell', 'craft', 'questGifts', 'collections', 'wishlist', 'takeGifts', 'bonus', 'host', 'palace']],
     loot: ['Только клады и сундуки', 'Обходить друзей ради добычи.', ['visits', 'boxes', 'digs', 'shovels', 'takeGifts', 'bonus']],
-    thrift: ['Не тратить монеты', 'Всё рекомендуемое, кроме покупок. Семена сажать продолжит.', ['crops', 'sellCrops', 'workers', 'bury', 'cook', 'cookSell', 'questGifts', 'collections', 'trades', 'wishlist', 'takeGifts', 'bonus', 'freeGifts', 'promo', 'visits', 'boxes', 'digs', 'shovels', 'treats', 'besedka', 'fertilize', 'host', 'answer', 'palace', 'accept']],
+    thrift: ['Не тратить монеты', 'Всё рекомендуемое, кроме покупок. Семена сажать продолжит.', ['crops', 'sellCrops', 'workers', 'bury', 'games', 'cook', 'cookSell', 'questGifts', 'collections', 'trades', 'wishlist', 'takeGifts', 'bonus', 'freeGifts', 'promo', 'visits', 'boxes', 'digs', 'shovels', 'treats', 'festive', 'besedka', 'fertilize', 'host', 'answer', 'palace', 'accept']],
   };
   const DEFAULTS = Object.fromEntries(GROUPS.flatMap(([, list]) => list.map(([name, , , usual]) => [name, usual])));
   const LIMITS = Object.fromEntries(GROUPS.flatMap(([, list]) => list.map(([name, , , , extra]) => [name, extra || {}])));
@@ -151,9 +155,9 @@
   // Цель, которую игрок выбрал на главной вкладке. must работает всегда, may — если включено в настройках, остальное ждёт.
   const GOALS = {
     none: { title: 'Обычная игра', hint: 'Всё, что включено на вкладке «Что делать».' },
-    clear: { title: 'Очистка острова', hint: 'Ставит дровосеков и камнетёсов со склада, сначала пары, рубит всё, что можно, собирает материалы и сразу открывает сундуки. Ничего не покупает.', must: ['workers', 'place'], may: ['bury', 'takeGifts', 'bonus'] },
-    crops: { title: 'Растить урожай', hint: 'Собирает и сажает то, что вы выбрали. Урожай остаётся на складе. Подходит для «Супер-урожая»: включаете его вы сами, скрипт бонусы не тратит.', must: ['crops'], may: ['takeGifts', 'bonus'] },
-    guests: { title: 'Ходить в гости', hint: 'Обходит всех друзей от старшего уровня к младшему и оставляет бесплатные подарки: сначала в ивентовых постройках, потом под обычными ёлками. По пути удобряет деревья и открывает сундуки без сторожа. Клады не копает, в ответ не стучит, но записывает, кто стучал к вам.', must: ['host', 'treats', 'visits', 'boxes', 'fertilize', 'takeGifts'], may: ['palace', 'bonus', 'freeGifts', 'besedka'] },
+    clear: { title: 'Очистка острова', hint: 'Ставит дровосеков и камнетёсов со склада, сначала пары, рубит всё, что можно, собирает материалы и сразу открывает сундуки. Ничего не покупает.', must: ['workers', 'place'], may: ['bury', 'games', 'takeGifts', 'bonus'] },
+    crops: { title: 'Растить урожай', hint: 'Собирает и сажает то, что вы выбрали. Урожай остаётся на складе. Подходит для «Супер-урожая»: включаете его вы сами, скрипт бонусы не тратит.', must: ['crops'], may: ['games', 'takeGifts', 'bonus'] },
+    guests: { title: 'Ходить в гости', hint: 'Обходит всех друзей от старшего уровня к младшему и оставляет бесплатные подарки: сначала в ивентовых постройках, потом под обычными ёлками. По пути удобряет деревья и открывает сундуки без сторожа. Клады не копает, в ответ не стучит, но записывает, кто стучал к вам.', must: ['host', 'treats', 'festive', 'visits', 'boxes', 'fertilize', 'takeGifts'], may: ['games', 'friendTrades', 'palace', 'bonus', 'freeGifts', 'besedka'] },
   };
   const goal = () => settings.goal;
   const on = (name) => (mask ? mask(name) : goal() === 'none' ? settings[name] : GOALS[goal()].must.includes(name) || (GOALS[goal()].may.includes(name) && settings[name]));
@@ -274,14 +278,16 @@
     if (js.key != null) key = js.key;
     return js;
   }
-  const isFree = (i) => !!i && !i.buyCash && !i.buyCoins && !i.buyReal && !i.originalBuyReal && !i.disabled;
+  const isFree = (i) => !!i && !i.buyCash && !i.buyCoins && !i.buyReal && !i.buyItem && !i.originalBuyReal && !i.disabled;
   // Отправляем только это. Пропуска заданий и ожидания за зомбаксы (skipTask, skipWait, speedup) здесь нет и быть не должно.
-  const ALLOWED = new Set(['add', 'applyGift', 'applyNewYearGift', 'bury', 'buy', 'collect', 'cook', 'craft', 'dig', 'gain', 'gameState', 'getInfo', 'move', 'pick', 'play', 'placeFromStorage', 'remoteDig', 'remoteFertilizeFruitTree', 'remoteMonsterPit', 'remoteNewYear', 'remoteTrickTreating', 'sell', 'sendFreeGifts', 'sendGift', 'start', 'trick', 'upgrade']);
+  const ALLOWED = new Set(['add', 'applyGift', 'applyNewYearGift', 'applyThanksgivingGift', 'bury', 'buy', 'collect', 'cook', 'craft', 'dig', 'gain', 'gameState', 'getInfo', 'move', 'pick', 'play', 'placeFromStorage', 'remoteDig', 'remoteExchange', 'remoteFertilizeFruitTree', 'remoteFriendTransform', 'remoteMonsterPit', 'remoteNewYear', 'remoteThanksgiving', 'remoteTrickTreating', 'remoteValentineCollect', 'sell', 'sendFreeGifts', 'sendGift', 'start', 'trick', 'upgrade']);
   function harmless(e) { // последняя проверка перед отправкой: ничего за зомбаксы
     if (!ALLOWED.has(e.action)) return false;
     const i = IT[bare(e.itemId || '')];
     if (e.action === 'buy') return !!i && i.buyCoins > 0 && !i.buyCash && !i.buyReal;
-    if (e.action === 'remoteNewYear' || e.action === 'remoteTrickTreating') return isFree(i);
+    if (e.action === 'remoteNewYear' || e.action === 'remoteTrickTreating' || e.action === 'remoteThanksgiving') return isFree(i);
+    if (e.action === 'remoteExchange') return e.type === 'trader' && e.give.length > 0 && e.give.every((x) => spare(bare(x.item)) >= x.count);
+    if (e.type === 'game') return freeGames(G.find((o) => o.id === e.objId)).some((g) => g.id === e.extraId);
     if (e.action === 'sendFreeGifts') return ((IT.FREE_GIFTS || {}).freeGifts || []).some((g) => bare(g.item) === e.itemId);
     return true;
   }
@@ -295,15 +301,15 @@
   // Сколько действие занимает в самой игре, мс. Числа из кода клиента, откуда какое: docs/client.md, «Скорость».
   const GAME = { walk: 120 / 1000, job: 1500, menu: 900, wheel: 4000, gifts: 5000, loot: 1150 }; // walk: точек экрана за мс
   const COST = {
-    buy: GAME.job, dig: GAME.job, pick: GAME.job, remoteDig: GAME.job, // герой идёт к месту и работает
-    applyGift: GAME.menu, applyNewYearGift: GAME.menu, trick: GAME.menu, // выезжает окно; подарки в нём принимают одной кнопкой
+    buy: GAME.job, dig: GAME.job, pick: GAME.job, remoteDig: GAME.job, remoteFriendTransform: GAME.job, // герой идёт к месту и работает
+    applyGift: GAME.menu, applyNewYearGift: GAME.menu, applyThanksgivingGift: GAME.menu, trick: GAME.menu, // выезжает окно; подарки в нём принимают одной кнопкой
     add: GAME.menu, bury: GAME.menu, collect: GAME.menu, cook: GAME.menu, craft: GAME.menu, gain: GAME.menu, sell: GAME.menu, sendGift: GAME.menu, start: GAME.menu, upgrade: GAME.menu,
-    remoteFertilizeFruitTree: GAME.menu, remoteMonsterPit: GAME.menu, remoteNewYear: GAME.menu, remoteTrickTreating: GAME.menu,
+    remoteFertilizeFruitTree: GAME.menu, remoteMonsterPit: GAME.menu, remoteExchange: GAME.menu, remoteNewYear: GAME.menu, remoteThanksgiving: GAME.menu, remoteTrickTreating: GAME.menu, remoteValentineCollect: GAME.menu,
     move: GAME.menu, placeFromStorage: GAME.menu, // сам перенос в игре мгновенный, считаем окно
     gameState: GAME.menu, getInfo: GAME.menu, // карточка друга, список друзей; загрузку фермы ждём по-настоящему
     play: GAME.menu + GAME.wheel, sendFreeGifts: GAME.gifts,
   };
-  const AFOOT = new Set(['buy', 'dig', 'pick', 'remoteDig']);
+  const AFOOT = new Set(['buy', 'dig', 'pick', 'remoteDig', 'remoteFriendTransform']);
   const ONCE = { applyGift: () => 'окно подарков', applyNewYearGift: (e) => e.objId, trick: (e) => e.objId }; // «Принять все»: одно окно на всю пачку
   let scene = new Map(), hero = null; // что стоит на открытой ферме и где на ней герой
   const onScreen = (i, j) => [(i + j) * 16, (i - j) * 8]; // клетка → точка экрана, как в игре
@@ -357,8 +363,8 @@
     return out;
   }
   async function send(events) {
-    const r = await go({ type: 'EVT', events: events.map((e) => { if (e.action === 'remoteDig') sent.set(evId + 1, e); return { ...e, id: ++evId }; }), time: now() });
-    for (const e of r.events || []) if (e && e.type === 'alert' && /^SERVER_[A-Z_]+$/.test(e.msg) && !/_(OK|BEGIN)$/.test(e.msg)) refusals[e.msg] = (refusals[e.msg] || 0) + 1; // только код: текста игроков в нём нет
+    const r = await go({ type: 'EVT', events: events.map((e) => { if (e.action === 'remoteDig') sent.set(evId + 1, e); if (e.type === 'game') playedGame(e); return { ...e, id: ++evId }; }), time: now() });
+    for (const e of r.events || []) if (e && e.type === 'alert' && /^SERVER_[A-Z_]+$/.test(e.msg) && !/_(OK|BEGIN|SUCCESFULL)$/.test(e.msg)) refusals[e.msg] = (refusals[e.msg] || 0) + 1; // только код: текста игроков в нём нет
     return r.events || [];
   }
   async function rush(evs) { // «Турбо»: пачками по 20
@@ -676,7 +682,7 @@
   function goalNote() { // что показать под целью
     if (goal() === 'none') return;
     const out = { goal: goal(), wood: targets('wood').length, stone: targets('stone').length, workers: G.filter(isWorker).length, busy: G.filter((o) => isWorker(o) && o.jobEndTime > now()).length, boost: boost() ? Date.now() + boost() : 0, growing: G.filter((o) => T(o) === 'seed').length,
-      event: (S.remoteTrickTreating || []).length + (S.remoteMonsterPit || []).length + Object.entries(spent).reduce((a, [k, n]) => a + (k === 'tree' ? 0 : n), 0), tree: (S.remoteNewYear || []).length + (spent.tree || 0), water: watered().length };
+      event: (S.remoteTrickTreating || []).length + (S.remoteMonsterPit || []).length + (S.remoteThanksgiving || []).length + Object.entries(spent).reduce((a, [k, n]) => a + (k === 'tree' ? 0 : n), 0), tree: (S.remoteNewYear || []).length + (spent.tree || 0), water: watered().length };
     if (goal() === 'clear' && !out.wood && !out.stone && (store.get('goalNow.' + user, {}).wood || store.get('goalNow.' + user, {}).stone)) say('остров очищен: на открытой земле не осталось ни деревьев, ни камней');
     keep('goalNow', out);
   }
@@ -858,7 +864,7 @@
   // У себя открываем только то, что оставляют деревья и камни, у друзей не трогаем ничего купленного.
   let treeBoxes = null;
   const fromTree = (o) => {
-    if (!treeBoxes || treeBoxes.of !== items) treeBoxes = { of: items, ids: new Set(items.filter((i) => ['woodTree', 'stone'].includes(i.type) && i.box).map((i) => bare(i.box))) };
+    if (!treeBoxes || treeBoxes.of !== items) treeBoxes = { of: items, ids: new Set(items.filter((i) => ['woodTree', 'stone', 'fruitTree'].includes(i.type) && i.box).map((i) => bare(i.box))) };
     return T(o) === 'pickupBox' && treeBoxes.ids.has(bare(o.item)) && isFree(IT[bare(o.item)]);
   };
   // Полив плодовых деревьев у друзей: как в игре, до 20 в сутки, у каждого раз, у соседей-ботов нельзя, созревшее не поливают.
@@ -886,7 +892,69 @@
     }
     return out;
   }
+  // Бесплатные игры в своих постройках. Платные (playCost) и те, что в конце меняют саму постройку (actions), не трогаем.
+  const GAMES = ['roulette', 'oneHandBandit', 'fillToLimit'];
+  const freeGames = (o) => (o ? (IT[bare(o.item)] || {}).games || [] : []).filter((g) => GAMES.includes(g.type) && !g.playCost && !(g.actions || []).length && !(g.requirements || []).length && (o.level || 0) >= (g.level || 0));
+  // Срок даёт сервер (nextPlayTimes); свою запись держим, чтобы после отказа не повторять каждый круг.
+  function playedGame(e) {
+    const g = freeGames(G.find((o) => o.id === e.objId)).find((x) => x.id === e.extraId), list = store.get('played.' + user, {});
+    for (const k of Object.keys(list)) if (list[k] < Date.now()) delete list[k];
+    list[e.objId + ':' + e.extraId] = Date.now() + Math.max(60, (g || {}).delayTime || 0) * 1000;
+    keep('played', list);
+  }
+  function games() {
+    if (!on('games') || G.some((o) => ['pirateEnemy', 'missionEnemyObject'].includes(T(o)))) return []; // рядом с врагом игра постройки закрыта
+    const list = store.get('played.' + user, {}), have = stock(), ev = [];
+    for (const o of G) for (const g of freeGames(o)) {
+      if ((o.nextPlayTimes || {})[g.id] > now() || list[o.id + ':' + g.id] > Date.now()) continue;
+      if (g.playsCount && ((o.playsCounts || {})[g.id] || 0) >= g.playsCount) continue;
+      if (g.type === 'fillToLimit' && (have[bare(g.item)] || 0) >= g.limit) continue;
+      ev.push({ type: 'game', action: 'play', objId: o.id, extraId: g.id });
+    }
+    return ev;
+  }
+  // Кладоискатель, Звездочёт, Рыбак: забрать мешки (materials здесь число) и отправить искать, если отдыхает.
+  const isDigger = (o) => /^diggerGrave/.test(T(o));
+  function diggers() {
+    const b = brains();
+    return G.filter(isDigger).flatMap((o) => [
+      ...Array.from({ length: Array.isArray(o.materials) ? o.materials.length : o.materials || 0 }, () => item('pick', { objId: o.id })),
+      ...(!o.started && b.used <= b.have + b.temporary ? [item('start', { objId: o.id })] : []),
+    ]);
+  }
+  // У друзей: деревья Дня влюблённых и похожие, праздничные столы, ловушки и мячи. Условия и пределы как в игре.
+  const FEST = { trees: 300, traps: 50 };
+  let fest = { trees: 0, tables: 0, traps: 0 };
+  function festive(u, objects) {
+    if (!on('festive') || /\.b\d+$/.test(u)) return [];
+    const ev = [], trees = (S.remoteValentineCollect = S.remoteValentineCollect || []), tables = (S.remoteThanksgiving = S.remoteThanksgiving || []);
+    for (const o of objects) {
+      const it = IT[bare(o.item)] || {};
+      if (it.type === 'valentineTower' && o.count > 0 && trees.length < FEST.trees) {
+        const was = trees.find((e) => e.user === u);
+        if (was && !(was.count > 0)) continue;
+        if (was) was.count--; else trees.push({ user: u, count: 0 });
+        fest.trees++; ev.push(item('remoteValentineCollect', { objId: o.id }));
+      } else if (it.type === 'thanksgivingTable' && tables.length < ((IT.thanksgivingDay || {}).dayLimit || 100) && !tables.some((e) => e.user === u)) {
+        const box = (it.gifts || []).map(bare).find((id) => isFree(IT[id]));
+        if (!box || (o.usedPlatesCount || 0) >= (o.platesCount || it.platesCount || 0) || +it.endEventDate < Date.now()) continue;
+        tables.push({ user: u });
+        fest.tables++; ev.push(item('remoteThanksgiving', { objId: o.id, itemId: box }));
+      } else if (it.type === 'friendTransformObject' && !o.transformed && (S.friendsTransformCount || 0) < FEST.traps) {
+        S.friendsTransformCount = (S.friendsTransformCount || 0) + 1;
+        fest.traps++; ev.push(item('remoteFriendTransform', { objId: o.id }));
+      }
+    }
+    return ev;
+  }
   const LAND_PRICE = 400000;
+  const DIGGER = 'SC_DIGGER_GRAVE', DIGGER_PRICE = 300000;
+  let diggerWait = 0;
+  const hasDigger = () => G.some(isDigger) || (S.storageObjects || []).concat(S.storageGameObjects || []).some((o) => /^diggerGrave/.test((IT[bare((o || {}).item || '')] || {}).type || ''));
+  function wantsDigger() { // после Торговца: он дешевле
+    const it = IT[DIGGER], b = brains();
+    return on('digger') && !wantsTrader() && !!it && S.level >= (it.level || 15) && it.buyCoins === DIGGER_PRICE && !it.buyCash && !hasDigger() && [...(friends || [])].length >= (it.needFriends || 30) && b.have - b.used >= 1;
+  }
   const TRADER = 'SC_TRADER_GRAVE_FIRST', TRADER_PRICE = 50000; // отдельный предмет для первой покупки; обычный за монеты стоит миллион
   let traderWait = 0;
   const hasTrader = () => G.some((o) => T(o) === 'traderGrave') || (S.storageObjects || []).concat(S.storageGameObjects || []).some((o) => (IT[bare((o || {}).item || '')] || {}).type === 'traderGrave');
@@ -900,6 +968,7 @@
     const rate = 0.7 * plots.length * Math.max(0, ...seeds().filter((i) => canBuy(i, Infinity) && i.harvestTime > 0).map(profit)); // часть времени грядки ждут
     const add = (name, cost, first) => { if (cost > money && rate > 0) goals.push({ name, lack: cost - money, hours: (cost - money) / rate, first }); };
     if (wantsTrader()) add(nm(TRADER), TRADER_PRICE, true);
+    if (wantsDigger()) add(nm(DIGGER), DIGGER_PRICE, true);
     if (on('land')) add('участок «За забором»', LAND_PRICE, true);
     if (on('upgrade')) for (const o of G) {
       const next = ((IT[bare(o.item)] || {}).upgrades || [])[o.level || 0], need = Object.fromEntries(((next || {}).materials || []).map((m) => [bare(m.item), m.count])), coins = need.COINS || 0;
@@ -914,7 +983,7 @@
   }
   function pickMode() {
     if (goal() !== 'none') { shared.mode = null; return; }
-    if (settings.mode === 'auto' && !['crops', 'plots', 'hire', 'upgrade', 'build', 'trader', 'digs'].some((k) => settings[k])) { shared.mode = null; return; } // выбирать не из чего
+    if (settings.mode === 'auto' && !['crops', 'plots', 'hire', 'upgrade', 'build', 'trader', 'digger', 'digs'].some((k) => settings[k])) { shared.mode = null; return; } // выбирать не из чего
     let name = settings.mode, why = 'выбран вами';
     if (name === 'auto') {
       const goal = coinGoal(), lack = Object.entries(missingParts()).sort((a, b) => a[1] - b[1]);
@@ -933,6 +1002,7 @@
     const list = [], money = S.gameMoney - settings.reserve, at = G.find(isPlot);
     if (!at) return list;
     if (wantsTrader() && money >= TRADER_PRICE) list.push(TRADER);
+    if (wantsDigger() && money >= DIGGER_PRICE) list.push(DIGGER);
     if (on('hire')) {
       const b = brains(), free = Math.min(2, b.have - b.used);
       for (const [w, k] of [['woodGrave', 'woodTree'], ['stoneGrave', 'stone']].slice(0, Math.max(0, free))) {
@@ -1069,6 +1139,7 @@
   }
   async function field() { // своя ферма: всё, что включено в настройках
     await restart();
+    if (on('digger')) await friendIds(); // покупка требует 30 друзей
     const t = now(), ev = [], reap = [];
     step = 'crops';
     let picked = 0;
@@ -1079,6 +1150,7 @@
       if (T(o) === 'seed') picked += reap.push(item('pick', { objId: o.id }), item('dig', { objId: o.id })) && 1;
       else reap.push(item('dig', { objId: o.id }));
     }
+    if (on('crops')) for (const o of route(G.filter((x) => T(x) === 'fruitTree' && x.jobFinishTime <= t))) reap.push(item('pick', { objId: o.id })); // своё плодовое дерево: один плод за раз
     if (on('workers')) for (const o of route(G.filter(fromTree))) ev.push(item('pick', { objId: o.id })); // сундуки от срубленных деревьев и камней
     // закопать соседей-ботов в свободные слоты: каждый даёт мозг (настоящих игроков не трогаем)
     const buried = new Set((S.burySlots || []).map((x) => x.user).filter(Boolean)), bots = Array.from({ length: 10 }, (_, i) => FV.channelid + '.' + FV.siteid + '.b' + (i + 1)).filter((u) => !buried.has(u));
@@ -1093,6 +1165,9 @@
         .sort((a, b) => a.materialCount - b.materialCount || (a.id !== own) - (b.id !== own) || Math.hypot(a.x - g.x, a.y - g.y) - Math.hypot(b.x - g.x, b.y - g.y))[0];
       if (c) { busy.add(c.id); ev.push(item('gain', { objId: g.id, extraId: c.id })); }
     }
+    if (on('workers')) ev.push(...diggers());
+    const play = games();
+    if (play.length) { ev.push(...play); say('играю в бесплатные игры построек: ' + [...new Set(play.map((e) => nm(G.find((o) => o.id === e.objId).item)))].join(', ')); }
     if (on('cook')) ev.push(...cooks());
     if (on('collections')) for (const [id, n] of Object.entries(collectionPlan())) ev.push(item('collect', { itemId: id, count: n }));
     if (on('answer')) invited(S.gifts || []);
@@ -1108,7 +1183,7 @@
     tally('works'); step = 'crops';
 
     // урожай, который сами ещё не вырастим (мухоморы, кактусы из коллекций), не продаём: он редкий и нужен для рецептов
-    const crops = new Set(items.filter((i) => i.type === 'seed' && i.storageItem && (i.level || 0) <= S.level).map((i) => i.storageItem));
+    const crops = new Set(items.filter((i) => ((i.type === 'seed' && (i.level || 0) <= S.level) || (i.type === 'fruitTree' && G.some((o) => bare(o.item) === i.id))) && i.storageItem).map((i) => i.storageItem));
     const hold = reserve(); // запас под задания: продукты для блюд, то, что попросят отдать или продать
     const dish = saleDish();
     for (const [id, n] of Object.entries(pantry(dish))) hold[id] = (hold[id] || 0) + n;
@@ -1168,6 +1243,12 @@
       else if (traderWait < Date.now()) { traderWait = Date.now() + 36e5; say('На Торговца монет хватает, но для него нет места 9×8 клеток: уберите что-нибудь с поля. Монеты придержу.', true); }
       budget -= TRADER_PRICE; // пока места нет, эти деньги не трогаем
     }
+    if (wantsDigger() && budget >= DIGGER_PRICE && plots.length) {
+      const spot = diggerWait < Date.now() && nearSpot(DIGGER, plots[0].x, plots[0].y, placed);
+      if (spot) { buy.push(item('buy', { objId: nextId++, itemId: DIGGER, x: spot[0], y: spot[1] })); placed.push({ item: '@' + DIGGER, x: spot[0], y: spot[1] }); }
+      else if (diggerWait < Date.now()) { diggerWait = Date.now() + 36e5; say('На Кладоискателя монет хватает, но для него нет места: уберите что-нибудь с поля. Монеты придержу.', true); }
+      budget -= DIGGER_PRICE;
+    }
     const purse = budget; // работник стоит тысячу, а без его брёвен и камней стоит вся стройка: нанимаем и в режиме «Монеты»
     if (saving) budget = 0; // грядки и семена окупаются за часы, остальное подождёт
     const hire = !on('hire') || buy.some((e) => e.itemId === 'D_FLOWER1') ? null : hirePlan(purse, placed, nextId);
@@ -1219,6 +1300,9 @@
     if (planted) say('посажено: ' + Object.entries(sownNow).map(([id, n]) => nm(id) + ' (' + n + ')').join(', '));
     if (buy.some((e) => e.itemId === TRADER)) {
       if (hasTrader()) say('куплен Торговец'); else { traderWait = Date.now() + 6 * 36e5; say('Торговца купить не удалось: сервер не принял покупку. Попробую через 6 часов.', true); }
+    }
+    if (buy.some((e) => e.itemId === DIGGER)) {
+      if (hasDigger()) say('куплен Кладоискатель'); else { diggerWait = Date.now() + 6 * 36e5; say('Кладоискателя купить не удалось: сервер не принял покупку. Попробую через 6 часов.', true); }
     }
     const beds = placed.filter((o) => o.item === '@GROUND').length;
     if (beds) say('новых грядок: ' + beds);
@@ -1319,9 +1403,11 @@
   async function hostGuests() {
     if (!on('host')) return;
     const g = guests(), came = (g.came = g.came || []), b = guestBook, ev = [], met = [];
+    const mates = G.some((o) => T(o) === 'thanksgivingTable' && (o.users || []).length) ? new Set(await friendIds()) : null;
     for (const o of G) {
       const type = T(o), list = (o.users || []).filter((u) => u.id && u.id !== user);
-      if (!['halloweenTower', 'newYearTree'].includes(type)) continue;
+      if (!['halloweenTower', 'newYearTree', 'thanksgivingTable'].includes(type)) continue;
+      if (type === 'thanksgivingTable' && !list.every((u) => mates.has(u.id.split('.').pop()))) continue; // бывших друзей игра из списка убирает сама, номера сдвигаются
       for (const u of list) {
         const pack = IT[bare(u.itemId || '')] || {}, count = (u.gift || {}).count || pack.count || 1, paid = (pack.buyCash || 0) > 0 || count > 1;
         const r = (b[u.id] = b[u.id] || { name: '', days: {}, free: 0, paid: 0, gifts: 0, cash: 0 });
@@ -1329,7 +1415,7 @@
         r.last = Date.now(); r.where = nm(o.item);
         met.push(u.id);
         if (!came.includes(u.id)) came.push(u.id);
-        ev.push(type === 'halloweenTower' ? item('trick', { objId: o.id, extraId: u.id, itemId: u.itemId }) : { type: 'newYearTree', action: 'applyNewYearGift', objId: o.id, index: 0 }); // после приёма список сдвигается, поэтому всегда первый
+        ev.push(type === 'halloweenTower' ? item('trick', { objId: o.id, extraId: u.id, itemId: u.itemId }) : { type, action: type === 'newYearTree' ? 'applyNewYearGift' : 'applyThanksgivingGift', objId: o.id, index: 0 }); // после приёма список сдвигается, поэтому всегда первый
       }
     }
     if (ev.length) {
@@ -1535,6 +1621,30 @@ const walk = guests().walk; // у кого не было мест или лим�
     if (soon().has(id) || missingParts()[id]) return 0;
     return Math.max(0, (stock()[id] || 0) - (reserve()[id] || 0));
   }
+  // Торговец друга: он на работе, обмены остались, предложение не для кого-то одного. Берём, только если нужное нам, а отдаём лишнее.
+  const TRADE_COINS = 35000; // столько в сутки, по цене продажи, игра даёт получить от других
+  function friendDeal(objects) {
+    if (!on('friendTrades')) return null;
+    const list = (a) => (a || []).map((x) => ({ item: '@' + bare(x.item), count: x.count || 1 })), need = tradeNeeds();
+    for (const o of objects) {
+      if (T(o) !== 'traderGrave' || !o.started || !(o.countExchange > 0) || (o.user && o.user !== user)) continue;
+      const give = list(o.want), want = list(o.give), id = (x) => bare(x.item);
+      if (!give.length || !want.some((x) => need[id(x)]) || ![...give, ...want].every((x) => IT[id(x)])) continue;
+      if (give.length > 1 && give.some((x) => IT[id(x)].type === 'collection')) continue; // коллекция и её же предметы считались бы дважды
+      if (!give.every((x) => spare(id(x)) >= x.count)) continue;
+      const coins = want.reduce((a, x) => a + (IT[id(x)].sellCoins || 0) * x.count, 0);
+      if (coins && coins > TRADE_COINS - (S.receivedGiftsCoins || 0)) continue;
+      return { type: 'trader', action: 'remoteExchange', objId: o.id, give, want };
+    }
+    return null;
+  }
+  async function dealWith(deal) {
+    const text = (l) => l.map((x) => nm(x.item) + ' (' + x.count + ')').join(', '), out = await act([deal]);
+    const ok = out.some((e) => e.msg === 'SERVER_TRADER_EXCHANGE_SUCCESFULL');
+    await take(out);
+    say((ok ? 'обменялся с Торговцем друга' : 'Торговец друга отказал') + ': за ' + text(deal.want) + ' отдаю ' + text(deal.give), !ok);
+    await goTo(user); await restart(); // остатки на складе теперь другие
+  }
   async function readTrades() {
     if (!settings.trades || Date.now() - tradesAt < ((shared.mode || {}).name === 'parts' ? 10 : 30) * MINUTE) return;
     tradesAt = Date.now();
@@ -1720,6 +1830,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     const start = today.digs;
     step = 'visits';
     let seen = 0, paused = false;
+    fest = { trees: 0, tables: 0, traps: 0 };
     const began = Date.now();
     for (const u of users) {
       if (!alive()) break;
@@ -1736,8 +1847,11 @@ const walk = guests().walk; // у кого не было мест или лим�
         ev.push(...hits);
         if (!/\.b\d+$/.test(u)) { const w = (today.walk = today.walk || { hit: [], empty: [], later: [] }); w[!p ? 'empty' : hits.length || p.k.some((k) => gave(u, k)) || p.t.some((id) => gave(u, 'tree', id)) ? 'hit' : 'later'].push(u); }
       }
+      ev.push(...festive(u, o));
       ev.push(...water(u, o)); // дерево сервер выбирает сам
       if (ev.length) await take(await act(ev));
+      const deal = friendDeal(o);
+      if (deal) await dealWith(deal);
       if (ev.length && goal() === 'guests') goalNote(); // счёт под целью растёт на ходу
       saveGuests();
     }
@@ -1749,7 +1863,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     await goTo(user); // домой
     await restart();
     tally(step); step = '';
-    say('обошёл друзей и соседей: ' + seen + (today.digs > start ? ', копок ' + (today.digs - start) : ''));
+    say('обошёл друзей и соседей: ' + seen + (today.digs > start ? ', копок ' + (today.digs - start) : '') + (fest.trees ? ', собрал с праздничных деревьев ' + fest.trees : '') + (fest.tables ? ', подарков на столы ' + fest.tables : '') + (fest.traps ? ', помог с ловушками ' + fest.traps : ''));
     return seen + today.digs - start;
   }
 
