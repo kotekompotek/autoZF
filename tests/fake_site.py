@@ -93,6 +93,7 @@ class FakeSite:
         self.broken = 0  # столько раз справочник ответит ошибкой
         self.forest = 1  # сколько обычных ёлок у друга
         self.trees, self.packs, self.limit = [], [], 100  # что уже подарено; предел сервера
+        self.cones, self.tables = [], []  # с чьих Чудо-елей собрано; на чьих столах наш подарок
         self.coins, self.xp, self.storage = 1000, 40, {}
         self.objects = [
             self.obj(1, "P_1", 0, 0, jobFinishTime=-1),
@@ -194,6 +195,7 @@ class FakeSite:
                 "gameMoney": self.coins, "cashMoney": self.cash, "experience": self.xp, "level": self.level,
                 "storageItems": [{"item": f"@{k}", "count": n} for k, n in self.storage.items()],
                 "remoteNewYear": self.trees, "remoteTrickTreating": self.packs,
+                "remoteValentineCollect": self.cones, "remoteThanksgiving": self.tables,
                 "locationInfos": self.islands, "storageGameObjects": self.stored, "brainsCount": self.brains,
                 "burySlots": self.bury_slots, "remoteFertilizeFruitTree": self.watered,
                 "buffs": {"list": self.buffs}, "remoteMonsterPit": self.pits, "allMissions": self.missions, "gifts": self.gifts, "collectionItems": {},
@@ -258,6 +260,10 @@ class FakeSite:
                 self.packs.append({"item": pack, "user": self.here})
         elif action == "remoteNewYear":
             self.trees.append({"treeId": str(event["objId"]), "user": self.here})
+        elif action == "remoteValentineCollect":
+            self.cones.append({"user": self.here, "count": 0})
+        elif action == "remoteThanksgiving":
+            self.tables.append({"user": self.here})
         if action == "bury":
             if self.bury_refusal:
                 return {"id": event["id"], "type": "alert", "msg": self.bury_refusal}
