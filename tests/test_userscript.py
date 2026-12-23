@@ -115,6 +115,8 @@ def web(chromium):
         if fast:
             assert "const PACE = 500;" in source
             source = source.replace("const PACE = 500;", "const PACE = 5;")
+            assert "const SPEED = { real: 1, x2: 0.5 };" in source
+            source = source.replace("{ real: 1, x2: 0.5 }", "{ real: 1e-4, x2: 1e-5 }")
             source = source.replace("const PACK_TIME = 20000;", "const PACK_TIME = 400;")
         made.append(Browser(chromium, source, **options))
         return made[-1]
@@ -235,6 +237,79 @@ def test_requests_keep_the_pace(web):
     page.wait_for_function("times.length > 8")
     times = page.evaluate("times")
     assert min(b - a for a, b in pairwise(times)) >= 480
+
+
+def test_every_allowed_action_has_a_game_duration():
+    allowed = re.search(r"const ALLOWED = new Set\(\[(.*?)\]\)", SOURCE).group(1)
+    table = re.search(r"const COST = \{(.*?)\n  \};", SOURCE, re.DOTALL).group(1)
+    timed = re.findall(r"(\w+): GAME\.", table)
+    assert sorted(timed) == sorted(re.findall(r"'(\w+)'", allowed))
+
+
+SPEEDS = "const SPEED = { real: 1, x2: 0.5 };"
+
+
+def timed(web, tenth, settings):
+    """Запустить на десятой доле игрового времени и записать запросы: [время, [действия]]."""
+    browser = web(
+        SOURCE.replace(SPEEDS, tenth).replace("const PACE = 500;", "const PACE = 5;"), False
+    )
+    stored = {"autozf.settings": settings, "autozf.guests.1.103.777": busy_day()}
+    page = browser.open("/about", **stored)
+    page.evaluate(
+        "() => { window.sent = []; const old = fetch; window.fetch = (url, o) => {"
+        " const d = o && o.body && JSON.parse(new URLSearchParams(o.body).get('data') || '{}');"
+        " if (d && d.events) sent.push([performance.now(), d.events.map((e) => e.action + (e.objId || ''))]);"
+        " return old(url, o); }; }"
+    )
+    launch(page)
+    return page
+
+
+@pytest.mark.parametrize("settings, part", [({}, 0.1), ({"speed": "x2"}, 0.05)])
+def test_actions_last_as_long_as_in_the_game(web, settings, part):
+    page = timed(web, "const SPEED = { real: 0.1, x2: 0.05 };", settings)
+    page.wait_for_function("[1, 2].every((n) => sent.some(([, a]) => a.includes(`dig${n}`)))")
+    sent = page.evaluate("sent")
+    at = {name: when for when, names in sent for name in names}
+    assert all(len([n for n in names if n[:3] in ("pic", "dig")]) <= 1 for _, names in sent)
+    first, second = sorted((1, 2), key=lambda n: at[f"pick{n}"])
+    # работа героя 1,5 с; до соседней грядки 71 точка экрана, это ещё 0,6 с
+    assert 1500 * part - 5 <= at[f"dig{first}"] - at[f"pick{first}"]
+    assert 1500 * part - 5 <= at[f"pick{second}"] - at[f"dig{first}"]
+    assert 2090 * part - 5 <= at[f"dig{second}"] - at[f"pick{second}"]
+
+
+def test_turbo_is_dangerous_and_off_until_chosen(web):
+    page = web().open()
+    page.locator(".pill").click()
+    tab(page, "Что делать")
+    speed, turbo = page.locator("select[name=speed]"), page.locator("input[name=turbo]")
+    assert speed.input_value() == "real" and not turbo.is_checked()
+    group = page.locator("fieldset", has=turbo)
+    assert group.locator("legend").inner_text().lower() == "опасное"
+    turbo.check()
+    assert speed.is_disabled()
+    page.locator("[data-preset=farm]").click()
+    assert turbo.is_checked()  # набор говорит, что делать, а не как быстро
+    turbo.uncheck()
+    assert speed.is_enabled()
+
+
+def test_turbo_sends_actions_together(web):
+    page = timed(web, SPEEDS, {"turbo": True})
+    page.wait_for_function("[1, 2].every((n) => sent.some(([, a]) => a.includes(`dig${n}`)))")
+    assert ["pick1", "dig1", "pick2", "dig2"] in [names for _, names in page.evaluate("sent")]
+
+
+def test_stop_does_not_wait_for_a_slow_action(web):
+    page = timed(web, "const SPEED = { real: 100, x2: 1 };", {})
+    page.wait_for_function("sent.some(([, a]) => a.some((x) => x.startsWith('pick')))")
+    page.locator(".panel .big").click()
+    page.wait_for_function(
+        "JSON.parse(localStorage.getItem('autozf.state')).active === false", timeout=5000
+    )
+    assert not [n for _, names in page.evaluate("sent") for n in names if n.startswith("dig")]
 
 
 def test_continues_after_reload_and_in_one_tab_only(web):
