@@ -1403,6 +1403,56 @@ def test_clear_prefers_a_single_when_a_pair_does_not_fit(web):
     assert "WG2: нет места даже с удалением грядок" in log
 
 
+def singles(*spots, kind="WG"):
+    return {n + 1: (kind, x, y, dict(BUSY)) for n, (x, y) in enumerate(spots)}
+
+
+@pytest.mark.parametrize("plots", [False, True])
+@pytest.mark.parametrize("count", [1, 2])
+def test_clear_pair_takes_the_place_of_singles(web, count, plots):
+    """Мозгов хватает всем, а места нет: пара важнее одиночных."""
+    field = singles((0, 0), (8, 0)) if count == 2 else singles((0, 0))
+    browser, site = clear_farm(web, field, {"WG2": 1}, brains=17, size=(8 + 4 * count, 12))
+    _, log = clear_round(browser, "wood", plots=plots)
+    assert crew_of(site)["WG2"] == 1 and len(site.did("gain")) >= 1
+    assert steps(site, 1)[:2] == ["stop", "moveToStorage"]
+    assert "занимает место, нужное для «WG2»" in log
+
+
+def test_clear_pair_does_not_replace_faster_singles(web):
+    field = singles((0, 0), (8, 0), (0, 8), (8, 8))  # вчетвером быстрее одной пары
+    browser, site = clear_farm(web, field, {"WG2": 1}, brains=17, size=(16, 16))
+    clear_round(browser, "wood", plots=True)
+    assert crew_of(site) == {"WG": 4} and not site.did("moveToStorage")
+
+
+def test_clear_pair_does_not_replace_the_other_kind(web):
+    field = singles((0, 0), kind="SG")
+    browser, site = clear_farm(web, field, {"WG2": 1}, brains=17, size=(12, 12))
+    clear_round(browser, "both")
+    assert crew_of(site) == {"SG": 1} and not site.did("moveToStorage")
+
+
+def test_clear_keeps_singles_while_beds_give_room(web):
+    field = singles((0, 0)) | {
+        10 + x * 3 + y: ("P_1", 8 + x * 4, y * 4, {"jobFinishTime": 9_000_000})
+        for x in range(3)
+        for y in range(3)
+    }
+    browser, site = clear_farm(web, field, {"WG2": 1}, brains=17, size=(20, 12))
+    clear_round(browser, "wood", plots=True)
+    assert crew_of(site) == {"WG": 1, "WG2": 1} and len(site.did("sell")) == 9
+
+
+@pytest.mark.parametrize("plots", [False, True])
+def test_clear_says_when_only_the_tick_is_missing(web, plots):
+    browser, _ = clear_farm(web, bed_row("PPPP"), {"WG": 1}, brains=9, size=(16, 8))
+    page, log = clear_round(browser, "wood", plots=plots)
+    note = "На складе ждёт: WG (мешают грядки: 4). Чтобы поставить, включите под целью"
+    assert (note in log) != plots
+    assert (note in page.locator(".goal").first.inner_text()) != plots
+
+
 def blocked_farm(web, source=None):
     """Посреди каждого возможного места стоит забор: без удаления чужого рабочий не встанет."""
     field = bed_row("GGGG") | {11: ("FENCE", 2, 5, {}), 13: ("FENCE", 6, 5, {}),

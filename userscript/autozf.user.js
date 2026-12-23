@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.19.1
+// @version      1.19.2
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -23,7 +23,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.19.1';
+  const VERSION = '1.19.2';
   if (document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -678,12 +678,15 @@
   let doomed = new Map(); // грядки, которые решено удалить: номер → какой она была при решении
   const mayDestroy = (id) => { const o = scene.get(id), was = doomed.get(id); return settings.clearPlots === true && isBed(o) && !!was && was.item === o.item && was.x === o.x && was.y === o.y; };
   // Место под предмет: где меньше всего придётся убрать. Сначала свободное, потом из-под других рабочих (сначала отдыхающих), потом грядки: пустые, созревшие, растущие.
+  // Если и этого мало, пара встаёт на место одиночных своего вида, но только если работает быстрее, чем они вместе.
+  const speed = (id) => 1 / ((IT[id] || {}).gainTime || Infinity);
   function roomFor(itemId, kind, gone, placed, beds) {
     const c = SOC[((IT[itemId] || {}).objAnim || [])[0]], N = 128, near = targets(kind)[0] || { x: 64, y: 64 };
     if (!home || !c || !(c[2] > 0) || G.some((o) => !rectOf(o))) return null;
     const cells = new Array(N * N).fill(null), wall = { price: Infinity };
     const mark = (o, value) => { const [x, y, w, h] = rectOf(o); for (let i = Math.max(0, x); i < Math.min(N, x + w); i++) for (let j = Math.max(0, y); j < Math.min(N, y + h); j++) cells[i * N + j] = cells[i * N + j] ? wall : value; };
-    const price = (o) => (!isWorker(o) && movable(o) ? (atHome(o) ? 1 : 10) : !beds || !isBed(o) ? Infinity : T(o) !== 'seed' ? 1e2 : o.jobFinishTime <= now() ? 1e4 : 1e6);
+    const pair = /Double$/.test(IT[itemId].type), yields = (o) => pair && T(o) === kind + 'Grave' && movable(o);
+    const price = (o) => (yields(o) ? 1e8 : !isWorker(o) && movable(o) ? (atHome(o) ? 1 : 10) : !beds || !isBed(o) ? Infinity : T(o) !== 'seed' ? 1e2 : o.jobFinishTime <= now() ? 1e4 : 1e6);
     for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) if (!isOpen(i, j)) cells[i * N + j] = wall;
     for (const o of G) if (!gone.has(o.id)) mark(o, { o, price: price(o) });
     for (const o of placed) mark(o, wall);
@@ -695,7 +698,9 @@
         const cell = i < 0 || j < 0 || i >= N || j >= N ? wall : cells[i * N + j];
         if (cell && !inWay.has(cell)) { inWay.add(cell); sum += cell.price; }
       }
-      if (sum < (best ? best.sum : Infinity)) best = { x, y, sum, inWay: [...inWay].map((k) => k.o) };
+      if (!(sum < (best ? best.sum : Infinity))) continue;
+      const list = [...inWay].map((k) => k.o);
+      if (list.filter(yields).reduce((a, o) => a + speed(bare(o.item)), 0) < speed(itemId) || !list.some(yields)) best = { x, y, sum, inWay: list };
     }
     return best;
   }
@@ -768,6 +773,8 @@
     for (const u of p.fresh) n[u.item] = (n[u.item] || 0) + 1;
     const rest = left.filter((u) => !(n[u.item]-- > 0));
     if (!rest.length) why.push('на складе больше нет подходящих рабочих');
+    const odd = [...new Set(G.filter((o) => !rectOf(o)).map((o) => nm(o.item)))];
+    if (rest.length && odd.length) why.push('место не посчитать, неизвестны размеры: ' + odd.join(', '));
     for (const id of new Set(rest.map((u) => u.item))) {
       const u = rest.find((x) => x.item === id);
       if (!allowedNow(id)) why.push(nm(id) + ': сервер не поставил, повтор через час');
@@ -779,7 +786,7 @@
     if (idle.length) why.push('стоят без работы: ' + tallyUp(idle.map((u) => u.item)) + (idle.every((u) => u.cost > p.spare) ? ', мозгов свободно ' + p.spare : ''));
     return why.join('; ');
   }
-  let crewNow = null, toldPlan = '', toldSum = ''; // crewNow: кому давать работу; null: всем, это не «Очистка»
+  let crewNow = null, toldPlan = '', toldSum = '', roomNote = ''; // crewNow: кому давать работу; null: всем, это не «Очистка»
   // Как это делает игрок: собрать готовое, отправить домой, забрать то, что осталось, и пустого убрать на склад.
   async function storeAway(list, why) { // list: объекты с поля; вернёт, все ли ушли
     const ids = list.map((o) => o.id), here = () => ids.map((id) => G.find((o) => o.id === id)).filter(Boolean), sent = [], dropped = [];
@@ -820,7 +827,7 @@
     return !left.length;
   }
   async function placeWorkers() {
-    crewNow = null;
+    crewNow = null; const toldRoom = roomNote; roomNote = '';
     if (!on('place') || !clearing()) return;
     let p = clearPlan();
     crewNow = new Set();
@@ -840,7 +847,9 @@
       const spot = u.cost <= spare && allowedNow(u.item) && roomFor(u.item, u.kind, new Set(), [], mayDig() && !late.length); // кто-то не ушёл: грядки не трогаем, в следующем круге посчитаем заново
       if (!spot) continue;
       const people = spot.inWay.filter((o) => !isBed(o)), beds = spot.inWay.filter(isBed);
+      const freed = people.reduce((a, o) => a + (stay.some((v) => v.o.id === o.id) ? brainCost(o) : holds(o)), 0);
       if (people.length && !(await storeAway(people, 'занимает место, нужное для «' + nm(u.item) + '»'))) continue;
+      spare += freed;
       if (beds.length && !(await removeBeds(beds, u.item))) continue;
       id = Math.max(id, topId() + 1);
       const me = id++;
@@ -857,6 +866,11 @@
     const sum = 'на очистке ' + teams(team) + '. Больше не ставлю: ' + (p.fresh.length ? 'продолжу в следующем круге' : whyNoMore(p) || 'мозги заняты');
     if (sum !== toldSum) { toldSum = sum; say(sum); }
     toldPlan = planText(p);
+    if (!settings.clearPlots) { // место нашлось бы под грядками, но это решает только игрок
+      const wait = [...p.noRoom.keys()].map((id) => [id, roomFor(id, IT[id].type.startsWith('wood') ? 'wood' : 'stone', new Set(), [], true)]).filter(([, spot]) => spot && spot.inWay.some(isBed));
+      if (wait.length) roomNote = 'На складе ждёт: ' + wait.map(([id, spot]) => nm(id) + ' (мешают грядки: ' + spot.inWay.filter(isBed).length + ')').join(', ') + '. Чтобы поставить, включите под целью «Разрешить удаление грядок» или освободите место сами.';
+      if (roomNote && roomNote !== toldRoom) say(roomNote, true);
+    }
   }
   const boost = () => Math.max(0, ...((S.buffs || {}).list || []).filter((x) => (IT[bare(typeof x.item === 'string' ? x.item : (x.item || {}).id)] || {}).type === 'fixHarvestTimeBuff').map((x) => ((x.expire || {}).endDate || 0) - now()));
   // Цель «Растить урожай»: { mode: 'cycle' | 'count', list: [{ id, n }], then }. По кругу поровну; или сначала нужное число, потом then.
@@ -874,7 +888,7 @@
   }
   function goalNote() { // что показать под целью
     if (goal() === 'none') return;
-    const out = { goal: goal(), wood: targets('wood').length, stone: targets('stone').length, workers: G.filter(isWorker).length, busy: G.filter((o) => isWorker(o) && o.jobEndTime > now()).length, boost: boost() ? Date.now() + boost() : 0, growing: G.filter((o) => T(o) === 'seed').length,
+    const out = { goal: goal(), room: goal() === 'clear' ? roomNote : '', wood: targets('wood').length, stone: targets('stone').length, workers: G.filter(isWorker).length, busy: G.filter((o) => isWorker(o) && o.jobEndTime > now()).length, boost: boost() ? Date.now() + boost() : 0, growing: G.filter((o) => T(o) === 'seed').length,
       event: (S.remoteTrickTreating || []).length + (S.remoteThanksgiving || []).length + Object.entries(spent).reduce((a, [k, n]) => a + (k === 'tree' ? 0 : n), 0), kinds: goal() === 'guests' ? [...eventKinds().map((k) => [nm(k), givenOf(k) + (spent[k] || 0), LIMIT.kind]), ['сборы с Чудо-ели', cones().length, FEST.trees]] : [] };
     const was = store.get('goalNow.' + user, {}), done = (x, k) => (k === 'both' ? !x.wood && !x.stone : !x[k]), mode = settings.clearFirst;
     if (goal() === 'clear' && done(out, mode) && was.goal === 'clear' && !done(was, mode)) say(mode === 'both' ? 'остров очищен: на открытой земле не осталось ни деревьев, ни камней' : 'режим «' + CUTS[mode] + '» закончен: на открытой земле не осталось ' + (mode === 'wood' ? 'деревьев' : 'камней'));
@@ -2748,7 +2762,7 @@ const walk = guests().walk; // у кого не было мест или лим�
       const mark = JSON.stringify([me, p, list]);
       if (mark !== drawn) { drawn = mark; drawPlan(p, list); }
       const fresh = now1.goal === g;
-      status.textContent = g === 'clear' ? (!fresh ? '' : (settings.clearFirst === 'both' ? now1.wood || now1.stone : now1[settings.clearFirst]) ? 'Осталось: деревьев ' + now1.wood + ', камней ' + now1.stone + '. Рабочих ' + now1.workers + ', заняты ' + now1.busy + '.' : 'Готово: в этом режиме на открытой земле рубить больше нечего.')
+      status.textContent = g === 'clear' ? (!fresh ? '' : (settings.clearFirst === 'both' ? now1.wood || now1.stone : now1[settings.clearFirst]) ? 'Осталось: деревьев ' + now1.wood + ', камней ' + now1.stone + '. Рабочих ' + now1.workers + ', заняты ' + now1.busy + '.' + (now1.room && !settings.clearPlots ? ' ' + now1.room : '') : 'Готово: в этом режиме на открытой земле рубить больше нечего.')
         : g === 'crops' ? (!p.list.length ? 'Добавьте хотя бы одно растение, иначе сажать будет нечего.' : 'Посажено: ' + p.list.map((x) => name(x.id) + ' ' + num(done[x.id] || 0) + (p.mode === 'count' ? ' из ' + num(x.n) : '')).join(', ') + (p.mode === 'count' && done[p.then] && !p.list.some((x) => x.id === p.then) ? ', потом ' + name(p.then) + ' ' + num(done[p.then]) : '') + '.') + (fresh && now1.boost > Date.now() ? ' «Супер-урожай» действует до ' + new Date(now1.boost).toLocaleString('ru', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) + '.' : '')
         : g === 'guests' ? walkText() : '';
       status.hidden = !status.textContent;
