@@ -279,6 +279,15 @@ class FakeSite:
             row["count"] -= 1
             self.stored = [x for x in self.stored if x["count"] > 0]
             self.objects.append(self.obj(event["objId"], event["itemId"], event["x"], event["y"]))
+        if action in ("stop", "cancel") and target:  # «домой» и «отменить», как в игре
+            for key in ("jobEndTime", "target", "currentRecipe"):
+                target.pop(key, None)
+            target.update(started=False, isUp=False)
+            if action == "cancel":
+                target["pendingRecipes"] = []
+        if action == "pick" and self.here == ME and target and target.get("materials"):
+            goods = target["materials"]  # у рабочих это список, у кладоискателя число
+            target["materials"] = goods - 1 if isinstance(goods, int) else goods[1:]
         if action == "moveToStorage":
             self.objects.remove(target)
             row = next((x for x in self.stored if x["item"] == target["item"]), None)

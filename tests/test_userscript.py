@@ -1165,6 +1165,12 @@ def crew_items():
     ]  # fmt: skip
     rows.append({"id": "COOK", "type": "cookGrave", "name": "Повар", "brainsCount": 2,
                  "sellCoins": 5000, "objAnim": ["single"]})  # fmt: skip
+    staff = {"FISHER": ("diggerGrave", "Рыбак"), "TEAM": ("teamGrave", "Бригада"),
+             "GUARD2": ("guardGrave", "Сторож"), "SHOP": ("traderGrave", "Торговец"),
+             "SC_AIRFIELD": ("teamGraveWithBrains", "Аэродром")}  # fmt: skip
+    rows += [{"id": i, "type": t, "name": n, "sellCoins": 100, "objAnim": ["single"]}
+             for i, (t, n) in staff.items()]  # fmt: skip
+    rows.append({"id": "SOUP", "type": "recipe", "name": "Суп"})
     rows.append({"id": "ROCK", "type": "stone", "name": "Камень", "objAnim": ["small"]})
     rows.append({"id": "GROUND", "type": "ground", "name": "Грядка", "buyCoins": 15,
                  "sellCoins": 15, "objAnim": ["ground"]})  # fmt: skip
@@ -1282,14 +1288,72 @@ def test_clear_replaces_singles_with_a_stored_pair(web, brains, crew):
     assert len(site.did("moveToStorage")) == again == 2
 
 
-def test_clear_lets_busy_workers_finish(web):
-    beds = {10 + n: ("P_1", n * 4, 20, {"jobFinishTime": 9_000_000}) for n in range(3)}
-    field = {1: ("SG", 0, 0, BUSY)} | beds
-    browser, site = clear_farm(web, field, {"WG2": 1}, brains=2, size=(12, 24))
+def steps(site, number):
+    """Что делали с одним объектом, по порядку."""
+    return [e["action"] for e in site.events if e.get("objId") == number]
+
+
+def test_clear_sends_busy_workers_home_like_a_player(web):
+    field = {1: ("SG", 0, 0, BUSY | {"materials": ["@S_1", "@S_1"]})}
+    browser, site = clear_farm(web, field, {"WG2": 1}, brains=2)
+    _, log = clear_round(browser, "wood")
+    assert steps(site, 1) == ["stop", "pick", "pick", "moveToStorage"]
+    assert crew_of(site) == {"WG2": 1} and len(site.did("gain")) == 1
+    assert "отправил домой: SG (1)" in log and "собрал готовое у тех, кто уходит: 2" in log
+
+
+def test_clear_keeps_workers_with_paid_auto_mode(web):
+    field = {1: ("SG", 0, 0, BUSY | {"automatizeUntil": 99_000_000})}
+    browser, site = clear_farm(web, field, {"WG": 2}, brains=2)
+    clear_round(browser, "wood")
+    assert steps(site, 1) == [] and crew_of(site) == {"SG": 1, "WG": 1}  # его мозг занят
+
+
+STAFF = {
+    "cook": ("COOK", {"currentRecipe": "@SOUP", "pendingRecipes": ["@SOUP"], "isUp": True,
+                      "materials": ["@S_1"]}, ["pick", "cancel", "moveToStorage"]),
+    "cook without orders": ("COOK", {"isUp": True}, ["stop", "moveToStorage"]),
+    "fisher": ("FISHER", {"started": True, "materials": 2, "gainDone": 2},
+               ["pick", "pick", "stop", "moveToStorage"]),
+    "team": ("TEAM", {"started": True}, ["stop", "moveToStorage"]),
+    "guard": ("GUARD2", {"started": True}, ["stop", "moveToStorage"]),
+    "trader": ("SHOP", {"started": True, "countExchange": 0, "countCompleted": 0},
+               ["stop", "moveToStorage"]),
+    "speeded cook": ("COOK", {"currentRecipe": "@SOUP", "isUp": True, "speeduped": True}, []),
+    "trader with a deal": ("SHOP", {"started": True, "countExchange": 1}, []),
+    "airfield": ("SC_AIRFIELD", {"started": True}, []),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("who", STAFF)
+def test_clear_empties_and_stores_other_workers_for_room(web, who):
+    item, look, done = STAFF[who]
+    field = {2: (item, 0, 0, dict(look))}
+    browser, site = clear_farm(web, field, {"WG": 1}, brains=9, size=(8, 8))
+    clear_round(browser, "wood", plots=True)
+    assert steps(site, 2) == done
+    assert crew_of(site) == ({"WG": 1} if done else {})
+
+
+@pytest.mark.parametrize(("brains", "leaves"), [(2, True), (3, False)])
+def test_clear_takes_brains_from_a_cook_only_when_needed(web, brains, leaves):
+    cook = {2: ("COOK", 40, 0, {"currentRecipe": "@SOUP", "isUp": True})}
+    browser, site = clear_farm(web, cook, {"WG": 1}, brains)
+    _, log = clear_round(browser, "wood")
+    assert crew_of(site) == {"WG": 1} and len(site.did("gain")) == 1
+    assert steps(site, 2) == (["cancel", "moveToStorage"] if leaves else [])
+    assert ("Отменил заказы: Суп (1)" in log) == leaves
+
+
+def test_clear_does_not_store_who_stays_at_work(web):
+    cook = {2: ("COOK", 40, 0, {"currentRecipe": "@SOUP", "isUp": True})}
+    beds = bed_row("GG")
+    browser, site = clear_farm(web, cook | beds, {"WG": 1}, brains=2, size=(48, 8))
+    site.stubborn = {"cancel"}
     _, log = clear_round(browser, "wood", plots=True)
-    assert not site.did("moveToStorage") and not site.did("sell") and not site.did("gain")
+    assert not site.did("moveToStorage") and not site.did("sell")
     assert not site.did("placeFromStorage")
-    assert "доделывают ходку, потом уйдут на склад: SG (1)" in log
+    assert "не удалось убрать на склад: Повар (не ушёл домой)" in log
 
 
 def bed_row(kinds):
@@ -1381,16 +1445,12 @@ def test_clear_stops_when_server_keeps_the_beds(web):
     assert "удалил грядок" not in log
 
 
-@pytest.mark.parametrize("cooking", [False, True])
-def test_clear_moves_a_resting_cook_only_when_room_is_needed(web, cooking):
-    cook = {2: ("COOK", 0, 0, {"currentRecipe": "@R"} if cooking else {})}
-    browser, site = clear_farm(web, cook, {"WG": 1}, brains=3, size=(8, 8))
+def test_clear_leaves_other_workers_alone_when_nothing_is_missing(web):
+    field = {2: ("COOK", 0, 0, {}), 3: ("FISHER", 20, 0, {"started": True, "materials": 1})}
+    browser, site = clear_farm(web, field, {"WG": 1}, brains=9)
     clear_round(browser, "wood", plots=True)
-    assert len(site.did("moveToStorage")) == (0 if cooking else 1)
-    assert crew_of(site) == ({} if cooking else {"WG": 1})
-    roomy, wide = clear_farm(web, cook, {"WG": 1}, brains=3)
-    clear_round(roomy, "wood", plots=True)
-    assert not wide.did("moveToStorage") and crew_of(wide) == {"WG": 1}
+    assert not site.did("moveToStorage") and not site.did("stop")
+    assert crew_of(site) == {"WG": 1}
 
 
 def test_clear_settings_do_not_touch_the_usual_game(web):
@@ -1398,6 +1458,7 @@ def test_clear_settings_do_not_touch_the_usual_game(web):
     browser, site = clear_farm(web, field, {"WG2": 1, "WG": 1}, brains=5)
     clear_round(browser, "wood", plots=True, goal="none")
     assert not site.did("moveToStorage") and not site.did("placeFromStorage")
+    assert not site.did("stop") and not site.did("cancel")
     assert not [e for e in site.did("sell") if "objId" in e]
     assert 1 in {e["objId"] for e in site.did("gain")}  # камнетёс работает как раньше
 

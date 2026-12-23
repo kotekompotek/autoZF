@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.19.0
+// @version      1.19.1
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -23,7 +23,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.19.0';
+  const VERSION = '1.19.1';
   if (document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -156,7 +156,7 @@
   // Цель, которую игрок выбрал на главной вкладке. must работает всегда, may — если включено в настройках, остальное ждёт.
   const GOALS = {
     none: { title: 'Обычная игра', hint: 'Всё, что включено на вкладке «Что делать».' },
-    clear: { title: 'Очистка острова', hint: 'Ставит со склада рабочих под выбранный режим, сначала пары, а ненужных убирает на склад, когда они доделают ходку. Собирает материалы и сразу открывает сундуки. Ничего не покупает.', must: ['workers', 'place'], may: ['bury', 'games', 'takeGifts', 'bonus'] },
+    clear: { title: 'Очистка острова', hint: 'Ставит со склада рабочих под выбранный режим, сначала пары, а ненужных отправляет домой, собирает их продукцию и убирает на склад. Собирает материалы и сразу открывает сундуки. Ничего не покупает.', must: ['workers', 'place'], may: ['bury', 'games', 'takeGifts', 'bonus'] },
     crops: { title: 'Растить урожай', hint: 'Собирает и сажает то, что вы выбрали. Урожай остаётся на складе. Подходит для «Супер-урожая»: включаете его вы сами, скрипт бонусы не тратит.', must: ['crops'], may: ['games', 'takeGifts', 'bonus'] },
     guests: { title: 'Ходить в гости', hint: 'Один раз обходит всех друзей от старшего уровня к младшему: оставляет бесплатные подарки в ивентовых постройках и собирает шишки с Чудо-ели. Обычные ёлки, которые стоят круглый год, не трогает. Записывает, кто стучал к вам, но в ответ не ходит. Больше ничего не делает.', must: ['host', 'treats', 'visits'], may: [] },
   };
@@ -282,7 +282,7 @@
   }
   const isFree = (i) => !!i && !i.buyCash && !i.buyCoins && !i.buyReal && !i.buyItem && !i.originalBuyReal && !i.disabled;
   // Отправляем только это. Пропуска заданий и ожидания за зомбаксы (skipTask, skipWait, speedup) здесь нет и быть не должно.
-  const ALLOWED = new Set(['add', 'applyGift', 'applyNewYearGift', 'applyThanksgivingGift', 'bury', 'buy', 'collect', 'cook', 'craft', 'dig', 'gain', 'gameState', 'getInfo', 'move', 'moveToStorage', 'pick', 'play', 'placeFromStorage', 'remoteDig', 'remoteExchange', 'remoteFertilizeFruitTree', 'remoteFriendTransform', 'remoteMonsterPit', 'remoteNewYear', 'remoteThanksgiving', 'remoteTrickTreating', 'remoteValentineCollect', 'sell', 'sendFreeGifts', 'sendGift', 'start', 'trick', 'upgrade']);
+  const ALLOWED = new Set(['add', 'applyGift', 'applyNewYearGift', 'applyThanksgivingGift', 'bury', 'buy', 'cancel', 'collect', 'cook', 'craft', 'dig', 'gain', 'gameState', 'getInfo', 'move', 'moveToStorage', 'pick', 'play', 'placeFromStorage', 'remoteDig', 'remoteExchange', 'remoteFertilizeFruitTree', 'remoteFriendTransform', 'remoteMonsterPit', 'remoteNewYear', 'remoteThanksgiving', 'remoteTrickTreating', 'remoteValentineCollect', 'sell', 'sendFreeGifts', 'sendGift', 'start', 'stop', 'trick', 'upgrade']);
   function harmless(e) { // последняя проверка перед отправкой: ничего за зомбаксы
     if (!ALLOWED.has(e.action)) return false;
     const i = IT[bare(e.itemId || '')];
@@ -290,7 +290,7 @@
     if (e.action === 'remoteNewYear' || e.action === 'remoteTrickTreating' || e.action === 'remoteThanksgiving') return isFree(i);
     if (e.action === 'remoteExchange') return e.type === 'trader' && e.give.length > 0 && e.give.every((x) => spare(bare(x.item)) >= x.count);
     if (e.type === 'game') return freeGames(G.find((o) => o.id === e.objId)).some((g) => g.id === e.extraId);
-    if (e.action === 'moveToStorage') return clearing() && canStore(scene.get(e.objId));
+    if (['stop', 'cancel', 'moveToStorage'].includes(e.action)) { const o = scene.get(e.objId); return e.type === 'item' && clearing() && homeward.has(e.objId) && (e.action === 'moveToStorage' ? canStore(o) : movable(o)); }
     if (e.action === 'sell' && e.objId !== undefined && clearing()) return mayDestroy(e.objId); // в «Очистке» с поля уходят только грядки
     if (e.action === 'sendFreeGifts') return ((IT.FREE_GIFTS || {}).freeGifts || []).some((g) => bare(g.item) === e.itemId);
     return true;
@@ -309,7 +309,7 @@
     applyGift: GAME.menu, applyNewYearGift: GAME.menu, applyThanksgivingGift: GAME.menu, trick: GAME.menu, // выезжает окно; подарки в нём принимают одной кнопкой
     add: GAME.menu, bury: GAME.menu, collect: GAME.menu, cook: GAME.menu, craft: GAME.menu, gain: GAME.menu, sell: GAME.menu, sendGift: GAME.menu, start: GAME.menu, upgrade: GAME.menu,
     remoteFertilizeFruitTree: GAME.menu, remoteMonsterPit: GAME.menu, remoteExchange: GAME.menu, remoteNewYear: GAME.menu, remoteThanksgiving: GAME.menu, remoteTrickTreating: GAME.menu, remoteValentineCollect: GAME.menu,
-    move: GAME.menu, moveToStorage: GAME.menu, placeFromStorage: GAME.menu, // сам перенос в игре мгновенный, считаем окно
+    move: GAME.menu, moveToStorage: GAME.menu, stop: GAME.menu, cancel: GAME.menu, placeFromStorage: GAME.menu, // сам перенос в игре мгновенный, считаем окно
     gameState: GAME.menu, getInfo: GAME.menu, // карточка друга, список друзей; загрузку фермы ждём по-настоящему
     play: GAME.menu + GAME.wheel, sendFreeGifts: GAME.gifts,
   };
@@ -645,13 +645,30 @@
   const isWorker = (o) => /^(wood|stone)Grave(Double)?$/.test(T(o));
   const targets = (kind) => G.filter((o) => T(o) === TARGET[kind] && o.materialCount > 0 && reachable(o));
   const onJob = (o) => o.jobEndTime > now();
-  const hasLoot = (o) => (Array.isArray(o.materials) ? o.materials.filter(Boolean).length : o.materials || 0) > 0;
-  function canStore(o) { // кого и когда игра даёт убрать на склад: только рабочих, и только свободных
-    const t = (o && T(o)) || '';
-    if (!o) return false;
-    if (isWorker(o)) return !onJob(o); // материалы забираем той же пачкой перед уборкой
-    if (/^cookGrave/.test(t)) return !hasLoot(o) && !o.currentRecipe && !(o.pendingRecipes || []).some(Boolean);
-    return /^(trader|digger)Grave/.test(t) && !hasLoot(o) && !o.started && !(o.countExchange > 0);
+  // Остальные рабочие: повар, кузнец, кладоискатель, рыбак, звездочёт, бригада, сторож, отшельник, Торговец. Аэроплан и аэродром — транспорт, их не трогаем.
+  const isStaff = (o) => /^(cook|digger|team|guard|support|trader)Grave/.test(T(o) || '') && !/^SC_AIR/.test(bare(o.item)) && IT[bare(o.item)].sellCoins > 0;
+  const orders = (o) => [o.currentRecipe, ...(o.pendingRecipes || [])].filter(Boolean);
+  // Дома ли рабочий, то есть отпустил ли мозг. У каждого вида свой признак, как в клиенте.
+  function atHome(o) {
+    if (isWorker(o)) return !onJob(o) && !(o.target && o.target.id);
+    if (/^cook/.test(T(o))) return !orders(o).length && !o.isUp;
+    return !o.started && o.gainTime == null && !(o.countExchange > 0);
+  }
+  function loot(o) { // готовое, что лежит у рабочего: материалы, блюда, мешки, вёдра, коробки
+    const n = /^trader/.test(T(o)) ? o.countCompleted : o.materials;
+    return Array.isArray(n) ? n.filter(Boolean).map((m) => item('pick', { objId: o.id, itemId: bare(m) })) : Array.from({ length: n || 0 }, () => item('pick', { objId: o.id }));
+  }
+  const goHome = (o) => (atHome(o) ? [] : [item(/^cook/.test(T(o)) && orders(o).length ? 'cancel' : 'stop', { objId: o.id })]); // отмена у повара возвращает продукты, «домой» оставила бы заказы
+  // Не трогаем то, за что могли заплатить зомбаксами (авторежим, ускорение), и Торговца с выставленным обменом: на него рассчитывают друзья.
+  const paid = (o) => o.automatizeUntil > now() || (!!o.speeduped && !!o.currentRecipe);
+  const movable = (o) => !!o && (isWorker(o) || isStaff(o)) && !paid(o) && !(/^trader/.test(T(o)) && o.countExchange > 0) && allowedNow('home' + o.id);
+  const canStore = (o) => movable(o) && atHome(o) && !loot(o).length;
+  let homeward = new Set(); // кого сейчас убираем: только им можно послать «домой», «отменить» и «на склад»
+  function holds(o) { // сколько мозгов рабочий держит прямо сейчас
+    const it = IT[bare(o.item)] || {}, t = it.type || '';
+    if (!isWorker(o) && !isStaff(o)) return brainCost(o);
+    if (atHome(o) || it.haveBrains || /WithBrains$/.test(t)) return 0;
+    return t === 'teamGrave' ? 4 : t === 'supportGrave' ? it.brainsCount || 0 : brainCost(o);
   }
   // Грядка ли это. Не уверены (нет в справочнике, другой тип, нет цены продажи, номер не один) — значит, нет.
   function isBed(o) {
@@ -660,13 +677,13 @@
   }
   let doomed = new Map(); // грядки, которые решено удалить: номер → какой она была при решении
   const mayDestroy = (id) => { const o = scene.get(id), was = doomed.get(id); return settings.clearPlots === true && isBed(o) && !!was && was.item === o.item && was.x === o.x && was.y === o.y; };
-  // Место под предмет: где меньше всего придётся убрать. Сначала свободное, потом из-под отдыхающих рабочих, потом грядки: пустые, созревшие, растущие.
+  // Место под предмет: где меньше всего придётся убрать. Сначала свободное, потом из-под других рабочих (сначала отдыхающих), потом грядки: пустые, созревшие, растущие.
   function roomFor(itemId, kind, gone, placed, beds) {
     const c = SOC[((IT[itemId] || {}).objAnim || [])[0]], N = 128, near = targets(kind)[0] || { x: 64, y: 64 };
     if (!home || !c || !(c[2] > 0) || G.some((o) => !rectOf(o))) return null;
     const cells = new Array(N * N).fill(null), wall = { price: Infinity };
     const mark = (o, value) => { const [x, y, w, h] = rectOf(o); for (let i = Math.max(0, x); i < Math.min(N, x + w); i++) for (let j = Math.max(0, y); j < Math.min(N, y + h); j++) cells[i * N + j] = cells[i * N + j] ? wall : value; };
-    const price = (o) => (!isWorker(o) && canStore(o) && allowedNow('store') ? 1 : !beds || !isBed(o) ? Infinity : T(o) !== 'seed' ? 1e2 : o.jobFinishTime <= now() ? 1e4 : 1e6);
+    const price = (o) => (!isWorker(o) && movable(o) ? (atHome(o) ? 1 : 10) : !beds || !isBed(o) ? Infinity : T(o) !== 'seed' ? 1e2 : o.jobFinishTime <= now() ? 1e4 : 1e6);
     for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) if (!isOpen(i, j)) cells[i * N + j] = wall;
     for (const o of G) if (!gone.has(o.id)) mark(o, { o, price: price(o) });
     for (const o of placed) mark(o, wall);
@@ -707,17 +724,26 @@
       const id = bare((x || {}).item || '');
       if (id && IT[id] && isWorker({ item: '@' + id })) for (let i = 0; i < Math.min(x.count || 1, 99); i++) shelf.push(unit(id, { rank: 2 }));
     }
-    // Мозг занимает тот, кто работает. Кто отдыхает (повар без заказов, Торговец без обмена), мозг не держит.
-    const b = brains(), total = b.have + b.temporary, islands = b.used - G.reduce((a, o) => a + brainCost(o), 0);
-    const others = islands + G.filter((o) => !isWorker(o) && !canStore(o)).reduce((a, o) => a + brainCost(o), 0), limit = Math.max(0, total - others);
+    // Мозг держит тот, кто не дома. fixed: кого трогать нельзя; soft: кого можно отправить домой, если мозги понадобятся.
+    const b = brains(), total = b.have + b.temporary, islands = b.used - G.reduce((a, o) => a + brainCost(o), 0), sum = (list) => list.reduce((a, o) => a + holds(o), 0);
+    const crowd = G.filter((o) => !isWorker(o)), soft = crowd.filter((o) => movable(o) && holds(o) > 0), fixed = islands + sum(crowd.filter((o) => !movable(o)));
+    const pinned = field.filter((u) => !movable(u.o)), ours = field.filter((u) => !pinned.includes(u));
+    for (const u of pinned) if (room[u.kind] > 0) room[u.kind]--;
+    const limit = Math.max(0, total - fixed - pinned.reduce((a, u) => a + holds(u.o), 0));
     const noRoom = new Map();
-    let stock = shelf.filter((u) => allowedNow(u.item)), picked, fresh, leaving;
+    let stock = shelf.filter((u) => allowedNow(u.item)), picked, fresh, leaving, evict;
     for (;;) { // ставим мысленно; что не помещается, вычёркиваем и считаем заново
-      picked = chooseCrew(field.concat(stock), limit, room);
+      picked = chooseCrew(ours.concat(stock), limit, room);
       fresh = picked.crew.filter((u) => u.rank === 2);
       const stay = new Set(picked.crew.map((u) => u.o));
-      leaving = !allowedNow('store') ? [] : field.filter((u) => !stay.has(u.o) && (!(room[u.kind] > 0) || fresh.length));
-      const gone = new Set(leaving.map((u) => u.o.id)), placed = [], fits = {};
+      leaving = ours.filter((u) => !stay.has(u.o) && (!(room[u.kind] > 0) || fresh.length));
+      evict = [];
+      for (let need = limit - picked.spare - (limit - sum(soft)); need > 0;) { // кого отправить домой ради мозгов: как можно меньше
+        const rest = soft.filter((o) => !evict.includes(o)).sort((x, y) => holds(x) - holds(y)), o = rest.find((x) => holds(x) >= need) || rest[rest.length - 1];
+        if (!o) break;
+        evict.push(o); need -= holds(o);
+      }
+      const gone = new Set([...leaving.map((u) => u.o.id), ...evict.map((o) => o.id)]), placed = [], fits = {};
       const bad = fresh.find((u) => {
         const spot = roomFor(u.item, u.kind, gone, placed, mayDig());
         if (!spot) return true;
@@ -730,12 +756,12 @@
       noRoom.set(bad.item, keepN);
       stock = stock.filter((u) => u.item !== bad.item || keepN-- > 0);
     }
-    return { room, field, shelf, limit, total, temporary: b.temporary, others, ...picked, fresh, leaving, noRoom };
+    return { room, field, shelf, limit, total, temporary: b.temporary, others: fixed + sum(soft), soft, pinned, evict, ...picked, fresh, leaving, noRoom };
   }
   const tallyUp = (list) => Object.entries(list.reduce((a, id) => ({ ...a, [id]: (a[id] || 0) + 1 }), {})).map(([id, n]) => nm(id) + ' (' + n + ')').join(', ') || 'нет';
   const teams = (list) => ['wood', 'stone'].map((k) => { const n = (pair) => list.filter((u) => u.kind === k && u.pair === pair).length; return (k === 'wood' ? 'дровосеки' : 'камнетёсы') + ': пар ' + n(true) + ', одиночных ' + n(false); }).join('; ');
   function planText(p) {
-    return 'очистка: режим «' + CUTS[settings.clearFirst] + '», удаление грядок ' + (settings.clearPlots ? 'разрешено' : 'запрещено') + '. Мозги: всего ' + p.total + (p.temporary ? ' (временных ' + p.temporary + ')' : '') + ', заняты не очисткой ' + p.others + ', для очистки ' + p.limit + '. На поле ' + teams(p.field) + '. На складе ' + teams(p.shelf);
+    return 'очистка: режим «' + CUTS[settings.clearFirst] + '», удаление грядок ' + (settings.clearPlots ? 'разрешено' : 'запрещено') + '. Мозги: всего ' + p.total + (p.temporary ? ' (временных ' + p.temporary + ')' : '') + ', у других рабочих ' + p.others + ', очистке можно отдать до ' + p.limit + '. На поле ' + teams(p.field) + '. На складе ' + teams(p.shelf);
   }
   function whyNoMore(p) { // только то, что бот посчитал сам
     const why = [], left = p.shelf.filter((u) => p.room[u.kind] > 0), n = {};
@@ -749,17 +775,35 @@
       else if (u.cost > p.spare) why.push(nm(id) + ': нужно мозгов ' + u.cost + ', свободно ' + p.spare);
       else if (p.count[u.kind] >= p.room[u.kind]) why.push(nm(id) + ': ' + (u.kind === 'wood' ? 'деревьев' : 'камней') + ' не больше, чем рабочих');
     }
-    const idle = p.field.filter((u) => p.room[u.kind] > 0 && !p.crew.includes(u) && !p.leaving.includes(u));
+    const idle = p.field.filter((u) => p.room[u.kind] > 0 && !p.crew.includes(u) && !p.leaving.includes(u) && !p.pinned.includes(u));
     if (idle.length) why.push('стоят без работы: ' + tallyUp(idle.map((u) => u.item)) + (idle.every((u) => u.cost > p.spare) ? ', мозгов свободно ' + p.spare : ''));
     return why.join('; ');
   }
-  let crewNow = null, toldPlan = '', toldWait = '', toldSum = ''; // crewNow: кому давать работу; null: всем, это не «Очистка»
+  let crewNow = null, toldPlan = '', toldSum = ''; // crewNow: кому давать работу; null: всем, это не «Очистка»
+  // Как это делает игрок: собрать готовое, отправить домой, забрать то, что осталось, и пустого убрать на склад.
   async function storeAway(list, why) { // list: объекты с поля; вернёт, все ли ушли
-    await take(await act(list.flatMap((o) => [...(isWorker(o) ? (o.materials || []).filter(Boolean).map((m) => item('pick', { objId: o.id, itemId: bare(m) })) : []), item('moveToStorage', { objId: o.id })])));
-    await restart();
-    const left = list.filter((o) => G.some((x) => x.id === o.id)), done = list.filter((o) => !left.includes(o));
+    const ids = list.map((o) => o.id), here = () => ids.map((id) => G.find((o) => o.id === id)).filter(Boolean), sent = [], dropped = [];
+    let got = 0;
+    homeward = new Set(ids);
+    try {
+      for (let turn = 0; turn < 3 && alive(); turn++) {
+        const ev = here().flatMap((o) => (isWorker(o) ? [...goHome(o), ...loot(o)] : [...loot(o), ...goHome(o)]));
+        if (!ev.length) break;
+        if (!turn) for (const o of here()) if (!atHome(o)) { sent.push(bare(o.item)); dropped.push(...orders(o).map(bare)); }
+        got += ev.filter((e) => e.action === 'pick').length;
+        await take(await act(ev)); await restart();
+      }
+      if (sent.length) say('отправил домой: ' + tallyUp(sent) + (dropped.length ? '. Отменил заказы: ' + tallyUp(dropped) : ''));
+      if (got) say('собрал готовое у тех, кто уходит: ' + got);
+      const ready = here().filter(canStore);
+      if (ready.length && alive()) { await act(ready.map((o) => item('moveToStorage', { objId: o.id }))); await restart(); }
+    } finally { homeward = new Set(); }
+    const left = here(), done = list.filter((o) => !left.some((x) => x.id === o.id));
     if (done.length) say('убрал на склад: ' + tallyUp(done.map((o) => bare(o.item))) + '. Причина: ' + why);
-    if (left.length) { banned.set('store', Date.now() + 36e5); say('не ушли на склад: ' + tallyUp(left.map((o) => bare(o.item))) + ', сервер их оставил. Час не пробую', true); }
+    if (left.length && alive()) {
+      for (const o of left) banned.set('home' + o.id, Date.now() + 36e5);
+      say('не удалось убрать на склад: ' + left.map((o) => nm(o.item) + (!atHome(o) ? ' (не ушёл домой)' : loot(o).length ? ' (продукция не собралась)' : ' (сервер оставил на поле)')).join(', ') + '. Час не пробую', true);
+    }
     return !left.length;
   }
   async function removeBeds(list, forWhom) { // единственное место, где скрипт удаляет грядки
@@ -783,21 +827,20 @@
     if (!p) return;
     const text = planText(p);
     if (text !== toldPlan) { toldPlan = text; say(text); }
-    // 1. Лишние. Занятых не прерываем: доделают ходку, новой не получат.
-    const free = p.leaving.filter((u) => !onJob(u.o)), wrong = (u) => !(p.room[u.kind] > 0);
-    const useless = free.filter(wrong), replaced = free.filter((u) => !wrong(u));
-    const mode = settings.clearFirst;
-    if (useless.length) await storeAway(useless.map((u) => u.o), mode === 'both' ? 'для них не осталось ресурсов' : 'не нужны в режиме «' + CUTS[mode] + '»');
-    if (replaced.length) await storeAway(replaced.map((u) => u.o), 'мозги и место нужны тем, кого ставлю со склада: ' + tallyUp(p.fresh.map((u) => u.item)));
+    // 1. Лишние: домой, собрать, на склад.
+    const wrong = (u) => !(p.room[u.kind] > 0), useless = p.leaving.filter(wrong), replaced = p.leaving.filter((u) => !wrong(u)), mode = settings.clearFirst;
+    if (useless.length) await storeAway(useless.map((u) => u.o), mode === 'both' || useless.some((u) => u.kind === mode) ? 'для них не осталось ресурсов' : 'не нужны в режиме «' + CUTS[mode] + '»');
+    if (replaced.length && alive()) await storeAway(replaced.map((u) => u.o), 'мозги и место нужны тем, кого ставлю со склада: ' + tallyUp(p.fresh.map((u) => u.item)));
+    if (p.evict.length && alive()) await storeAway(p.evict, 'держат мозги, нужные для очистки');
     // 2. Новые. Каждого проверяем сразу: если сервер откажет, грядки под следующего уже не пострадают.
-    const late = p.leaving.filter((u) => G.some((o) => o.id === u.o.id)), stay = p.crew.filter((u) => u.o), put = [];
-    let spare = p.limit - [...late.filter((u) => onJob(u.o)), ...stay].reduce((a, u) => a + u.cost, 0), id = topId() + 1, waits = 0;
+    const late = G.filter((o) => p.leaving.some((u) => u.o.id === o.id) || p.evict.some((x) => x.id === o.id)), softIds = new Set(p.soft.map((o) => o.id)), stay = p.crew.filter((u) => u.o), put = [];
+    let spare = p.limit - stay.reduce((a, u) => a + u.cost, 0) - G.filter((o) => softIds.has(o.id) || (isWorker(o) && late.includes(o))).reduce((a, o) => a + holds(o), 0), id = topId() + 1;
     for (const u of p.fresh) {
       if (!alive()) break;
-      const spot = u.cost <= spare && allowedNow(u.item) && roomFor(u.item, u.kind, new Set(), [], mayDig() && !late.length); // пока лишние не ушли, грядки не трогаем: место может освободиться само
-      if (!spot) { waits++; continue; }
+      const spot = u.cost <= spare && allowedNow(u.item) && roomFor(u.item, u.kind, new Set(), [], mayDig() && !late.length); // кто-то не ушёл: грядки не трогаем, в следующем круге посчитаем заново
+      if (!spot) continue;
       const people = spot.inWay.filter((o) => !isBed(o)), beds = spot.inWay.filter(isBed);
-      if (people.length && !(await storeAway(people, 'отдыхает и занимает место, нужное для «' + nm(u.item) + '»'))) continue;
+      if (people.length && !(await storeAway(people, 'занимает место, нужное для «' + nm(u.item) + '»'))) continue;
       if (beds.length && !(await removeBeds(beds, u.item))) continue;
       id = Math.max(id, topId() + 1);
       const me = id++;
@@ -807,14 +850,12 @@
     }
     if (put.length) say('поставил со склада: ' + tallyUp(put.map((u) => u.item)) + '. Причина: ' + [...new Set(put.map((u) => u.item))].map((x) => nm(x) + ' делает ходку за ' + Math.round((IT[x].gainTime || 0) / 60) + ' мин, занимает мозгов ' + brainCost({ item: '@' + x })).join('; '));
     // 3. Итог по тому, что получилось.
-    const wait = late.length ? 'доделывают ходку, потом уйдут на склад: ' + tallyUp(late.map((u) => bare(u.o.item))) + (waits ? '. Ждут их ухода: ' + waits : '') : '';
-    if (wait !== toldWait) { toldWait = wait; if (wait) say(wait); }
     p = clearPlan();
     if (!p) return;
-    const leave = new Set(p.leaving.map((u) => u.o.id)), team = p.field.filter((u) => p.crew.includes(u) && !leave.has(u.o.id));
+    const leave = new Set(p.leaving.map((u) => u.o.id)), team = p.field.filter((u) => (p.crew.includes(u) && !leave.has(u.o.id)) || (p.pinned.includes(u) && targets(u.kind).length > 0 && (mode === 'both' || u.kind === mode)));
     crewNow = new Set(team.map((u) => u.o.id));
-    const sum = 'на очистке ' + teams(team) + '. Больше не ставлю: ' + (p.fresh.length ? 'жду, пока освободятся мозги или место' : whyNoMore(p) || 'мозги заняты');
-    if (!late.length && sum !== toldSum) { toldSum = sum; say(sum); } // пока лишние доделывают ходку, итог подводить рано
+    const sum = 'на очистке ' + teams(team) + '. Больше не ставлю: ' + (p.fresh.length ? 'продолжу в следующем круге' : whyNoMore(p) || 'мозги заняты');
+    if (sum !== toldSum) { toldSum = sum; say(sum); }
     toldPlan = planText(p);
   }
   const boost = () => Math.max(0, ...((S.buffs || {}).list || []).filter((x) => (IT[bare(typeof x.item === 'string' ? x.item : (x.item || {}).id)] || {}).type === 'fixHarvestTimeBuff').map((x) => ((x.expire || {}).endDate || 0) - now()));
