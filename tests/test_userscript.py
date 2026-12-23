@@ -1611,7 +1611,9 @@ def test_goal_guests_journal_names_everything_and_stays_out_of_reports(web):
     wait_state(page, "s.cycles === 1 && s.nextAt")
     tab(page, "Гости")
     page.locator(".panel summary", has_text="Журнал обхода").click()
-    text = page.locator(".tour").inner_text()
+    text = page.locator(
+        ".tour", has_text="Вурдалак"
+    ).inner_text()  # список рисуется после раскрытия
     assert "Вурдалак, уровень 67" in text
     assert "Дворец (PALACE) ← " in text and "(PACK_FREE): доступен, оставлен" in text
     assert "перед попыткой 0 из 100" in text
