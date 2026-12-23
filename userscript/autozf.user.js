@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.17.0
+// @version      1.18.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -23,7 +23,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.17.0';
+  const VERSION = '1.18.0';
   if (document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -157,7 +157,7 @@
     none: { title: 'Обычная игра', hint: 'Всё, что включено на вкладке «Что делать».' },
     clear: { title: 'Очистка острова', hint: 'Ставит дровосеков и камнетёсов со склада, сначала пары, рубит всё, что можно, собирает материалы и сразу открывает сундуки. Ничего не покупает.', must: ['workers', 'place'], may: ['bury', 'games', 'takeGifts', 'bonus'] },
     crops: { title: 'Растить урожай', hint: 'Собирает и сажает то, что вы выбрали. Урожай остаётся на складе. Подходит для «Супер-урожая»: включаете его вы сами, скрипт бонусы не тратит.', must: ['crops'], may: ['games', 'takeGifts', 'bonus'] },
-    guests: { title: 'Ходить в гости', hint: 'Обходит всех друзей от старшего уровня к младшему и оставляет бесплатные подарки: сначала у всех в ивентовых постройках, потом под обычными ёлками. Записывает, кто стучал к вам, но в ответ не ходит. Больше ничего не делает.', must: ['host', 'treats', 'visits'], may: [] },
+    guests: { title: 'Ходить в гости', hint: 'Один раз обходит всех друзей от старшего уровня к младшему: оставляет бесплатные подарки в ивентовых постройках и собирает шишки с Чудо-ели. Обычные ёлки, которые стоят круглый год, не трогает. Записывает, кто стучал к вам, но в ответ не ходит. Больше ничего не делает.', must: ['host', 'treats', 'visits'], may: [] },
   };
   const goal = () => settings.goal;
   const on = (name) => (mask ? mask(name) : goal() === 'none' ? settings[name] : GOALS[goal()].must.includes(name) || (GOALS[goal()].may.includes(name) && settings[name]));
@@ -683,7 +683,7 @@
   function goalNote() { // что показать под целью
     if (goal() === 'none') return;
     const out = { goal: goal(), wood: targets('wood').length, stone: targets('stone').length, workers: G.filter(isWorker).length, busy: G.filter((o) => isWorker(o) && o.jobEndTime > now()).length, boost: boost() ? Date.now() + boost() : 0, growing: G.filter((o) => T(o) === 'seed').length,
-      event: (S.remoteTrickTreating || []).length + (S.remoteThanksgiving || []).length + Object.entries(spent).reduce((a, [k, n]) => a + (k === 'tree' ? 0 : n), 0), tree: (S.remoteNewYear || []).length + (spent.tree || 0), kinds: [...new Set((S.remoteTrickTreating || []).map((e) => bare(e.item)))].map((k) => [nm(k), givenOf(k) + (spent[k] || 0)]) };
+      event: (S.remoteTrickTreating || []).length + (S.remoteThanksgiving || []).length + Object.entries(spent).reduce((a, [k, n]) => a + (k === 'tree' ? 0 : n), 0), kinds: goal() === 'guests' ? [...eventKinds().map((k) => [nm(k), givenOf(k) + (spent[k] || 0), LIMIT.kind]), ['сборы с Чудо-ели', cones().length, FEST.trees]] : [] };
     if (goal() === 'clear' && !out.wood && !out.stone && (store.get('goalNow.' + user, {}).wood || store.get('goalNow.' + user, {}).stone)) say('остров очищен: на открытой земле не осталось ни деревьев, ни камней');
     keep('goalNow', out);
   }
@@ -926,12 +926,11 @@
   // У друзей: деревья Дня влюблённых и похожие, праздничные столы, ловушки и мячи. Условия и пределы как в игре.
   const FEST = { trees: 300, traps: 50 };
   let fest = { trees: 0, tables: 0, traps: 0 };
-  function festive(u, objects, tablesOnly = false) {
-    if (!on(tablesOnly ? 'treats' : 'festive') || /\.b\d+$/.test(u)) return [];
+  function festive(u, objects) {
+    if (!on('festive') || /\.b\d+$/.test(u)) return [];
     const ev = [], trees = (S.remoteValentineCollect = S.remoteValentineCollect || []), tables = (S.remoteThanksgiving = S.remoteThanksgiving || []);
     for (const o of objects) {
       const it = IT[bare(o.item)] || {};
-      if (tablesOnly && it.type !== 'thanksgivingTable') continue;
       if (it.type === 'valentineTower' && o.count > 0 && trees.length < FEST.trees) {
         const was = trees.find((e) => e.user === u);
         if (was && !(was.count > 0)) continue;
@@ -939,10 +938,6 @@
         fest.trees++; ev.push(item('remoteValentineCollect', { objId: o.id }));
       } else if (it.type === 'thanksgivingTable') {
         const box = (it.gifts || []).map(bare).find((id) => isFree(IT[id]));
-        if (tablesOnly) {
-          const max = (IT.thanksgivingDay || {}).dayLimit || 100, why = !box ? 'бесплатного подарка для него нет' : +it.endEventDate < Date.now() ? 'праздник кончился' : (o.usedPlatesCount || 0) >= (o.platesCount || it.platesCount || 0) ? 'все места заняты' : tables.length >= max && !tables.some((e) => e.user === u) ? 'суточный лимит исчерпан, сервер засчитал ' + tables.length + ' из ' + max : '';
-          if (why) { const all = (guests().notes = guests().notes || {}); (all[u] = all[u] || []).push([nm(it.id), why]); }
-        }
         if (tables.length >= ((IT.thanksgivingDay || {}).dayLimit || 100) || tables.some((e) => e.user === u) || !box || (o.usedPlatesCount || 0) >= (o.platesCount || it.platesCount || 0) || +it.endEventDate < Date.now()) continue;
         tables.push({ user: u });
         fest.tables++; ev.push(item('remoteThanksgiving', { objId: o.id, itemId: box }));
@@ -1516,37 +1511,171 @@
   }
   const kindName = (kind) => (kind === 'tree' ? 'Пряник под обычную ёлку' : kind === 'pit' ? 'Лопатка для ямы' : nm(kind));
   // Что мешает оставить подарок у этого друга: список [вид, причина]. Пусто — подарок уже там или ничто не мешает.
-  function obstacles(u, only = '') {
-    const p = postBook()[u] || { k: [], t: [], again: 0 }, out = [], soft = only === 'tree', spare = (guestBook[u] || {}).last > Date.now() - 7 * 864e5 ? 0 : reserved();
-    if (!soft) {
-      for (const kind of p.k) if (!gave(u, kind) && !(only === 'event' && kind === 'pit') && quota(kind, spare) <= 0) out.push([kindName(kind), whyNot(kind, spare)]);
-      out.push(...((guests().notes || {})[u] || []));
-    }
-    if (only !== 'event') {
-      const left = p.t.filter((id) => !gave(u, 'tree', id));
-      if (left.length && quota('tree') <= 0) out.push([kindName('tree'), whyNot('tree')]);
-      else if (left.length && p.again > Date.now()) out.push([kindName('tree'), p.full && p.ours ? 'мест нет или прежний подарок ещё не забрали' : p.ours ? 'прежний подарок ещё не забрали' : 'под ёлкой нет свободных мест']);
-    }
+  function obstacles(u) {
+    if (goal() === 'guests') return ((tourLog().by[u] || {}).rows || []).filter((r) => r.res === 'skip' || r.res === 'no').map((r) => [r.gift || r.at, r.why]);
+    const p = postBook()[u] || { k: [], t: [], again: 0 }, out = [], spare = (guestBook[u] || {}).last > Date.now() - 7 * 864e5 ? 0 : reserved();
+    for (const kind of p.k) if (!gave(u, kind) && quota(kind, spare) <= 0) out.push([kindName(kind), whyNot(kind, spare)]);
+    const left = p.t.filter((id) => !gave(u, 'tree', id));
+    if (left.length && quota('tree') <= 0) out.push([kindName('tree'), whyNot('tree')]);
+    else if (left.length && p.again > Date.now()) out.push([kindName('tree'), p.full && p.ours ? 'мест нет или прежний подарок ещё не забрали' : p.ours ? 'прежний подарок ещё не забрали' : 'под ёлкой нет свободных мест']);
     return out;
   }
   const treatedToday = (u) => [S.remoteTrickTreating, S.remoteNewYear, S.remoteMonsterPit, S.remoteThanksgiving].some((l) => (l || []).some((e) => e.user === u));
-  // Сводка пропусков по всем друзьям: «вид: причина (друзей: N)». Повторяем в журнале, только если что-то изменилось.
-  const told = {};
-  function skipNews(only, title) {
-    const sums = new Map(), mates = new Set(friends || []), today = guests();
-    for (const u of new Set([...Object.keys(postBook()), ...Object.keys(today.notes || {})])) if (mates.has(u.split('.').pop())) for (const [name, why] of obstacles(u, only)) { const k = name + ': ' + why; sums.set(k, (sums.get(k) || 0) + 1); }
-    const text = [...sums].sort((a, b) => b[1] - a[1]).map(([k, n]) => k + ' (друзей: ' + n + ')').join('; ');
-    if (text && told[only] !== text) say(title + ': ' + text);
-    told[only] = text;
-    return text;
+  const told = {}; // что уже сказано в журнале: одно и то же не повторяем
+
+  // ---------------------------------------------------------------- цель «Ходить в гости»
+
+  // Один проход по всем друзьям, от старшего уровня к младшему, только ивентовые постройки. Обычные ёлки (newYearTree) здесь не
+  // участвуют совсем: ни в отборе друзей, ни в лимитах. У каждого подарка свой лимит: кончился один, остальные раздаём дальше.
+  const spruces = () => goal() !== 'guests';
+  const tableMax = () => (IT.thanksgivingDay || {}).dayLimit || 100, cones = () => (S.remoteValentineCollect = S.remoteValentineCollect || []);
+  let kindsMemo = {};
+  const eventKinds = () => { // бесплатные наборы для башен, у которых праздник ещё идёт
+    if (kindsMemo.of !== items || kindsMemo.day !== mskDay()) kindsMemo = { of: items, day: mskDay(), list: [...new Set(items.filter((i) => i.type === 'halloweenTower' && !closedAt(i)).map(packOf).filter(Boolean))] };
+    return kindsMemo.list;
+  };
+  const tableOpen = (it) => it.type === 'thanksgivingTable' && !(+it.endEventDate < Date.now());
+  const room = { // сколько ещё можно по данным сервера
+    tower: (pack) => quota(pack),
+    cone: () => FEST.trees - cones().length,
+    table: () => tableMax() - (S.remoteThanksgiving || []).length,
+  };
+  const anyRoom = () => eventKinds().some((k) => room.tower(k) > 0) || (items.some((i) => i.type === 'valentineTower') && room.cone() > 0) || (items.some(tableOpen) && room.table() > 0);
+  let tourMemo = null; // журнал обхода за игровые сутки: { day, at, by: { друг: { n: ник, l: уровень, t, rows, err, fail } } }. Только в этом браузере, в отчёты не входит: там ники
+  const tourLog = () => {
+    if (!tourMemo || tourMemo.user !== user || tourMemo.day !== mskDay()) { const old = store.get('tour.' + user, null); tourMemo = old && old.day === mskDay() ? { ...old, user } : { user, day: mskDay(), at: 0, by: {} }; }
+    return tourMemo;
+  };
+  function saveTour() {
+    const t = tourLog(), all = Object.values(t.by), has = (...res) => all.filter((e) => e.rows.some((r) => res.includes(r.res))).length;
+    t.at = Date.now(); keep('tour', t);
+    keep('tourSum', { day: t.day, at: t.at, all: all.length, got: has('ok', 'have'), none: all.filter((e) => !e.err && !e.rows.length).length }); // для панели: журнал большой, читать его при каждой перерисовке незачем
+  }
+
+  // Что сделать на этой ферме и что записать. res: sent — отправлено, ok — сервер засчитал, no — не засчитал, have — уже было, skip — нельзя.
+  function eventGifts(u, objects) {
+    const ev = [], rows = [], used = new Set();
+    for (const o of objects) {
+      const it = IT[bare(o.item)] || {}, row = { at: nm(o.item), id: bare(o.item), obj: o.id };
+      const put = (res, why, extra) => { rows.push({ ...row, ...extra, res, why }); return res === 'sent'; };
+      if (it.type === 'halloweenTower') {
+        const packs = items.filter((i) => i.type === 'bellBox' && i.item && i.item === it.material && isFree(i)).map((i) => i.id);
+        const pack = packs.find((k) => !used.has(k) && !gave(u, k) && quota(k) > 0) || packs[0], what = { kind: 'tower', pack, gift: pack && nm(pack), lim: pack && [givenOf(pack) + (spent[pack] || 0), LIMIT.kind] };
+        if (closedAt(it)) put('skip', 'праздник кончился ' + date(closedAt(it)) + ', постройка закрыта', { gift: '' });
+        else if (!pack) put('skip', 'бесплатного подарка для неё нет', { gift: '' });
+        else if (used.has(pack)) put('have', 'этому игроку такой подарок уже положен в другую постройку', what);
+        else if (gave(u, pack)) { used.add(pack); put('have', 'уже оставлен этому игроку', what); }
+        else if (quota(pack) <= 0) put('skip', whyNot(pack), { ...what, wait: true });
+        else if (put('sent', '', what)) { used.add(pack); spent[pack] = (spent[pack] || 0) + 1; ev.push(item('remoteTrickTreating', { objId: o.id, itemId: pack })); }
+      } else if (it.type === 'valentineTower') { // Чудо-ель: подарков не берёт, сама даёт другу материал
+        const was = cones().find((e) => e.user === u), what = { kind: 'cone', pack: bare(it.material || ''), gift: it.material ? nm(it.material).replace(/\*/g, '') : 'материал', lim: [cones().length, FEST.trees] };
+        if (was && !(was.count > 0)) put('have', 'у этого игрока уже собрано', what);
+        else if (!(o.count > 0)) put('skip', 'на ней сейчас ничего нет: ' + (o.count === 0 ? 'сервер сообщил 0' : 'сервер не сообщил количество'), what);
+        else if (cones().length >= FEST.trees) put('skip', 'лимит сборов исчерпан, сервер засчитал ' + cones().length + ' из ' + FEST.trees, { ...what, wait: true });
+        else if (put('sent', '', what)) { if (was) was.count--; else cones().push({ user: u, count: 0 }); ev.push(item('remoteValentineCollect', { objId: o.id })); }
+      } else if (it.type === 'thanksgivingTable') {
+        const box = (it.gifts || []).map(bare).find((id) => isFree(IT[id])), tables = (S.remoteThanksgiving = S.remoteThanksgiving || []);
+        const what = { kind: 'table', pack: box, gift: box && nm(box), lim: [tables.length, tableMax()] };
+        if (!tableOpen(it)) put('skip', 'праздник кончился ' + date(+it.endEventDate), { gift: '' });
+        else if (!box) put('skip', 'бесплатного подарка для него нет', { gift: '' });
+        else if (tables.some((e) => e.user === u)) put('have', 'уже оставлен этому игроку', what);
+        else if ((o.usedPlatesCount || 0) >= (o.platesCount || it.platesCount || 0)) put('skip', 'все места заняты', what);
+        else if (tables.length >= tableMax()) put('skip', 'суточный лимит исчерпан, сервер засчитал ' + tables.length + ' из ' + tableMax(), { ...what, wait: true });
+        else if (put('sent', '', what)) { tables.push({ user: u }); ev.push(item('remoteThanksgiving', { objId: o.id, itemId: box })); }
+      }
+    }
+    const kinds = [...new Set(rows.filter((r) => r.kind === 'tower').map((r) => r.pack))], old = postBook()[u];
+    if (kinds.length || old) { postBook()[u] = { ...(old || { t: [], again: 0 }), k: [...new Set([...((old || {}).k || []), ...kinds])] }; keep('posts', postBook()); }
+    return { ev, rows };
+  }
+  // Идти ли к другу: ещё не были, ферма не открылась (до трёх попыток) или лимит, на котором остановились, снова свободен.
+  function wantsVisit(u) {
+    const e = tourLog().by[u];
+    if (!e) return true;
+    if (e.err) return e.fail < 3;
+    return e.rows.some((r) => r.pack && (r.kind !== 'tower' || !gave(u, r.pack)) && ((r.res === 'skip' && r.wait) || (r.res === 'no' && r.kind === 'tower' && (r.tries || 0) < 3)) && room[r.kind](r.pack) > 0);
+  }
+  // Сервер про лишний подарок молчит, поэтому «отправлено» — ещё не «оставлено». Ответ даёт только свежее состояние.
+  async function confirmGifts(sent) {
+    if (!sent.length) return [0, 0];
+    await goTo(user); await restart();
+    return settleGifts(sent);
+  }
+  function settleGifts(sent) { // S должно быть свежим
+    let ok = 0;
+    for (const { u, r } of sent) {
+      const there = r.kind === 'tower' ? gave(u, r.pack) : (r.kind === 'cone' ? cones() : S.remoteThanksgiving || []).some((e) => e.user === u);
+      r.res = there ? 'ok' : 'no'; r.tries = (r.tries || 0) + 1;
+      r.why = there ? '' : 'сервер не засчитал' + (r.srv ? ', ответ ' + r.srv : ' и причину не сообщил') + (r.kind === 'tower' ? ' (засчитано ' + givenOf(r.pack) + ' из ' + LIMIT.kind + ')' : '');
+      if (there) ok++;
+    }
+    const n = sent.length;
+    sent.length = 0; saveTour(); goalNote();
+    return [ok, n];
+  }
+  async function eventWalk() {
+    if (!on('visits') || !on('treats')) return 0;
+    const prefix = user.split('.').slice(0, 2).join('.') + '.', all = (await friendIds()).map((id) => prefix + id), level = await levelOf(all);
+    all.sort((a, b) => level(b) - level(a));
+    // прошлый обход могли прервать (игру открыли в другом окне) до ответа сервера: сверяем то, что тогда отправили
+    const stale = Object.entries(tourLog().by).flatMap(([u, e]) => e.rows.filter((r) => r.res === 'sent').map((r) => ({ u, r })));
+    if (stale.length) settleGifts(stale);
+    const todo = all.filter(wantsVisit), sent = [], sum = [0, 0];
+    const confirm = async () => { const [ok, n] = await confirmGifts(sent); sum[0] += ok; sum[1] += n; };
+    let seen = 0, dry = false;
+    try {
+      for (const u of todo) {
+        if (!alive()) break;
+        if (!anyRoom()) { // может, сервер засчитал не всё: сверимся, прежде чем останавливаться
+          await confirm();
+          if (!anyRoom()) { dry = true; break; }
+        }
+        if (!wantsVisit(u)) continue; // лимит кончился по дороге
+        doing('Обходит ивентовые постройки друзей: ' + ++seen + ' из ' + todo.length);
+        const by = tourLog().by, old = by[u] || {}, e = { n: levels.names.get(u) || '', l: level(u), t: Date.now(), rows: old.rows || [] };
+        const lost = (why) => { by[u] = { ...e, err: why, fail: (old.fail || 0) + 1 }; };
+        let v;
+        try { v = (await goTo(u)).find((x) => x.type === 'gameState' && x.gameObjects); } catch (x) { lost('ошибка запроса: ' + x.message); throw x; }
+        if (!v) { lost('сервер не прислал ферму'); continue; }
+        const { ev, rows } = eventGifts(u, v.gameObjects);
+        e.rows = rows.map((r) => { const was = (old.rows || []).find((x) => x.obj === r.obj && x.pack === r.pack); return !was ? r : was.res === 'ok' && r.res === 'have' ? was : { ...r, ...(was.tries ? { tries: was.tries } : {}) }; });
+        by[u] = e;
+        if (ev.length) {
+          const mine = e.rows.filter((r) => r.res === 'sent');
+          sent.push(...mine.map((r) => ({ u, r })));
+          const got = await act(ev), codes = [...new Set(got.filter((x) => x && x.type === 'alert' && /^SERVER_[A-Z_]+$/.test(x.msg)).map((x) => x.msg))];
+          if (codes.length) for (const r of mine) r.srv = codes.join(', ');
+          await take(got);
+          goalNote();
+        }
+        if (sent.length >= 40) await confirm();
+        if (seen % 10 === 0) saveTour();
+      }
+      await confirm();
+    } finally { tourLog().dry = dry; saveTour(); }
+    await goTo(user);
+    tourNews(all, seen, sum, dry);
+    return sum[0];
+  }
+  function tourNews(all, seen, [ok, n], dry) { // в общий журнал — без ников: он уходит в отчёты
+    const by = tourLog().by, left = all.filter((u) => !by[u]).length, why = new Map();
+    for (const u of all) for (const [name, text] of [...new Map(obstacles(u).map(([a, b]) => [a + ': ' + b, [a, b]])).values()]) { const k = name + ': ' + text.replace(/, ещё \d+ отправлено/, ''); why.set(k, (why.get(k) || 0) + 1); }
+    if (seen) say('ивентовые постройки: обошёл друзей ' + seen + (left ? ', осталось ' + left : '') + (n ? ', сервер засчитал ' + ok + ' из ' + n : ', новых подарков нет'));
+    const text = (dry ? 'обход остановлен, свободных ивентовых подарков нет: ' + [...eventKinds().map((k) => nm(k) + ' — ' + whyNot(k)), room.cone() > 0 ? '' : 'сбор с Чудо-ели — ' + cones().length + ' из ' + FEST.trees].filter(Boolean).join('; ') + '. Продолжу, когда сервер снова начнёт их принимать. ' : '')
+      + (why.size ? 'пропущено: ' + [...why].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, c]) => k + ' (друзей: ' + c + ')').join('; ') : '');
+    if (text && told.tour !== text) say(text);
+    told.tour = text;
   }
   // Ответили ли мы гостю сегодня, и если нет — почему.
   function replyTo(u) {
     const today = guests(), stuck = obstacles(u);
     if (treatedToday(u)) return [true, 'наш подарок у него'];
     if (friends && !friends.includes(u.split('.').pop())) return [false, 'его нет в друзьях'];
-    if ((today.lost || []).includes(u)) return [false, 'его ферма не открылась'];
     if (stuck.length) return [false, stuck.map(([name, why]) => name + ': ' + why).join('; ')];
+    if (goal() === 'guests') {
+      const e = tourLog().by[u];
+      return [false, !e ? (tourLog().dry ? 'суточный лимит исчерпан раньше, чем до него дошла очередь' : 'до него ещё не дошли') : e.err ? 'его ферма не открылась: ' + e.err : e.rows.length ? 'новых подарков для него не было' : 'у него нет ивентовых построек'];
+    }
     return [false, today.users.includes(u) && !postBook()[u] ? 'у него нет построек для бесплатного подарка' : 'до него ещё не дошли'];
   }
   function replyNews() {
@@ -1565,39 +1694,37 @@
     told.reply = text;
   }
   const postBook = () => { if (!posts || posts.user !== user) posts = { user, list: store.get('posts.' + user, {}) }; return posts.list; };
-  const treated = (u) => (S.remoteNewYear || []).some((e) => e.user === u); // под какой-нибудь ёлкой уже лежит наш подарок
   // Бесплатной лопатой копают, только пока яма открыта и не глубже первых 100 метров.
   const openPit = (o, it) => o.state === 'DIGGING' && (o.users || []).reduce((a, q) => a + (q.depth || 0), 0) < (((it.instruments || [])[0] || {}).depth || 100);
-  // Во что постучать на этой ферме; заодно запомнить её постройки. only: 'event' — только ивентовые, 'tree' — только ёлки, которые стоят круглый год, 'one' — одна такая ёлка, если у друга ещё ни под одной нет нашего подарка.
-  function knocks(u, objects, spare, only = '') {
-    const ev = [], kinds = new Set(), trees = [], had = treated(u), notes = [];
-    let later = false, ours = 0, full = 0, open = 0;
+  // Во что постучать на этой ферме; заодно запомнить её постройки.
+  function knocks(u, objects, spare) {
+    const ev = [], kinds = new Set(), trees = [];
+    let later = false, ours = 0, full = 0;
     for (const o of objects) {
       const it = IT[bare(o.item)] || {}, ids = (o.users || []).map((q) => q.id);
       if (it.type === 'newYearTree' && treePack(it)) {
+        if (!spruces()) continue;
         trees.push(String(o.id));
         if (gave(u, 'tree', o.id)) continue;
         if (ids.includes(user) || ids.length >= (it.placesCount || 99)) { later = true; if (ids.includes(user)) ours++; else full++; continue; } // хозяин ещё не забрал пряники
-        if (only === 'event' || quota('tree') <= 0 || (only === 'one' && (had || ev.length))) { open++; continue; }
+        if (quota('tree') <= 0) continue;
         spent.tree = (spent.tree || 0) + 1;
         ev.push(item('remoteNewYear', { objId: o.id, itemId: treePack(it) }));
       } else if (it.type === 'halloweenTower') {
         const kind = packOf(it);
-        if (only === 'event' && (closedAt(it) || !kind)) { notes.push([nm(it.id), closedAt(it) ? 'праздник кончился ' + date(closedAt(it)) + ', постройка закрыта' : 'бесплатного подарка для неё нет']); continue; }
         if (!kind || kinds.has(kind)) continue;
         kinds.add(kind);
-        if (only === 'tree' || only === 'one' || gave(u, kind) || quota(kind, spare) <= 0) continue;
+        if (gave(u, kind) || quota(kind, spare) <= 0) continue;
         spent[kind] = (spent[kind] || 0) + 1;
         ev.push(item('remoteTrickTreating', { objId: o.id, itemId: kind }));
       } else if (it.type === 'monsterPit' && isFree(IT[PIT]) && !kinds.has('pit') && openPit(o, it)) {
         kinds.add('pit');
-        if (only || gave(u, 'pit') || quota('pit', spare) <= 0) continue;
+        if (gave(u, 'pit') || quota('pit', spare) <= 0) continue;
         spent.pit = (spent.pit || 0) + 1;
         ev.push(item('remoteMonsterPit', { objId: o.id, itemId: PIT }));
       }
     }
-    if (kinds.size || trees.length) postBook()[u] = { k: [...kinds], t: trees, again: later && !(only && open) ? Date.now() + 3 * 36e5 : 0, ...(ours ? { ours } : {}), ...(full ? { full } : {}) }; else delete postBook()[u];
-    if (only === 'event') { const all = (guests().notes = guests().notes || {}); if (notes.length) all[u] = notes; else delete all[u]; } // только на первом этапе
+    if (kinds.size || trees.length) postBook()[u] = { k: [...kinds], t: trees, again: later ? Date.now() + 3 * 36e5 : 0, ...(ours ? { ours } : {}), ...(full ? { full } : {}) }; else delete postBook()[u];
     keep('posts', postBook());
     return ev;
   }
@@ -1617,11 +1744,11 @@
     if (total !== seen.total) keep('knocks', { total, at: Date.now() });
   }
   // Обход по известным постройкам: только туда, где есть место в лимите. За круг не больше 30 ферм, чтобы не ждал урожай.
-  async function patrol(only = '', most = 30) {
+  async function patrol(most = 30) {
     if (!on('treats')) return 0;
     const mates = new Set(await friendIds()), asks = settings.besedka ? requests.knock : new Set(), idOf = (u) => u.split('.').pop();
-    const todo = [], soft = only === 'tree' || only === 'one', places = (u, p, guest) => (soft ? 0 : p.k.filter((kind) => !(only === 'event' && kind === 'pit') && !gave(u, kind) && quota(kind, guest ? 0 : reserved()) > 0).length)
-      + (only !== 'event' && !(only === 'one' && (treated(u) || /\.b\d+$/.test(u))) && p.again <= Date.now() && quota('tree') > 0 ? p.t.filter((id) => !gave(u, 'tree', id)).length : 0);
+    const todo = [], places = (u, p, guest) => p.k.filter((kind) => !gave(u, kind) && quota(kind, guest ? 0 : reserved()) > 0).length
+      + (spruces() && p.again <= Date.now() && quota('tree') > 0 ? p.t.filter((id) => !gave(u, 'tree', id)).length : 0);
     for (const [u, p] of Object.entries(postBook())) {
       if (!mates.has(idOf(u)) && !/^b\d+$/.test(idOf(u))) continue;
       const guest = (guestBook[u] || {}).last > Date.now() - 7 * 864e5;
@@ -1634,16 +1761,16 @@
     for (const { u, guest } of todo.slice(0, most)) {
       if (!alive()) break;
       if (!places(u, postBook()[u] || { k: [], t: [], again: 0 }, guest)) continue; // лимит кончился по дороге
-      doing((soft ? 'Кладёт подарки под обычные ёлки: ' : 'Стучит в праздничные постройки: ') + ++farms + ' из ' + Math.min(todo.length, most));
+      doing('Стучит в праздничные постройки: ' + ++farms + ' из ' + Math.min(todo.length, most));
       const v = (await goTo(u)).find((e) => e.type === 'gameState');
-      const ev = v ? knocks(u, v.gameObjects, guest ? 0 : reserved(), only) : [];
+      const ev = v ? knocks(u, v.gameObjects, guest ? 0 : reserved()) : [];
       if (ev.length) { await take(await act(ev)); gifts += ev.length; if (goal() === 'guests') goalNote(); }
     }
     if (!farms) return 0;
     await goTo(user); await restart();
 const walk = guests().walk; // у кого не было мест или лимита, а теперь получилось
     if (walk && accepted) { const got = walk.later.filter((u) => [S.remoteTrickTreating, S.remoteNewYear, S.remoteMonsterPit].some((l) => (l || []).some((e) => e.user === u))); walk.later = walk.later.filter((u) => !got.includes(u)); walk.hit.push(...got); saveGuests(); }
-    if (gifts) say((soft ? 'подарки под обычные ёлки: ферм ' : only === 'event' ? 'ивентовые постройки, повторный заход: ферм ' : 'стук по постройкам: ферм ') + farms + ', сервер принял подарков ' + accepted + ' из ' + gifts);
+    if (gifts) say('стук по постройкам: ферм ' + farms + ', сервер принял подарков ' + accepted + ' из ' + gifts);
     return accepted;
   }
 
@@ -1795,11 +1922,11 @@ const walk = guests().walk; // у кого не было мест или лим�
     saveGuests();
     say('в подписях к подаркам зовут в гости: ' + fresh.length);
   }
-  let levels = { day: '', by: new Map() };
+  let levels = { day: '', by: new Map(), names: new Map() };
   async function levelOf(ids) { // уровни друзей, раз в игровые сутки и для новых
-    if (levels.day !== mskDay()) levels = { day: mskDay(), by: new Map() };
+    if (levels.day !== mskDay()) levels = { day: mskDay(), by: new Map(), names: new Map() };
     const ask = ids.filter((u) => !levels.by.has(u) && !/\.b\d+$/.test(u));
-    if (ask.length) { const who = await cards(ask); for (const u of ask) levels.by.set(u, (who.get(u) || {}).level || 0); }
+    if (ask.length) { const who = await cards(ask); for (const u of ask) { const p = who.get(u) || {}; levels.by.set(u, p.level || 0); levels.names.set(u, p.name || p.short_name || ''); } }
     return (u) => levels.by.get(u) || 0;
   }
   // Ответный стук: к тем, кто стучал к нам (книга гостей).
@@ -1920,15 +2047,15 @@ const walk = guests().walk; // у кого не было мест или лим�
       doing('Обходит друзей и соседей: ' + ++seen + ' из ' + users.length);
       const v = (await goTo(u)).find((e) => e.type === 'gameState');
       today.users.push(u);
-      if (!v) { if (touring()) (today.lost = today.lost || []).push(u); saveGuests(); continue; }
+      if (!v) { saveGuests(); continue; }
       const o = v.gameObjects, ev = !on('boxes') || guarded(o) ? [] : route(o.filter(looseBox)).map((x) => item('pick', { objId: x.id }));
       if (on('digs') && v.haveTreasure && !v.isAway) { const spots = digSpots(o); if (spots.length) today.plan[u] = spots; }
       if (on('treats')) {
-        const hits = knocks(u, o, (guestBook[u] || {}).last ? 0 : reserved(), goal() === 'guests' ? 'event' : ''), p = postBook()[u]; // цель «в гости»: под ёлки кладём вторым заходом
+        const hits = knocks(u, o, (guestBook[u] || {}).last ? 0 : reserved()), p = postBook()[u];
         ev.push(...hits); gifts += hits.length;
         if (!/\.b\d+$/.test(u)) { const w = (today.walk = today.walk || { hit: [], empty: [], later: [] }); w[!p ? 'empty' : hits.length || p.k.some((k) => gave(u, k)) || p.t.some((id) => gave(u, 'tree', id)) ? 'hit' : 'later'].push(u); }
       }
-      ev.push(...festive(u, o, touring()));
+      ev.push(...festive(u, o));
       ev.push(...water(u, o)); // дерево сервер выбирает сам
       if (ev.length) await take(await act(ev));
       const deal = friendDeal(o);
@@ -1944,7 +2071,6 @@ const walk = guests().walk; // у кого не было мест или лим�
     await goTo(user); // домой
     await restart();
     tally(step); step = '';
-    if (touring()) { say('первый этап, ивентовые постройки: обошёл ' + seen + ' из ' + users.length + (fest.tables ? ', отправил подарков на столы ' + fest.tables : '') + (gifts ? ', сервер принял подарков ' + accepted + ' из ' + gifts : ', новых подарков нет')); return seen; }
     say('обошёл друзей и соседей: ' + seen + (today.digs > start ? ', копок ' + (today.digs - start) : '') + (fest.trees ? ', собрал с праздничных деревьев ' + fest.trees : '') + (fest.tables ? ', подарков на столы ' + fest.tables : '') + (fest.traps ? ', помог с ловушками ' + fest.traps : ''));
     return seen + today.digs - start;
   }
@@ -2001,19 +2127,12 @@ const walk = guests().walk; // у кого не было мест или лим�
     if (alive()) { doing('Встречает гостей'); await stage('guests', async () => { await hostGuests(); await answerKnocks(); }); }
     if (alive() && ['none', 'guests'].includes(goal())) { doing('Читает Беседку, новости и обмены'); try { if (goal() === 'none' || on('besedka')) await readBesedka(); if (goal() === 'none') { await readNews(); await readTrades(); } } catch (e) { if (e.kind !== 'net') throw e; } } // без неё круг тоже полезен
     if (alive()) { doing('Раздаёт подарки'); await stage('gifts', wishGifts); }
-    const tour = touring();
-    if (alive() && !tour) await stage('knocks', async () => { await patrol(); await helpTrees(); });
-    if (alive()) await visits(); // только те, у кого сегодня ещё не были: новые друзья попадают сюда сразу
-    // Цель «в гости». Первый этап — ивентовые постройки у всех друзей. Второй — обычные ёлки: сначала по одной у каждого, остаток у кого
-    // их несколько. Он начинается, только когда первый закончен: пока есть необойдённые друзья, под ёлки ничего не кладём.
-    if (alive() && tour) await stage('knocks', async () => {
-      await patrol('event', Infinity);
-      const prefix = user.split('.').slice(0, 2).join('.') + '.', left = (await friendIds()).filter((u) => !guests().users.includes(prefix + u)).length;
-      skipNews('event', 'первый этап, пропущено');
-      if (!alive() || left) { if (left) say('второй этап отложен: не обойдено друзей ' + left); return; }
-      for (const only of ['one', 'tree']) if (alive()) await patrol(only, Infinity);
-      skipNews('tree', 'второй этап, пропущено');
-    });
+    // «Ходить в гости»: один проход, только ивентовые постройки. Обычные ёлки в этой цели не нужны совсем.
+    if (alive() && touring()) await stage('knocks', eventWalk);
+    else {
+      if (alive()) await stage('knocks', async () => { await patrol(); await helpTrees(); });
+      if (alive()) await visits(); // только те, у кого сегодня ещё не были: новые друзья попадают сюда сразу
+    }
     await restart();
     if (on('host')) replyNews();
     refusalNote(); strikes = 0; shared.cycles++; goalNote();
@@ -2223,6 +2342,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     h3 { font-size: 15px; margin: 0 0 4px; }
     p { margin: 0; }
     .soft { color: var(--soft); font-size: 13px; }
+    .tour { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow-y: auto; margin: 8px 0; }
 
     .pill { position: fixed; right: 14px; bottom: 14px; z-index: 2147483646; display: flex; align-items: center; gap: 8px; min-height: 40px;
       padding: 0 16px; border: 1px solid var(--line); border-radius: 20px; background: var(--bg); color: var(--text); font-weight: 600; box-shadow: 0 2px 10px rgb(0 0 0 / .18); }
@@ -2446,10 +2566,10 @@ const walk = guests().walk; // у кого не было мест или лим�
     const real = (g.users || []).filter((u) => !/\.b\d+$/.test(u)).length, w = g.walk || { hit: [], empty: [], later: [] }, came = (g.came || []).length, back = (g.came || []).filter((u) => (g.answered || []).includes(u)).length;
     const walked = 'Обошёл друзей: ' + real + (g.total ? ', осталось: ' + Math.max(0, g.total - 10 - real) : '') + '. ';
     if (goal() === 'guests') {
-      const n = store.get('goalNow.' + store.get('user', ''), {});
-      const real = Object.values(store.get('book.' + store.get('user', ''), {})).filter((r) => (r.days || {})[mskDay()]).length; // came не годится: в нём ещё вчерашние долги и просьбы из подписей
-      return 'Сегодня к вам стучали: ' + real + '. ' + walked + 'Подарки оставил у ' + w.hit.length + ', стучать некуда у ' + w.empty.length + ', ещё ждут: ' + w.later.length + '.'
-        + (n.goal === 'guests' ? ' За сутки: в ивентовые постройки ' + n.event + ', под обычные ёлки ' + n.tree + ' из ' + LIMIT.tree + '.' + ((n.kinds || []).length ? ' По видам: ' + n.kinds.map(([name, k]) => name + ' ' + k + ' из ' + LIMIT.kind).join(', ') + '.' : '') : '');
+      const who = store.get('user', ''), n = store.get('goalNow.' + who, {}), sum = store.get('tourSum.' + who, {}), tour = sum.day === mskDay() ? sum : { all: 0, got: 0, none: 0 };
+      const real = Object.values(store.get('book.' + who, {})).filter((r) => (r.days || {})[mskDay()]).length; // came не годится: в нём ещё вчерашние долги и просьбы из подписей
+      return 'Сегодня к вам стучали: ' + real + '. Ивентовые постройки: обошёл друзей ' + tour.all + ', подарок оставлен или шишка собрана у ' + tour.got + ', таких построек нет у ' + tour.none + '.'
+        + (n.goal === 'guests' && (n.kinds || []).length ? ' По данным сервера: ' + n.kinds.map(([name, k, max]) => name + ' ' + k + ' из ' + max).join(', ') + '.' : '');
     }
     return 'Сегодня к вам пришли: ' + came + ', ответил: ' + back + ', осталось ответить: ' + (came - back) + '. ' + walked + 'Постучал: ' + w.hit.length + ', стучать некуда: ' + w.empty.length + ', нет мест или кончился лимит: ' + w.later.length + '.';
   }
@@ -2625,6 +2745,32 @@ const walk = guests().walk; // у кого не было мест или лим�
     });
     return el;
   }
+  // Журнал обхода по друзьям: ник, уровень, постройка, подарок, лимит, итог. Живёт только в браузере.
+  function tourText(e) {
+    const how = { ok: 'доступен, оставлен, сервер засчитал', sent: 'доступен, отправлен, ответа сервера ещё нет', no: 'доступен, но ', have: 'не нужен: ', skip: 'недоступен: ' };
+    const line = (r) => '  ' + r.at + ' (' + r.id + ')' + (r.pack ? ' ← ' + r.gift + ' (' + r.pack + ')' : '') + ': ' + (r.kind === 'cone' && r.res === 'ok' ? 'доступно, собрано, сервер засчитал' : how[r.res] + (r.why || ''))
+      + (r.lim ? '; по данным сервера перед попыткой ' + r.lim[0] + ' из ' + r.lim[1] : '') + (r.srv && r.res === 'ok' ? '; ответ ' + r.srv : '');
+    return [(e.n || 'Игрок без имени') + ', уровень ' + e.l + ', ' + new Date(e.t).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' }), ...(e.err ? ['  ' + e.err] : e.rows.length ? e.rows.map(line) : ['  ивентовых построек нет'])].join('\n');
+  }
+  function tourView() {
+    const find = h('input', { type: 'search', placeholder: 'Ник друга', ariaLabel: 'Найти друга в журнале обхода' }), list = h('div', { className: 'soft tour' }), copy = h('button', { type: 'button', className: 'second', textContent: 'Скопировать весь журнал' }), note = h('p', { className: 'soft', role: 'status' });
+    const el = h('details', {}, h('summary', { textContent: 'Журнал обхода по друзьям' }), find, list, copy, note);
+    const saved = () => store.get('tour.' + store.get('user', ''), {}), rows = () => { const t = saved(); return t.day === mskDay() ? Object.values(t.by).sort((a, b) => b.t - a.t) : []; };
+    let drawn = '';
+    const show = () => {
+      if (!el.open || el.closest('[hidden]')) return;
+      const at = (store.get('tourSum.' + store.get('user', ''), {}).at || 0) + find.value;
+      if (at === drawn) return;
+      drawn = at;
+      const hit = rows().filter((e) => e.n.toLowerCase().includes(find.value.trim().toLowerCase()));
+      list.textContent = hit.slice(0, 40).map(tourText).join('\n') || 'Записей нет.';
+      note.textContent = hit.length > 40 ? 'Показаны последние 40 из ' + hit.length + '. Остальных найдите по нику или скопируйте весь журнал.' : '';
+    };
+    el.ontoggle = find.oninput = show;
+    copy.onclick = async () => { try { await navigator.clipboard.writeText(rows().map(tourText).join('\n')); note.textContent = 'Скопировано. В журнале ники друзей: не выкладывайте его в открытый доступ.'; } catch (x) { note.textContent = 'Браузер не дал скопировать.'; } };
+    views.push(show);
+    return el;
+  }
   function guestsView() {
     const el = h('div', {});
     let drawn = '';
@@ -2652,7 +2798,7 @@ const walk = guests().walk; // у кого не было мест или лим�
 
   const dot = h('span', { className: 'dot' }), pillText = h('span');
   const pill = h('button', { type: 'button', className: 'pill', onclick: () => show() }, dot, pillText);
-  const TABS = { home: ['Главная', homeView(false)], settings: ['Что делать', settingsView()], quests: ['Задания', questsView()], tasks: ['Действия', tasksView()], guests: ['Гости', guestsView()] };
+  const TABS = { home: ['Главная', homeView(false)], settings: ['Что делать', settingsView()], quests: ['Задания', questsView()], tasks: ['Действия', tasksView()], guests: ['Гости', h('div', {}, tourView(), guestsView())] };
   const tabs = h('div', { className: 'tabs', role: 'tablist' }), body = h('div', { className: 'body' });
   for (const [name, [title, view]] of Object.entries(TABS)) {
     const tab = h('button', { type: 'button', role: 'tab', id: 'tab-' + name, textContent: title, onclick: () => show(name) });

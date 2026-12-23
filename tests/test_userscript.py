@@ -1423,12 +1423,12 @@ def test_goal_guests_walks_by_level_and_counts(web):
     assert order == sorted(order)  # от старшего уровня к младшему
     assert not site.did("remoteMonsterPit") and not site.did("remoteDig") and not site.did("buy")
     text = page.locator(".panel").inner_text()
-    assert "Обошёл друзей: 3, осталось: 0. Подарки оставил у 2, стучать некуда у 1" in text
+    assert "обошёл друзей 3, подарок оставлен или шишка собрана у 2, таких построек нет у 1" in text
 
 
 GUEST_ACTIONS = {
     "gameState", "getInfo", "trick", "applyNewYearGift", "add",
-    "remoteTrickTreating", "remoteNewYear", "remoteThanksgiving",
+    "remoteTrickTreating", "remoteValentineCollect", "remoteThanksgiving",
 }  # fmt: skip
 
 
@@ -1447,43 +1447,12 @@ def test_goal_guests_only_leaves_gifts(web):
     wait_state(page, "s.cycles === 1 && s.nextAt")
     assert {e["action"] for e in site.events} <= GUEST_ACTIONS
     assert [e["itemId"] for e in site.did("remoteThanksgiving")] == ["BOX_GIFT"]
+    assert [e["objId"] for e in site.did("remoteValentineCollect")] == [30]
     assert not site.opened and "/besedka" not in site.paths
-
-
-def test_goal_guests_second_stage_waits_for_the_whole_first(web):
-    mark = "      // пешком обход долгий"
-    source = with_items(*festive())
-    assert source.count(mark) == 1
-    browser = web(source.replace(mark, "      if (seen > 1) break;\n" + mark, 1))
-    site = browser.site
-    site.friends = [31, 32, 33]
-    page = browser.open(**{"autozf.settings": {"goal": "guests"}})
-    launch(page)
-    wait_state(page, "s.cycles === 1 && s.nextAt")
-    seen = page.evaluate("JSON.parse(localStorage['autozf.guests.1.103.777']).users")
-    left = len({"1.103.31", "1.103.32", "1.103.33"} - set(seen))
-    logged = [line["text"] for line in state(page)["log"]]
-    assert left and not site.did("remoteNewYear")
-    assert f"второй этап отложен: не обойдено друзей {left}" in logged
 
 
 def skipped(page, start):
     return " ".join(line["text"] for line in state(page)["log"] if line["text"].startswith(start))
-
-
-def test_goal_guests_tells_a_real_limit_from_a_refusal(web):
-    browser = web(with_items(*festive()))
-    site = browser.site
-    site.friends = [31, 32]
-    site.packs = [{"item": "@PACK_FREE", "user": f"1.103.{900 + n}"} for n in range(100)]
-    page = browser.open(**{"autozf.settings": {"goal": "guests"}})
-    launch(page)
-    wait_state(page, "s.cycles === 1 && s.nextAt")
-    text = skipped(page, "первый этап, пропущено")
-    assert "суточный лимит исчерпан, сервер засчитал 100 из 100 (друзей: 2)" in text
-    assert not site.did("remoteTrickTreating") and site.did("remoteNewYear")  # второй этап идёт
-    book = page.evaluate("JSON.parse(localStorage['autozf.book.1.103.777'])")
-    assert all(not guest["reply"]["ok"] for guest in book.values())
 
 
 def test_goal_guests_does_not_call_a_refusal_a_limit(web):
@@ -1493,8 +1462,8 @@ def test_goal_guests_does_not_call_a_refusal_a_limit(web):
     page = browser.open(**{"autozf.settings": {"goal": "guests"}})
     launch(page)
     wait_state(page, "s.cycles === 1 && s.nextAt")
-    text = skipped(page, "первый этап, пропущено")
-    assert "это не лимит (засчитано 0 из 100): сервер не засчитал прошлый подарок" in text
+    text = skipped(page, "пропущено") + skipped(page, "обход остановлен")
+    assert "сервер не засчитал и причину не сообщил (засчитано 0 из 100)" in text
     assert "лимит исчерпан" not in text
 
 
@@ -1512,22 +1481,8 @@ def test_closed_building_is_named_as_closed(web, goal, sent):
     wait_state(page, "s.cycles === 1 && s.nextAt")
     assert len([e for e in site.did("remoteTrickTreating") if e["itemId"] == "BELL_FREE"]) == sent
     if goal == "guests":
-        text = skipped(page, "первый этап, пропущено")
+        text = skipped(page, "пропущено")
         assert re.search(r"Дом Страха: праздник кончился 1[45]\.11\.2023, постройка закрыта", text)
-
-
-def test_goal_guests_one_busy_tree_does_not_close_the_others(web):
-    browser = web(with_items(*festive()))
-    site = browser.site
-    site.friends = [31]
-    busy = [{"id": f"1.103.{n}"} for n in range(900, 905)]
-    site.fest = {"1.103.31": [site.obj(30, "ELKA", 20, 20, users=busy)]}
-    page = browser.open(**{"autozf.settings": {"goal": "guests"}})
-    launch(page)
-    wait_state(page, "s.cycles === 1 && s.nextAt")
-    given = [(t["user"], t["treeId"]) for t in site.trees]
-    assert ("1.103.31", "3") in given and ("1.103.31", "30") not in given
-    assert "под ёлкой нет свободных мест" in skipped(page, "второй этап, пропущено")
 
 
 def test_guest_book_keeps_where_what_and_whether_we_replied(web):
@@ -1551,17 +1506,16 @@ def test_guest_book_keeps_where_what_and_whether_we_replied(web):
     assert "Дворец" in row and "за 5 зомбаксов" in row and "наш подарок у него" in row
 
 
-def test_goal_guests_gives_event_buildings_first_and_owes_nothing(web):
+def test_goal_guests_only_event_buildings_and_owes_nothing(web):
     browser = web(with_items(*festive()))
     site = browser.site
     site.friends = [31, 32]
     page = browser.open(**{"autozf.settings": {"goal": "guests"}})
     launch(page)
     wait_state(page, "s.cycles === 1 && s.nextAt")
-    gifts = [e["action"] for e in site.events if e["action"].startswith("remote")]
-    towers, trees = gifts.count("remoteTrickTreating"), gifts.count("remoteNewYear")
-    assert towers and trees  # сначала все дворцы, потом все обычные ёлки
-    assert gifts == ["remoteTrickTreating"] * towers + ["remoteNewYear"] * trees
+    assert {e["action"] for e in site.events if e["action"].startswith("remote")} == {
+        "remoteTrickTreating"
+    }
     went = {e["user"] for e in site.did("gameState")}
     assert not {"1.103.8", "1.103.9"} & went  # к постучавшим в ответ не ходит
     day = page.evaluate("JSON.parse(localStorage['autozf.guests.1.103.777'])")
@@ -1569,17 +1523,100 @@ def test_goal_guests_gives_event_buildings_first_and_owes_nothing(web):
     assert {"1.103.8", "1.103.9"} <= set(day["came"]) and {"1.103.8", "1.103.9"} <= set(book)
 
 
-def test_goal_guests_gives_every_friend_one_tree_before_second_ones(web):
-    browser = web(with_items(*festive()))
-    site = browser.site
-    site.friends, site.forest = [31, 32, 33], 3
-    site.levels = {"1.103.31": 50, "1.103.32": 40, "1.103.33": 30}
-    site.trees = [{"user": "1.103.900", "treeId": n} for n in range(146)]  # осталось 4 из 150
+def event_items():
+    """Чудо-ель и вторая башня со своим подарком: лимиты у подарков раздельные."""
+    return [
+        {"id": "WONDER", "type": "valentineTower", "name": "Чудо-ель", "objAnim": ["small"]},
+        {"id": "STAR_TREE", "type": "halloweenTower", "name": "Новогодняя ёлка",
+         "material": "@STAR", "objAnim": ["small"]},
+        {"id": "STAR_FREE", "type": "bellBox", "item": "@STAR", "name": "Звёздочка"},
+    ]  # fmt: skip
+
+
+def test_goal_guests_spent_ordinary_trees_do_not_matter(web):
+    browser = web(with_items(*festive(), *event_items()))
+    site, obj = browser.site, browser.site.obj
+    site.friends, site.forest = [31, 32], 3
+    site.trees = [{"user": "1.103.900", "treeId": n} for n in range(150)]  # 150 из 150
+    site.fest = {"1.103.32": [obj(30, "WONDER", 20, 20, count=25), obj(31, "STAR_TREE", 24, 20)]}
     page = browser.open(**{"autozf.settings": {"goal": "guests"}})
     launch(page)
     wait_state(page, "s.cycles === 1 && s.nextAt")
-    fed = [t["user"][-2:] for t in site.trees[146:]]
-    assert fed == ["31", "32", "33", "31"]  # каждому по одной, остаток старшему
+    gifts = {(p["user"], p["item"]) for p in site.packs}
+    assert gifts == {("1.103.31", "@PACK_FREE"), ("1.103.32", "@PACK_FREE"),
+                     ("1.103.32", "@STAR_FREE")}  # fmt: skip
+    assert site.cones == [{"user": "1.103.32", "count": 0}] and not site.did("remoteNewYear")
+    assert "лка" not in skipped(page, "пропущено")
+
+
+def test_goal_guests_one_spent_gift_does_not_stop_the_others(web):
+    browser = web(with_items(*festive(), *event_items()))
+    site, obj = browser.site, browser.site.obj
+    site.friends = [31, 32]
+    site.packs = [{"item": "@PACK_FREE", "user": f"1.103.{900 + n}"} for n in range(100)]
+    site.fest = {f"1.103.{n}": [obj(31, "STAR_TREE", 24, 20)] for n in (31, 32)}
+    page = browser.open(**{"autozf.settings": {"goal": "guests"}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert [e["itemId"] for e in site.did("remoteTrickTreating")] == ["STAR_FREE"] * 2
+    text = skipped(page, "пропущено")
+    assert "суточный лимит исчерпан, сервер засчитал 100 из 100 (друзей: 2)" in text
+
+
+def test_goal_guests_stops_when_nothing_is_left_and_goes_on_later(web):
+    browser = web(with_items(*festive()))
+    site = browser.site
+    site.friends = [31, 32]
+    site.packs = [{"item": "@PACK_FREE", "user": f"1.103.{900 + n}"} for n in range(100)]
+    page = browser.open(**{"autozf.settings": {"goal": "guests"}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    went = {e["user"] for e in site.did("gameState")}
+    assert not {"1.103.31", "1.103.32"} & went  # делать там нечего
+    assert "сервер засчитал 100 из 100" in skipped(page, "обход остановлен")
+    site.packs = []  # сервер снова принимает
+    page.reload()
+    wait_state(page, "s.cycles === 2 && s.nextAt")
+    assert {p["user"] for p in site.packs} == {"1.103.31", "1.103.32"}
+
+
+def test_goal_guests_settles_what_an_interrupted_walk_sent(web):
+    from autozf.memory import game_day
+
+    browser = web(with_items(*festive(), *event_items()))
+    site = browser.site
+    site.friends = [31, 32]
+    site.cones = [{"user": "1.103.31", "count": 0}]
+    rows = [{"at": "Чудо-ель", "id": "WONDER", "obj": 30, "kind": "cone", "pack": "CR",
+             "gift": "Шишка", "lim": [0, 300], "res": "sent", "why": ""}]  # fmt: skip
+    by = {f"1.103.{n}": {"n": "друг", "l": 1, "t": 1, "rows": rows} for n in (31, 32)}
+    tour = {"day": game_day(), "at": 1, "by": by}
+    stored = {"autozf.settings": {"goal": "guests"}, "autozf.tour.1.103.777": tour}
+    page = browser.open(**stored)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    by = page.evaluate("JSON.parse(localStorage['autozf.tour.1.103.777']).by")
+    assert by["1.103.31"]["rows"][0]["res"] == "ok"
+    assert by["1.103.32"]["rows"][0]["res"] == "no"
+    assert "не засчитал и причину не сообщил" in by["1.103.32"]["rows"][0]["why"]
+
+
+def test_goal_guests_journal_names_everything_and_stays_out_of_reports(web):
+    browser = web(with_items(*festive(), *event_items()))
+    site, obj = browser.site, browser.site.obj
+    site.friends, site.names, site.levels = [31], {"1.103.31": "Вурдалак"}, {"1.103.31": 67}
+    site.fest = {"1.103.31": [obj(30, "WONDER", 20, 20, count=0)]}
+    page = browser.open(**{"autozf.settings": {"goal": "guests"}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    tab(page, "Гости")
+    page.locator(".panel summary", has_text="Журнал обхода").click()
+    text = page.locator(".tour").inner_text()
+    assert "Вурдалак, уровень 67" in text
+    assert "Дворец (PALACE) ← " in text and "(PACK_FREE): доступен, оставлен" in text
+    assert "перед попыткой 0 из 100" in text
+    assert "Чудо-ель (WONDER)" in text and "сервер сообщил 0; по данным сервера" in text
+    assert "Вурдалак" not in " ".join(line["text"] for line in state(page)["log"])
 
 
 def test_guarded_boxes_are_left_alone(web):
