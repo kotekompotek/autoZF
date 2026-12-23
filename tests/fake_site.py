@@ -288,6 +288,12 @@ class FakeSite:
         if action == "pick" and self.here == ME and target and target.get("materials"):
             goods = target["materials"]  # у рабочих это список, у кладоискателя число
             target["materials"] = goods - 1 if isinstance(goods, int) else goods[1:]
+        if action == "gain" and self.here == ME and target and "playerStatus" in self.extra:
+            cost = lambda o: 2 if o["item"].endswith("2") else 1
+            busy = sum(cost(o) for o in self.objects if o.get("jobEndTime") and o is not target)
+            if busy + cost(target) + self.extra["playerStatus"]["useBrain"] > self.brains:
+                return {"type": "alert", "msg": "SERVER_NO_BRAINS"}
+            target |= {"jobEndTime": 9_000_000, "target": {"id": event["extraId"]}}
         if action == "moveToStorage":
             self.objects.remove(target)
             row = next((x for x in self.stored if x["item"] == target["item"]), None)

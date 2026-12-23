@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.19.3
+// @version      1.19.4
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -23,7 +23,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.19.3';
+  const VERSION = '1.19.4';
   if (document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -623,7 +623,8 @@
   }
   const brainCost = (o) => { const it = IT[bare(o.item)] || {}; return !/Grave/.test(it.type || '') || it.haveBrains ? 0 : it.brainsCount || (/Double$/.test(it.type) ? 2 : 1); };
   // have: постоянные мозги (свои и закопанные соседи); temporary: купленные на время, под наём не считаются
-  const brains = () => ({ have: (S.brainsCount || 0) + (S.burySlots || []).filter((b) => b.user).length, temporary: (S.buyedBrains || []).filter((b) => b.endTime > now()).reduce((a, b) => a + (b.count || 1), 0), used: G.reduce((a, o) => a + brainCost(o), 0) + otherIslands().reduce((a, l) => a + (l.occupiedBrainsCount || 0), 0) });
+  const selfBrain = () => (S.playerStatus && S.playerStatus.useBrain === true ? 1 : 0); // персонаж-зомби и сам занимает мозг, человек нет
+  const brains = () => ({ have: (S.brainsCount || 0) + (S.burySlots || []).filter((b) => b.user).length, temporary: (S.buyedBrains || []).filter((b) => b.endTime > now()).reduce((a, b) => a + (b.count || 1), 0), used: G.reduce((a, o) => a + brainCost(o), 0) + otherIslands().reduce((a, l) => a + (l.occupiedBrainsCount || 0), 0) + selfBrain() });
   function hirePlan(budget, placed = [], objId = topId() + 1) { // один работник за цикл: свободный мозг, монеты и цель без работника
     const b = brains(), taken = new Set(G.map((o) => o.target && o.target.id).filter(Boolean)), options = [];
     if (b.have - b.used < 1) return null;
@@ -741,7 +742,7 @@
       picked = chooseCrew(ours.concat(stock), limit, room);
       fresh = picked.crew.filter((u) => u.rank === 2);
       const stay = new Set(picked.crew.map((u) => u.o));
-      leaving = ours.filter((u) => !stay.has(u.o) && (!(room[u.kind] > 0) || fresh.length));
+      leaving = ours.filter((u) => !stay.has(u.o) && (!(room[u.kind] > 0) || fresh.length || (u.cost > picked.spare && !onJob(u.o)))); // последнее: мозга на него нет, а ходку он не ведёт
       evict = [];
       for (let need = limit - picked.spare - (limit - sum(soft)); need > 0;) { // кого отправить домой ради мозгов: как можно меньше
         const rest = soft.filter((o) => !evict.includes(o)).sort((x, y) => holds(x) - holds(y)), o = rest.find((x) => holds(x) >= need) || rest[rest.length - 1];
@@ -761,12 +762,12 @@
       noRoom.set(bad.item, keepN);
       stock = stock.filter((u) => u.item !== bad.item || keepN-- > 0);
     }
-    return { room, field, shelf, limit, total, temporary: b.temporary, others: fixed + sum(soft), soft, pinned, evict, ...picked, fresh, leaving, noRoom };
+    return { room, field, shelf, limit, total, temporary: b.temporary, others: fixed + sum(soft) - selfBrain(), soft, pinned, evict, ...picked, fresh, leaving, noRoom };
   }
   const tallyUp = (list) => Object.entries(list.reduce((a, id) => ({ ...a, [id]: (a[id] || 0) + 1 }), {})).map(([id, n]) => nm(id) + ' (' + n + ')').join(', ') || 'нет';
   const teams = (list) => ['wood', 'stone'].map((k) => { const n = (pair) => list.filter((u) => u.kind === k && u.pair === pair).length; return (k === 'wood' ? 'дровосеки' : 'камнетёсы') + ': пар ' + n(true) + ', одиночных ' + n(false); }).join('; ');
   function planText(p) {
-    return 'очистка: режим «' + CUTS[settings.clearFirst] + '», удаление грядок ' + (settings.clearPlots ? 'разрешено' : 'запрещено') + '. Мозги: всего ' + p.total + (p.temporary ? ' (временных ' + p.temporary + ')' : '') + ', у других рабочих ' + p.others + ', очистке можно отдать до ' + p.limit + '. На поле ' + teams(p.field) + '. На складе ' + teams(p.shelf);
+    return 'очистка: режим «' + CUTS[settings.clearFirst] + '», удаление грядок ' + (settings.clearPlots ? 'разрешено' : 'запрещено') + '. Мозги: всего ' + p.total + (p.temporary ? ' (временных ' + p.temporary + ')' : '') + (selfBrain() ? ', занят персонажем 1' : '') + ', у других рабочих ' + p.others + ', очистке можно отдать до ' + p.limit + '. На поле ' + teams(p.field) + '. На складе ' + teams(p.shelf);
   }
   function whyNoMore(p) { // только то, что бот посчитал сам
     const why = [], left = p.shelf.filter((u) => p.room[u.kind] > 0), n = {};
@@ -837,7 +838,7 @@
     // 1. Лишние: домой, собрать, на склад.
     const wrong = (u) => !(p.room[u.kind] > 0), useless = p.leaving.filter(wrong), replaced = p.leaving.filter((u) => !wrong(u)), mode = settings.clearFirst;
     if (useless.length) await storeAway(useless.map((u) => u.o), mode === 'both' || useless.some((u) => u.kind === mode) ? 'для них не осталось ресурсов' : 'не нужны в режиме «' + CUTS[mode] + '»');
-    if (replaced.length && alive()) await storeAway(replaced.map((u) => u.o), 'мозги и место нужны тем, кого ставлю со склада: ' + tallyUp(p.fresh.map((u) => u.item)));
+    if (replaced.length && alive()) await storeAway(replaced.map((u) => u.o), p.fresh.length ? 'мозги и место нужны тем, кого ставлю со склада: ' + tallyUp(p.fresh.map((u) => u.item)) : 'на них не хватает мозгов');
     if (p.evict.length && alive()) await storeAway(p.evict, 'держат мозги, нужные для очистки');
     // 2. Новые. Каждого проверяем сразу: если сервер откажет, грядки под следующего уже не пострадают.
     const late = G.filter((o) => p.leaving.some((u) => u.o.id === o.id) || p.evict.some((x) => x.id === o.id)), softIds = new Set(p.soft.map((o) => o.id)), stay = p.crew.filter((u) => u.o), put = [];

@@ -1288,6 +1288,51 @@ def test_clear_replaces_singles_with_a_stored_pair(web, brains, crew):
     assert len(site.did("moveToStorage")) == again == 2
 
 
+def seven_pairs(web, zombie, **look):
+    """Ферма игрока из отчёта 23.12.2026: 17 мозгов, 7 пар и 3 одиночных."""
+    field = {n: ("WG2", n * 12 - 12, 0, {}) for n in range(1, 8)}
+    field |= {n: ("WG", n * 10 - 80, 20, dict(look)) for n in range(8, 11)}
+    browser, site = clear_farm(web, field, {}, brains=17, trees=12)
+    site.extra = {"playerStatus": {"id": "PS", "useBrain": zombie}}
+    return browser, site
+
+
+@pytest.mark.parametrize("zombie", [True, False])
+def test_clear_counts_the_brain_of_the_zombie_player(web, zombie):
+    """Персонаж-зомби сам занимает мозг: на рабочих остаётся 16 из 17."""
+    browser, site = seven_pairs(web, zombie)
+    page, log = clear_round(browser, "wood")
+    assert crew_of(site) == {"WG": 2 if zombie else 3, "WG2": 7}
+    assert len(site.did("gain")) == (9 if zombie else 10)
+    assert "SERVER_NO_BRAINS" not in log
+    assert ("убрал на склад: WG (1). Причина: на них не хватает мозгов" in log) == zombie
+    assert ("занят персонажем 1" in log) == zombie
+    again = len(site.did("moveToStorage"))
+    page.close()
+    wait_state(browser.open(), "s.cycles === 2 && s.nextAt")  # второй круг никого не двигает
+    assert len(site.did("moveToStorage")) == again and not site.did("placeFromStorage")
+
+
+@pytest.mark.parametrize("zombie", [True, False])
+def test_hiring_leaves_a_brain_for_the_zombie_player(web, zombie):
+    browser = web()
+    site = browser.site
+    site.objects += [site.obj(70 + n, "TREE", 70 + n * 3, 70, materialCount=5) for n in range(5)]
+    site.brains, site.coins = 2, 90000  # один мозг у дровосека на поле
+    site.extra = {"playerStatus": {"id": "PS", "useBrain": zombie}}
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    hired = [e for e in site.did("buy") if e["itemId"] == "WG"]
+    assert len(hired) == (0 if zombie else 1)
+
+
+def test_clear_lets_a_worker_without_a_brain_finish_the_trip(web):
+    browser, site = seven_pairs(web, True, **BUSY)
+    clear_round(browser, "wood")
+    assert not site.did("moveToStorage") and not site.did("stop")
+
+
 def steps(site, number):
     """Что делали с одним объектом, по порядку."""
     return [e["action"] for e in site.events if e.get("objId") == number]
