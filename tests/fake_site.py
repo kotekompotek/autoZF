@@ -48,6 +48,7 @@ def salt(text):
 
 def compositions():
     entries = {"ground": (0, 0, 4, 4), "small": (0, 0, 1, 1)}
+    entries |= {"single": (0, 0, 8, 8), "pair": (0, 0, 11, 11)}  # рабочие, как в игре
     out = struct.pack(">i", len(entries))
     for name, rect in entries.items():
         out += struct.pack(">i", len(name)) + name.encode() + b"\x00" + struct.pack(">5i", *rect, 0)
@@ -90,6 +91,7 @@ class FakeSite:
         self.areas, self.islands = [], []  # купленные участки; другие острова игрока
         self.world = None  # своя карта, если нужна тесная ферма
         self.cash, self.thief = 7, False  # thief: зомбаксы пропадают сами
+        self.stubborn = set()  # какие действия сервер молча не выполняет
         self.broken = 0  # столько раз справочник ответит ошибкой
         self.forest = 1  # сколько обычных ёлок у друга
         self.trees, self.packs, self.limit = [], [], 100  # что уже подарено; предел сервера
@@ -213,6 +215,8 @@ class FakeSite:
     def event(self, event):
         self.events.append(event)
         action = event["action"]
+        if action in self.stubborn:
+            return None
         target = next((o for o in self.objects if o["id"] == event.get("objId")), None)
         if action == "getInfo":
             cards = [
@@ -275,6 +279,13 @@ class FakeSite:
             row["count"] -= 1
             self.stored = [x for x in self.stored if x["count"] > 0]
             self.objects.append(self.obj(event["objId"], event["itemId"], event["x"], event["y"]))
+        if action == "moveToStorage":
+            self.objects.remove(target)
+            row = next((x for x in self.stored if x["item"] == target["item"]), None)
+            if row:
+                row["count"] += 1
+            else:
+                self.stored.append({"item": target["item"], "count": 1})
         if action == "remoteExchange":
             msg = "SERVER_TRADER_EXCHANGE_SUCCESFULL"
             return {"id": event["id"], "type": "alert", "msg": msg}
