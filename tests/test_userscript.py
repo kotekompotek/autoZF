@@ -1141,7 +1141,7 @@ def test_goal_clear_places_stored_workers_and_buys_nothing(web):
 
 
 @pytest.mark.parametrize(("first", "placed"), [("stone", "SG"), ("wood", "WG")])
-def test_goal_clear_follows_the_chosen_priority(web, first, placed):
+def test_goal_clear_follows_the_chosen_mode(web, first, placed):
     browser = web(with_items(*workers()))
     site = browser.site
     site.objects = [o for o in site.objects if o["item"] != "@WG"]
@@ -1152,6 +1152,329 @@ def test_goal_clear_follows_the_chosen_priority(web, first, placed):
     launch(page)
     wait_state(page, "s.cycles === 1 && s.nextAt")
     assert [e["itemId"] for e in site.did("placeFromStorage")] == [placed]
+
+
+def crew_items():
+    """Рабочие, грядки и повар с настоящими размерами, мозгами и ценой продажи."""
+    kinds = {"WG": ("woodGrave", 900), "WG2": ("woodGraveDouble", 300),
+             "SG": ("stoneGrave", 1200), "SG2": ("stoneGraveDouble", 300)}  # fmt: skip
+    rows = [
+        {"id": i, "type": t, "name": i, "gainTime": s, "sellCoins": 100,
+         "objAnim": ["pair" if "Double" in t else "single"]}
+        for i, (t, s) in kinds.items()
+    ]  # fmt: skip
+    rows.append({"id": "COOK", "type": "cookGrave", "name": "Повар", "brainsCount": 2,
+                 "sellCoins": 5000, "objAnim": ["single"]})  # fmt: skip
+    staff = {"FISHER": ("diggerGrave", "Рыбак"), "TEAM": ("teamGrave", "Бригада"),
+             "GUARD2": ("guardGrave", "Сторож"), "SHOP": ("traderGrave", "Торговец"),
+             "SC_AIRFIELD": ("teamGraveWithBrains", "Аэродром")}  # fmt: skip
+    rows += [{"id": i, "type": t, "name": n, "sellCoins": 100, "objAnim": ["single"]}
+             for i, (t, n) in staff.items()]  # fmt: skip
+    rows.append({"id": "SOUP", "type": "recipe", "name": "Суп"})
+    rows.append({"id": "ROCK", "type": "stone", "name": "Камень", "objAnim": ["small"]})
+    rows.append({"id": "GROUND", "type": "ground", "name": "Грядка", "buyCoins": 15,
+                 "sellCoins": 15, "objAnim": ["ground"]})  # fmt: skip
+    rows.append({"id": "SLAG", "type": "slag", "name": "Ямка", "sellCoins": 10,
+                 "objAnim": ["ground"]})  # fmt: skip
+    rows.append({"id": "P_1", "type": "seed", "name": "Клевер", "level": 1, "buyCoins": 10,
+                 "sellCoins": 1, "harvestTime": 3600, "storageItem": "@S_1",
+                 "objAnim": ["ground"]})  # fmt: skip
+    return rows
+
+
+def island(width, height):
+    """Суша width×height клеток и узкая полоска y=60…61, где растут деревья и лежат камни."""
+    dry = [
+        1 if (x * 2 < width and y * 2 < height) or y == 30 else 8
+        for y in range(64)
+        for x in range(64)
+    ]
+    return zlib.compress(struct.pack(">2i4096i", 64, 64, *dry))
+
+
+def clear_farm(web, objects, stored, brains, size=(128, 128), trees=9, rocks=9, source=None):
+    browser = web(source or with_items(*crew_items()))
+    site = browser.site
+    site.world = island(*size)
+    site.objects = [site.obj(n, item, x, y, **more) for n, (item, x, y, more) in objects.items()]
+    site.objects += [site.obj(200 + n, "TREE", n, 60, materialCount=5) for n in range(trees)]
+    site.objects += [site.obj(300 + n, "ROCK", 40 + n, 60, materialCount=5) for n in range(rocks)]
+    site.stored = [{"item": f"@{k}", "count": n} for k, n in stored.items()]
+    site.brains = brains
+    return browser, site
+
+
+def clear_round(browser, mode="both", plots=False, goal="clear"):
+    chosen = {"goal": goal, "clearFirst": mode, "clearPlots": plots}
+    page = browser.open(**{"autozf.settings": chosen, "autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    return page, "\n".join(line["text"] for line in state(page)["log"])
+
+
+def names(site, action):
+    return [e["itemId"] for e in site.did(action)]
+
+
+def crew_of(site):
+    """Кто из рабочих стоит на поле: предмет → сколько."""
+    kinds = [o["item"][1:] for o in site.objects if o["item"][1:] in ("WG", "WG2", "SG", "SG2")]
+    return {k: kinds.count(k) for k in sorted(set(kinds))}
+
+
+BUSY = {"jobEndTime": 9_000_000, "target": {"id": 200}}
+
+
+@pytest.mark.parametrize(
+    ("mode", "crew", "gone"),
+    [("wood", {"WG": 1, "WG2": 2}, "SG"), ("stone", {"SG": 1, "SG2": 2}, "WG")],
+)
+def test_clear_single_mode_keeps_only_its_workers(web, mode, crew, gone):
+    field = {1: ("WG", 0, 0, {}), 2: ("SG", 20, 0, {})}
+    stored = {"WG2": 2, "SG2": 2}
+    browser, site = clear_farm(web, field, stored, brains=5)
+    _, log = clear_round(browser, mode)
+    assert crew_of(site) == crew
+    assert {"item": f"@{gone}", "count": 1} in site.stored
+    ours = {o["id"] for o in site.objects if o["item"][1:] in crew}
+    assert {e["objId"] for e in site.did("gain")} == ours
+    title = {"wood": "Вырубка лесов", "stone": "Добыча камней"}[mode]
+    assert f"режим «{title}», удаление грядок запрещено" in log
+    assert f"убрал на склад: {gone} (1). Причина: не нужны в режиме «{title}»" in log
+    assert not site.did("buy") and not site.did("sell")
+
+
+@pytest.mark.parametrize(
+    ("brains", "stored", "crew"),
+    [
+        (4, {"WG2": 3, "SG2": 3, "WG": 3, "SG": 3}, {"WG2": 1, "SG2": 1}),
+        (6, {"WG2": 1, "SG2": 1, "WG": 3, "SG": 3}, {"WG2": 1, "SG2": 1, "WG": 1, "SG": 1}),
+        (4, {"WG": 5, "SG": 5}, {"WG": 2, "SG": 2}),  # пар на складе нет
+        (5, {"WG": 5, "SG": 1}, {"WG": 4, "SG": 1}),  # поровну не вышло: мозги не простаивают
+        (3, {"WG2": 1, "SG2": 1}, {"WG2": 1}),  # на вторую пару мозгов не хватает
+    ],
+)
+def test_clear_hybrid_shares_brains_and_prefers_pairs(web, brains, stored, crew):
+    browser, site = clear_farm(web, {}, stored, brains)
+    if brains == 3:
+        site.objects = [o for o in site.objects if o["id"] != 300]  # деревьев больше: пара к ним
+    clear_round(browser)
+    assert crew_of(site) == dict(sorted(crew.items()))
+    assert len(site.did("gain")) == sum(crew.values())
+    assert not site.did("moveToStorage")
+
+
+def test_clear_hybrid_switches_when_one_resource_is_over(web):
+    field = {1: ("WG", 0, 0, {}), 2: ("SG", 20, 0, {})}
+    browser, site = clear_farm(web, field, {"SG": 3}, brains=3, trees=0)
+    _, log = clear_round(browser)
+    assert crew_of(site) == {"SG": 3}
+    assert "убрал на склад: WG (1). Причина: для них не осталось ресурсов" in log
+
+
+@pytest.mark.parametrize(("brains", "crew"), [(2, {"WG2": 1}), (3, {"WG": 1, "WG2": 1})])
+def test_clear_replaces_singles_with_a_stored_pair(web, brains, crew):
+    field = {n: ("WG", n * 10, 0, {"materials": ["@S_1"]}) for n in range(1, 1 + brains)}
+    browser, site = clear_farm(web, field, {"WG2": 1}, brains)
+    page, _ = clear_round(browser, "wood")
+    assert crew_of(site) == crew
+    gone = {e["objId"] for e in site.did("moveToStorage")}
+    order = [(e["action"], e["objId"]) for e in site.events if e.get("objId") in gone]
+    for n in gone:  # материал забираем до уборки
+        assert order.index(("pick", n)) < order.index(("moveToStorage", n))
+    again = len(site.did("moveToStorage"))
+    page.close()
+    wait_state(browser.open(), "s.cycles === 2 && s.nextAt")  # второй круг никого не двигает
+    assert len(site.did("moveToStorage")) == again == 2
+
+
+def steps(site, number):
+    """Что делали с одним объектом, по порядку."""
+    return [e["action"] for e in site.events if e.get("objId") == number]
+
+
+def test_clear_sends_busy_workers_home_like_a_player(web):
+    field = {1: ("SG", 0, 0, BUSY | {"materials": ["@S_1", "@S_1"]})}
+    browser, site = clear_farm(web, field, {"WG2": 1}, brains=2)
+    _, log = clear_round(browser, "wood")
+    assert steps(site, 1) == ["stop", "pick", "pick", "moveToStorage"]
+    assert crew_of(site) == {"WG2": 1} and len(site.did("gain")) == 1
+    assert "отправил домой: SG (1)" in log and "собрал готовое у тех, кто уходит: 2" in log
+
+
+def test_clear_keeps_workers_with_paid_auto_mode(web):
+    field = {1: ("SG", 0, 0, BUSY | {"automatizeUntil": 99_000_000})}
+    browser, site = clear_farm(web, field, {"WG": 2}, brains=2)
+    clear_round(browser, "wood")
+    assert steps(site, 1) == [] and crew_of(site) == {"SG": 1, "WG": 1}  # его мозг занят
+
+
+STAFF = {
+    "cook": ("COOK", {"currentRecipe": "@SOUP", "pendingRecipes": ["@SOUP"], "isUp": True,
+                      "materials": ["@S_1"]}, ["pick", "cancel", "moveToStorage"]),
+    "cook without orders": ("COOK", {"isUp": True}, ["stop", "moveToStorage"]),
+    "fisher": ("FISHER", {"started": True, "materials": 2, "gainDone": 2},
+               ["pick", "pick", "stop", "moveToStorage"]),
+    "team": ("TEAM", {"started": True}, ["stop", "moveToStorage"]),
+    "guard": ("GUARD2", {"started": True}, ["stop", "moveToStorage"]),
+    "trader": ("SHOP", {"started": True, "countExchange": 0, "countCompleted": 0},
+               ["stop", "moveToStorage"]),
+    "speeded cook": ("COOK", {"currentRecipe": "@SOUP", "isUp": True, "speeduped": True}, []),
+    "trader with a deal": ("SHOP", {"started": True, "countExchange": 1}, []),
+    "airfield": ("SC_AIRFIELD", {"started": True}, []),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("who", STAFF)
+def test_clear_empties_and_stores_other_workers_for_room(web, who):
+    item, look, done = STAFF[who]
+    field = {2: (item, 0, 0, dict(look))}
+    browser, site = clear_farm(web, field, {"WG": 1}, brains=9, size=(8, 8))
+    clear_round(browser, "wood", plots=True)
+    assert steps(site, 2) == done
+    assert crew_of(site) == ({"WG": 1} if done else {})
+
+
+@pytest.mark.parametrize(("brains", "leaves"), [(2, True), (3, False)])
+def test_clear_takes_brains_from_a_cook_only_when_needed(web, brains, leaves):
+    cook = {2: ("COOK", 40, 0, {"currentRecipe": "@SOUP", "isUp": True})}
+    browser, site = clear_farm(web, cook, {"WG": 1}, brains)
+    _, log = clear_round(browser, "wood")
+    assert crew_of(site) == {"WG": 1} and len(site.did("gain")) == 1
+    assert steps(site, 2) == (["cancel", "moveToStorage"] if leaves else [])
+    assert ("Отменил заказы: Суп (1)" in log) == leaves
+
+
+def test_clear_does_not_store_who_stays_at_work(web):
+    cook = {2: ("COOK", 40, 0, {"currentRecipe": "@SOUP", "isUp": True})}
+    beds = bed_row("GG")
+    browser, site = clear_farm(web, cook | beds, {"WG": 1}, brains=2, size=(48, 8))
+    site.stubborn = {"cancel"}
+    _, log = clear_round(browser, "wood", plots=True)
+    assert not site.did("moveToStorage") and not site.did("sell")
+    assert not site.did("placeFromStorage")
+    assert "не удалось убрать на склад: Повар (не ушёл домой)" in log
+
+
+def bed_row(kinds):
+    """Два ряда грядок сплошь: G пустая, S после сбора, P растёт, R созрела."""
+    look = {"G": ("GROUND", {}), "S": ("SLAG", {}), "P": ("P_1", {"jobFinishTime": 9_000_000}),
+            "R": ("P_1", {"jobFinishTime": -1})}  # fmt: skip
+    return {
+        10 + x * 2 + y: (look[k][0], x * 4, y * 4, dict(look[k][1]))
+        for x, k in enumerate(kinds)
+        for y in range(2)
+    }
+
+
+@pytest.mark.parametrize(
+    ("row", "gone"),
+    [("PGSP", [12, 13, 14, 15]), ("PRGP", [12, 13, 14, 15]), ("GPPP", [10, 11, 12, 13])],
+)
+def test_clear_removes_only_needed_beds_and_empty_first(web, row, gone):
+    browser, site = clear_farm(web, bed_row(row), {"WG": 1}, brains=1, size=(16, 8))
+    _, log = clear_round(browser, "wood", plots=True)
+    assert sorted(e["objId"] for e in site.did("sell")) == gone
+    assert crew_of(site) == {"WG": 1} and len(site.did("gain")) == 1
+    assert len([o for o in site.objects if o["id"] < 100]) == 4  # остальные грядки целы
+    assert "удалил грядок: 4" in log
+    ripe = [e["objId"] for e in site.did("pick") if e.get("objId")]
+    assert ripe == ([12, 13] if "R" in row else [])  # созревшее сначала собрал
+
+
+def test_clear_never_removes_beds_without_permission(web):
+    browser, site = clear_farm(web, bed_row("GGGG"), {"WG": 1}, brains=1, size=(16, 8))
+    _, log = clear_round(browser, "wood")
+    assert not site.did("sell") and not site.did("placeFromStorage")
+    assert "WG: нет места, удаление грядок запрещено" in log
+
+
+def test_clear_keeps_beds_when_brains_are_missing(web):
+    browser, site = clear_farm(web, bed_row("GGGG"), {"WG": 1}, brains=0, size=(16, 8))
+    _, log = clear_round(browser, "wood", plots=True)
+    assert not site.did("sell") and not site.did("placeFromStorage")
+    assert "WG: нужно мозгов 1, свободно 0" in log
+
+
+def test_clear_prefers_a_single_when_a_pair_does_not_fit(web):
+    browser, site = clear_farm(web, bed_row("GGGG"), {"WG": 1, "WG2": 1}, 2, size=(16, 8))
+    _, log = clear_round(browser, "wood", plots=True)
+    assert crew_of(site) == {"WG": 1} and len(site.did("sell")) == 4
+    assert "WG2: нет места даже с удалением грядок" in log
+
+
+def blocked_farm(web, source=None):
+    """Посреди каждого возможного места стоит забор: без удаления чужого рабочий не встанет."""
+    field = bed_row("GGGG") | {11: ("FENCE", 2, 5, {}), 13: ("FENCE", 6, 5, {}),
+                               15: ("FENCE", 10, 5, {}), 17: ("FENCE", 14, 5, {})}  # fmt: skip
+    return clear_farm(web, field, {"WG": 1}, brains=1, size=(16, 8), source=source)
+
+
+def broken(*pairs):
+    """Скрипт с нарочно испорченной проверкой: остальные должны удержать."""
+    code = with_items(*crew_items())
+    for old, new in pairs:
+        assert code.count(old) == 1, old
+        code = code.replace(old, new)
+    return code
+
+
+WRONG_LIST = ("beds = spot.inWay.filter(isBed)", "beds = G.filter((o) => /FENCE/.test(o.item))")
+WRONG_CHECK = ("now1.some((o, i) => !isBed(o) ||", "now1.some((o, i) =>")
+
+
+@pytest.mark.parametrize("bugs", [[], [WRONG_LIST], [WRONG_LIST, WRONG_CHECK]])
+def test_clear_cannot_remove_anything_but_beds(web, bugs):
+    field = {1: ("FENCE", 30, 30, {}), 2: ("COOK", 40, 40, {"currentRecipe": "@R"})}
+    if bugs:  # место есть, но испорченный код просит продать заборы
+        source = broken(*bugs)
+        browser, site = clear_farm(web, field, {"WG": 1}, brains=3, source=source)
+    else:
+        browser, site = blocked_farm(web)
+    before = [o for o in site.objects if o["item"] in ("@FENCE", "@COOK")]
+    clear_round(browser, "wood", plots=True)
+    assert not site.did("sell") and all(o in site.objects for o in before)
+
+
+def test_clear_stops_when_server_keeps_the_beds(web):
+    browser, site = clear_farm(web, bed_row("GGGG"), {"WG": 1}, brains=1, size=(16, 8))
+    site.stubborn = {"sell"}
+    _, log = clear_round(browser, "wood", plots=True)
+    assert len(site.did("sell")) == 4 and not site.did("placeFromStorage")
+    assert "грядки остались на месте: 4, сервер их не удалил" in log
+    assert "удалил грядок" not in log
+
+
+def test_clear_leaves_other_workers_alone_when_nothing_is_missing(web):
+    field = {2: ("COOK", 0, 0, {}), 3: ("FISHER", 20, 0, {"started": True, "materials": 1})}
+    browser, site = clear_farm(web, field, {"WG": 1}, brains=9)
+    clear_round(browser, "wood", plots=True)
+    assert not site.did("moveToStorage") and not site.did("stop")
+    assert crew_of(site) == {"WG": 1}
+
+
+def test_clear_settings_do_not_touch_the_usual_game(web):
+    field = bed_row("GP") | {1: ("SG", 40, 0, {})}
+    browser, site = clear_farm(web, field, {"WG2": 1, "WG": 1}, brains=5)
+    clear_round(browser, "wood", plots=True, goal="none")
+    assert not site.did("moveToStorage") and not site.did("placeFromStorage")
+    assert not site.did("stop") and not site.did("cancel")
+    assert not [e for e in site.did("sell") if "objId" in e]
+    assert 1 in {e["objId"] for e in site.did("gain")}  # камнетёс работает как раньше
+
+
+def test_clear_plots_box_is_off_by_default_and_is_remembered(web):
+    browser = web()
+    page = browser.open(**{"autozf.settings": {"goal": "clear"}})
+    page.locator(".pill").click()
+    box = page.get_by_role("checkbox", name="Разрешить удаление грядок")
+    assert not box.is_checked()
+    box.check()
+    page.reload()
+    page.locator(".pill").click()
+    assert box.is_checked()
+    box.uncheck()
+    assert "clearPlots" not in page.evaluate("JSON.parse(localStorage['autozf.settings'])")
 
 
 def second_seed():
