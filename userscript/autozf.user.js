@@ -1,13 +1,12 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.21.0
+// @version      1.22.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
 // @match        https://zombiefarm.top/*
 // @run-at       document-idle
-// @noframes
 // @grant        GM_xmlhttpRequest
 // @connect      textdb.dev
 // @homepageURL  https://github.com/kotekompotek/autoZF
@@ -23,7 +22,11 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.21.0';
+  const VERSION = '1.22.0';
+  // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
+  if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
+  // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
+  const LOADER = typeof GM_info === 'object' && /^\/\/ @require\s/m.test((GM_info && GM_info.scriptMetaStr) || '');
   if (document.getElementById('autozf')) return;
 
   // ---------------------------------------------------------------- хранилище и настройки
@@ -2584,14 +2587,36 @@ const walk = guests().walk; // у кого не было мест или лим�
     waiting = null;
     if (wanted()) lead(); // пока заканчивали, кнопку нажали снова
   }
-  // Новую версию ставит Tampermonkey, но открытая страница работает на старой. Поэтому раз в час, пока ждём следующего
-  // круга и человек ничего не делает, обновляем страницу «Об игре»: скрипт продолжит сам, уже новый.
-  const FRESH = 60 * MINUTE, started = Date.now();
-  let touched = 0; // когда человек последний раз что-то делал на странице
+  // Новую версию ставит Tampermonkey, но открытая страница работает на старой. Раз в 10 минут открываем рядом невидимую
+  // страницу «Об игре» и смотрим, какую версию Tampermonkey вставил туда. Пока она не новее нашей, страницу не трогаем.
+  // Сломанная версия о себе не сообщит, и мы останемся на рабочей.
+  const LOOK = 10 * MINUTE, FRAME_WAIT = 20e3;
+  let looked = Date.now(), looking = false, installed = '', touched = 0; // touched: когда человек последний раз что-то делал на странице
   for (const kind of ['pointerdown', 'keydown', 'wheel']) addEventListener(kind, () => { touched = Date.now(); }, { capture: true, passive: true });
+  const newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let n = 0; n < 3; n++) if (x[n] !== y[n]) return x[n] > y[n]; return false; };
+  async function checkInstalled() {
+    if (looking || installed || Date.now() - looked < LOOK || location.pathname !== HOME || !wanted()) return;
+    looking = true; looked = Date.now();
+    const frame = h('iframe', { src: HOME, tabIndex: -1 });
+    frame.style.cssText = 'position:fixed;left:-9999px;width:1px;height:1px;border:0;visibility:hidden';
+    frame.setAttribute('aria-hidden', 'true');
+    document.body.append(frame);
+    try {
+      for (const end = Date.now() + FRAME_WAIT; Date.now() < end;) {
+        await new Promise((done) => setTimeout(done, 500));
+        let seen = '';
+        try { seen = frame.contentDocument.documentElement.getAttribute('data-autozf-version') || ''; } catch (e) { /* страница ещё не открылась */ }
+        if (!seen) continue;
+        if (/^\d+\.\d+\.\d+$/.test(seen) && newer(seen, VERSION)) { installed = seen; trace('Tampermonkey поставил версию ' + seen + ': перейду на неё между кругами'); }
+        break;
+      }
+    } finally { frame.remove(); looking = false; }
+    renew();
+  }
+  // Переходим только на уже установленную версию и только пока ждём следующего круга, а человек ничего не делает.
   function renew() {
-    if (Date.now() - started < FRESH || Date.now() - touched < 2 * MINUTE || location.pathname !== HOME || sending || pending || !wanted()) return;
-    if (shared.nextAt - Date.now() < 15e3) return; // круг вот-вот начнётся
+    if (!installed || Date.now() - touched < 2 * MINUTE || location.pathname !== HOME || sending || pending || !wanted()) return;
+    if (shared.nextAt - Date.now() < 15e3) return; // идёт круг или он вот-вот начнётся
     store.set('opened', !panel.hidden);
     publish(true);
     location.reload();
@@ -2602,11 +2627,12 @@ const walk = guests().walk; // у кого не было мест или лим�
     const before = store.get('version', '');
     if (before && before !== VERSION) say('скрипт обновился: ' + before + ' → ' + VERSION);
     store.set('version', VERSION);
+    if (LOADER && GM_info.script && newer(String(GM_info.script.version), VERSION)) say('загрузчик уже версии ' + GM_info.script.version + ', а код ещё ' + VERSION + '. Если завтра останется так же, откройте ссылку на загрузчик и переустановите его', true);
     if (before && !store.get('speedTold', false)) say('теперь скорость реалистичная: каждое действие длится столько же, сколько в игре. Сменить её можно на вкладке «Что делать»: «х2» или «Турбо».');
     store.set('speedTold', true);
     trace('запуск: ' + VERSION + ', цель ' + goal() + ', вкладка ' + (document.hidden ? 'в фоне' : 'открыта'));
     if (renewing() && store.get('shareTold', 0) !== SHARE_TERMS) { store.set('shareTold', SHARE_TERMS); say('условия отчётов изменились: ответьте на главной вкладке, отправлять ли их дальше', true); }
-    const beat = setInterval(() => { publish(true); renew(); shareReport(); }, 60e3); // обход друзей долгий: новости не ждут конца круга
+    const beat = setInterval(() => { publish(true); renew(); checkInstalled(); shareReport(); }, 60e3); // обход друзей долгий: новости не ждут конца круга
     const flow = friendFlow();
     while (alive()) {
       if (pending) { const name = pending; pending = ''; await perform(name); if (!alive()) break; }
@@ -2616,6 +2642,7 @@ const walk = guests().walk; // у кого не было мест или лим�
       if (!alive() || pending) continue;
       shared.phase = ''; shared.nextAt = Date.now() + delay;
       publish();
+      renew(); // новая версия уже стоит: самое время перейти на неё
       await nap(delay, 'loop');
     }
     wake();
@@ -3301,7 +3328,7 @@ const walk = guests().walk; // у кого не было мест или лим�
   }
   const slowHint = 'Браузер замедляет фоновые вкладки, а сайт не даёт это обойти: держите эту вкладку видимой, например в отдельном окне.';
   const slow = h('p', { className: 'soft foot', textContent: slowHint });
-  TABS.home[1].append(slow, h('p', { className: 'soft' }, 'Правила сайта запрещают ботов: нужно письменное разрешение поддержки для вашего аккаунта. Зомбаксы autoZF не тратит. ', h('a', { href: 'https://github.com/kotekompotek/autoZF', target: '_blank', rel: 'noopener', textContent: 'Справка, версия ' + VERSION })));
+  TABS.home[1].append(slow, h('p', { className: 'soft' }, 'Правила сайта запрещают ботов: нужно письменное разрешение поддержки для вашего аккаунта. Зомбаксы autoZF не тратит. ', h('a', { href: 'https://github.com/kotekompotek/autoZF', target: '_blank', rel: 'noopener', textContent: 'Справка, версия ' + VERSION + (LOADER ? ', через загрузчик' : '') })));
   const panel = h('div', { className: 'panel', role: 'dialog', hidden: true }, h('div', { className: 'top' }, h('b', { textContent: 'autoZF' }), h('button', { type: 'button', className: 'close', textContent: 'Закрыть', onclick: () => hide() })), tabs, body);
   panel.setAttribute('aria-label', 'autoZF');
   panel.onkeydown = (e) => { if (e.key === 'Escape') hide(); };
