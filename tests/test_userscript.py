@@ -42,7 +42,7 @@ def test_loader_takes_the_place_of_the_script_and_only_points_at_it():
     same = ("name", "namespace", "version", "match", "run-at", "grant", "connect", "icon")
     for name in same:
         assert header(name, LOADER) == header(name) != [], name
-    assert LOADER.count("// @noframes\n") == SOURCE.count("// @noframes\n") == 1
+    assert "// @noframes\n" not in LOADER + SOURCE  # иначе не узнать, какая версия уже установлена
     own = RAW.replace("autozf.user.js", "autozf-loader.user.js")
     assert header("updateURL", LOADER) == header("downloadURL", LOADER) == [own]
     assert header("require", LOADER) == [RAW] and not header("resource", LOADER)
@@ -59,6 +59,12 @@ def test_changed_script_needs_a_higher_version():
     old, new = "// @version 1.9.0\n", "// @version 1.10.0\n"
     assert check.problem(old, old) is None and check.problem(old, new) is None
     assert check.problem(old, old + "1") and check.problem(new, old)
+
+
+def test_no_function_silently_replaces_another():
+    """Две функции с одним именем: действует последняя, браузер об этом не говорит. Так 1.22.0 чуть не вышла слепой."""
+    names = re.findall(r"^  (?:async )?function (\w+)", SOURCE, re.MULTILINE)
+    assert len(names) > 100 and sorted(names) == sorted(set(names))
 
 
 def test_script_loads_nothing_from_elsewhere():
@@ -692,30 +698,81 @@ def test_header_changes_would_ask_the_player_again():
     assert rights == {"match": [f"{SITE}/*"], "include": [], "require": []} | asked
 
 
-@pytest.mark.parametrize("loader", [False, True])
-def test_page_refreshes_itself_to_pick_up_a_new_version(web, loader):
-    """С загрузчиком страница обновляется чаще: здесь второй срок длиннее теста, поэтому перепутать их нельзя."""
-    source, times = SOURCE, "3000 : 9e6" if loader else "9e6 : 3000"
-    if loader:
-        meta = json.dumps({"scriptMetaStr": LOADER})
-        source = f"const GM_info = {meta};\n{source}"
+def watchful(loader=False):
+    """Скрипт, который часто проверяет обновление. «Установленную» версию задаёт localStorage.installed."""
+    source = SOURCE
     for old, new in (
-        ("FRESH = (LOADER ? 15 : 60) * MINUTE", f"FRESH = LOADER ? {times}"),
+        ("const LOOK = 10 * MINUTE, FRAME_WAIT = 20e3;", "const LOOK = 700, FRAME_WAIT = 1500;"),
         ("touched < 2 * MINUTE", "touched < 1000"),
-        ("renew(); shareReport(); }, 60e3)", "renew(); shareReport(); }, 300)"),
+        ("checkInstalled(); shareReport(); }, 60e3)", "checkInstalled(); shareReport(); }, 300)"),
+        ("const VERSION = '", "const VERSION = localStorage.installed || '"),
     ):
-        assert source.count(old) == 1
+        assert source.count(old) == 1, old
         source = source.replace(old, new)
-    browser = web(source)
-    page = browser.open(**{"autozf.guests.1.103.777": busy_day(), "autozf.version": "0.9"})
+    meta = f"const GM_info = {json.dumps({'scriptMetaStr': LOADER})};\n" if loader else ""
+    # сломанная версия не запускается нигде, кроме уже открытой страницы
+    return f"if (localStorage.installed !== 'broken') {{ {meta}{source}\n }}"
+
+
+@pytest.mark.parametrize("loader", [False, True])
+def test_page_reloads_only_when_a_new_version_is_installed(web, loader):
+    browser = web(watchful(loader))
+    site = browser.site
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
     launch(page)
     wait_state(page, "s.cycles === 1 && s.nextAt")
-    assert "скрипт обновился: 0.9" in state(page)["log"][0]["text"]
     page.evaluate("window.old = true")
-    page.wait_for_function("!window.old")  # страница обновилась сама
+
+    def looks(count):  # дождаться ещё нескольких проверок
+        end = site.paths.count("/about") + count
+        for _ in range(100):
+            if site.paths.count("/about") >= end:
+                return page.wait_for_timeout(700)
+            page.wait_for_timeout(100)
+        raise AssertionError("проверок обновления нет")
+
+    now = header("version")[0]
+    for installed in ("", now, "0.9.9", "broken", "9.x"):  # та же, старая, сломанная, непонятная
+        page.evaluate("v => { localStorage.installed = v; }", installed)
+        looks(2)
+        assert page.evaluate("window.old"), installed
+    games = site.paths.count("/zombiesp/go")
+    looks(1)
+    assert site.paths.count("/zombiesp/go") == games  # сама проверка в игру не ходит
+    page.evaluate("localStorage.installed = '10.0.0'")  # 10 больше 9, хотя по алфавиту наоборот
+    page.wait_for_function("!window.old && document.querySelector('#autozf')")
     wait_state(page, "s.cycles === 2 && s.nextAt")
-    assert page.locator(".panel").is_visible() and browser.site.paths.count("/zombiesp/items") == 1
+    assert f"скрипт обновился: {now} → 10.0.0" in [line["text"] for line in state(page)["log"]]
+    assert page.locator(".panel").is_visible() and site.paths.count("/zombiesp/items") == 1
     assert page.get_by_text("через загрузчик").count() == int(loader)
+    looks(2)
+    assert page.locator("iframe").count() <= 1 and state(page)["cycles"] == 2
+
+
+@pytest.mark.parametrize("version, told", [("99.0.0", 1), ("0.1.0", 0)])
+def test_loader_newer_than_the_code_is_explained(web, version, told):
+    """GitHub отдал загрузчику старую копию кода: сама она не обновится, если «Всегда» не включено."""
+    info = json.dumps({"scriptMetaStr": LOADER, "script": {"version": version}})
+    page = web(f"const GM_info = {info};\n{SOURCE}").open()
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    log = [line["text"] for line in state(page)["log"]]
+    assert len([text for text in log if "загрузчик уже версии 99.0.0" in text]) == told
+
+
+def test_new_version_waits_for_the_round_and_for_the_player(web):
+    browser = web(watchful())
+    site = browser.site
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    page.evaluate("window.old = true; localStorage.installed = '9.0.0'")
+    for _ in range(12):  # человек водит колесом: страницу не трогаем
+        page.mouse.wheel(0, 1)
+        page.wait_for_timeout(300)
+    assert page.evaluate("window.old")
+    page.wait_for_function("!window.old")
+    assert site.did("pick")
 
 
 def test_preset_for_knocking_only(web):

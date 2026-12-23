@@ -7,7 +7,6 @@
 // @icon         https://zombiefarm.top/apple-touch-icon.png
 // @match        https://zombiefarm.top/*
 // @run-at       document-idle
-// @noframes
 // @grant        GM_xmlhttpRequest
 // @connect      textdb.dev
 // @homepageURL  https://github.com/kotekompotek/autoZF
@@ -21,4 +20,5 @@
 // Чтобы новые версии приходили без нажатий, один раз поставьте в Tampermonkey: Настройки → «Внешние ресурсы» →
 // «Интервал обновления» → «Всегда». Без этого код обновится вместе с загрузчиком, обычно раз в день.
 // Имя и namespace те же, что у autozf.user.js, поэтому загрузчик встаёт на место прежнего скрипта, а не рядом с ним.
-// Номер версии здесь всегда равен номеру в autozf.user.js: с его ростом Tampermonkey заново скачивает файл из @require.
+// Номер версии здесь всегда равен номеру в autozf.user.js: с его ростом Tampermonkey при своей обычной проверке заново
+// скачивает файл из @require, даже если «Всегда» не включено.
