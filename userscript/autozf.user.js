@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.26.1
+// @version      1.27.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.26.1';
+  const VERSION = '1.27.0';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -178,7 +178,7 @@
   const GOALS = {
     helper: { title: 'Помощник', hint: 'Только помогает на вашей ферме: собирает урожай, сажает новый, забирает подарки, отправляет рабочих, которые у вас уже есть. Ничего не строит, не варит, не покупает, кроме семян, и к друзьям не ходит. С него начинают все новые игроки: чтобы скрипт делал больше, выберите другую цель.', must: ['crops'], may: ['sellCrops', 'workers', 'takeGifts', 'bonus', 'host'] },
     none: { title: 'Обычная игра', hint: 'Всё, что включено на вкладке «Что делать».' },
-    story: { title: 'Сюжет', usual: true, hint: 'Идёт вперёд: выполняет задания, строит и улучшает все постройки за монеты, открывает новые острова, готовит всё, чтобы стать человеком. Начинает с построек, которые делают детали для остальных. Попутно зарабатывает как обычно. Монеты тратит, зомбаксы нет.', must: ['crops', 'plots', 'workers', 'cook', 'craft', 'upgrade', 'build', 'collections', 'questGifts', 'wishlist', 'takeGifts', 'islands'], off: [] },
+    story: { title: 'Сюжет', usual: true, hint: 'Идёт вперёд: выполняет задания, строит то, что для них нужно, улучшает постройки, открывает новые острова, готовит всё, чтобы стать человеком. Начинает с построек, которые делают детали для остальных. Попутно зарабатывает как обычно. Монеты тратит, зомбаксы нет.', must: ['crops', 'plots', 'workers', 'cook', 'craft', 'upgrade', 'build', 'collections', 'questGifts', 'wishlist', 'takeGifts', 'islands'], off: [] },
     money: { title: 'Больше монет', usual: true, hint: 'Растит, варит и изготавливает то, что выгоднее продать. Из построек улучшает только Маяк: в нём Клеверхелл становится краской, а она дороже. Задания выполняет, только если они закрываются сами.', must: ['crops', 'sellCrops', 'plots', 'cook', 'cookSell', 'craft', 'craftSell', 'upgrade', 'takeGifts', 'wishlist'], off: ['build', 'questGifts'] },
     clear: { title: 'Очистка острова', hint: 'Ставит со склада рабочих под выбранный режим, сначала пары, а ненужных отправляет домой, собирает их продукцию и убирает на склад. Собирает материалы и сразу открывает сундуки. Ничего не покупает.', must: ['workers', 'place'], may: ['bury', 'games', 'takeGifts', 'bonus'] },
     crops: { title: 'Растить урожай', hint: 'Собирает и сажает то, что вы выбрали. Урожай остаётся на складе. Подходит для «Супер-урожая»: включаете его вы сами, скрипт бонусы не тратит.', must: ['crops'], may: ['games', 'takeGifts', 'bonus'] },
@@ -194,7 +194,7 @@
     none: [['По шагам', ['Своя ферма: урожай, посадка, рабочие, повара, постройки, задания, коллекции.', 'Гости: принимает их подарки и заходит в ответ.', 'Беседка, новости с промокодами, обмены, бесплатный подарок каждому другу раз в день.', 'Обход друзей: праздничные постройки и ёлки, сундуки, клады, удобрения. Каждый друг один раз в день.']],
       ['На что тратит', ['Монеты: сам решает, копить их или вкладывать в материалы, смотря чего не хватает. Это «Что сейчас важнее» на вкладке «Что делать».']],
       ['Чего не делает', ['То, что вы выключили на вкладке «Что делать».']], ['Как часто', [OFTEN, 'Обход друзей долгий: если за это время созрел урожай, сходит домой и потом продолжит.']]],
-    story: [['По шагам', ['Выполняет открытые задания: растит, варит, изготавливает, дарит и покупает то, что они просят.', 'Доводит до 3-го уровня Маяк, Ёлку и Пирамиду: в них делаются детали для остальных построек.', 'Улучшает и покупает постройки для заданий, потом все прочие за монеты, от дешёвых к дорогим.', 'Открывает новые острова, если проезд бесплатный, и делает там то, что просит задание.', 'Готовит всё, чтобы стать человеком.', 'Остальное, что включено в настройках, делает как в обычной игре: друзья, гости, подарки.']],
+    story: [['По шагам', ['Выполняет открытые задания: растит, варит, изготавливает, дарит и покупает то, что они просят.', 'Доводит до 3-го уровня Маяк, Ёлку и Пирамиду: в них делаются детали для остальных построек.', 'Покупает и улучшает постройки для заданий, потом улучшает остальные, которые уже стоят. Лишних не покупает.', 'Сам считает, сколько строек вести сразу: столько, сколько прокормят грядки и повара. Урожай для следующих заданий растит заранее, монеты сначала бережёт для заданий.', 'Открывает новые острова, если проезд бесплатный, и делает там то, что просит задание.', 'Готовит всё, чтобы стать человеком.', 'Остальное, что включено в настройках, делает как в обычной игре: друзья, гости, подарки.']],
       ['На что тратит', ['Монеты: семена, грядки, рабочие, постройки, вещи для заданий. На постройку копит, оставляя 5000 на семена.', 'Материалы со склада: на постройки и на то, что просят задания.']],
       ['Чего ждёт от вас', ['Редкие детали дарят только друзья: одну такую он держит в списке желаний.', 'Покупать поваров, убирать пустые грядки под постройки, продавать брёвна и камни для задания он будет, только если вы это разрешите.']], ['Как часто', [OFTEN]]],
     money: [['По шагам', ['Сажает то, что приносит больше монет, и докупает грядки.', 'Варит блюда и изготавливает вещи на продажу, когда это выгоднее самого урожая.', 'Продаёт урожай, блюда и изготовленное.', 'Улучшает только Маяк: в нём Клеверхелл становится краской, а она дороже.', 'Остальное, что включено в настройках, делает как в обычной игре: друзья, гости, подарки.']],
@@ -771,7 +771,7 @@
     // «Сюжет», монет хватает: постройку держит самый долгий урожай, он раньше продуктов для блюд на продажу. Но не больше половины поля, чтобы повара не встали
     if (goal() === 'story' && (shared.mode || {}).name !== 'coins') {
       const parts = tasks.filter((t) => t.plot), sown = growing(new Set(parts.flatMap((t) => [...t.seeds]))) + parts.reduce((a, t) => a + t.of - Math.max(0, t.left), 0); // уже растёт и посажено сейчас
-      const plot = sown * 2 < G.filter(isPlot).length && best(ok.filter((i) => parts.some((t) => t.left > 0 && t.seeds.has(i.id))), (i) => [i.harvestTime, profit(i)]);
+      const plot = sown * 2 < G.filter(isPlot).length && best(ok.filter((i) => parts.some((t) => t.left > 0 && t.seeds.has(i.id))), (i) => [-parts.findIndex((t) => t.left > 0 && t.seeds.has(i.id)), i.harvestTime]);
       if (plot) return plot;
     }
     const food = lacking('food') || (quest.length ? null : lacking('lot'));
@@ -1304,9 +1304,11 @@
     return { dishes, sets, collections: Object.keys(sets) };
   }
   // Цель «Сюжет». Порядок найден на модели всего прохождения: сначала Маяк, Ёлка и Пирамида (они делают проволоку,
-  // супер-клей, скотч и гвозди для остальных), потом то, что ждут задания, и прочее от дешёвого к дорогому, до четырёх строек сразу.
+  // супер-клей, скотч и гвозди для остальных), потом то, что ждут задания, и прочие стоящие постройки. Сколько строек вести сразу, считается по грядкам, поварам и монетам.
   // Если детали самим не добыть, постройку пропускаем и просим деталь у друзей.
-  const HUBS = [['B_LIGHTHOUSE', 3], ['B_NYTREE', 3], ['B_PYRAMID', 3]], SITES = 4;
+  const HUBS = [['B_LIGHTHOUSE', 3], ['B_NYTREE', 3], ['B_PYRAMID', 3]], AHEAD = 48, DEPTH = 3, POOR = 0.12, TIGHT = 0.05;
+  // Числа подобраны на копии фермы 24.12.2026 (docs/client.md, «Сколько строек сразу»): AHEAD на сколько часов вперёд занимаем грядки и поваров, DEPTH на сколько заданий сюжета смотрим вперёд,
+  // POOR и TIGHT какую долю этого запаса даём урожаю впрок и постройкам, которых задание не просит, пока не хватает монет.
   // Зомбиум варят из Сонхелла, а Гипносон для него растёт только с 50-го уровня. Задания дают их раньше: «Фанат» 5 Гипносонов, «Агроном» Сонхелл. Их бережём.
   const HUMAN = 'R_20', HUMAN_KEEP = { R_11: 3, R_16: 3, R_17: 3, R_20: 1 };
   const isHuman = () => !!S.playerStatus && S.playerStatus.id === 'PS_HUMAN';
@@ -1413,6 +1415,40 @@
     for (const l of chain) if (!opened(l)) return { loc: l, from: UPSTREAM[l], gate: gateTo(l) };
     return null;
   }
+  // Можно ли закрыть задание тем, что есть: детали откуда-то берутся, покупка разрешена. Находки коллекций от нас не зависят, поэтому за таким заданием наперёд не готовимся.
+  function doable(m, w, tasks = {}) {
+    return m.tasks.every((t) => {
+      const d = tasks[t.id] || {}, ids = (t.item || []).map(bare);
+      if (d.finished || !ids.length) return true;
+      if (t.type === 'collect') return false;
+      if (t.type === 'cook') return !!needs().recipe[ids[0]] && Object.keys(inputsOf(needs().recipe[ids[0]].ingridients)).every((x) => w.has(x));
+      if (['addStorageItems', 'giveItems', 'sendGift', 'removeStorageItems'].includes(t.type)) return ids.some((x) => w.has(x));
+      if (t.type === 'buy') return ids.some((x) => canBuy(IT[x], Infinity) && !(IT[x].type || '').includes('Grave'));
+      if (t.type === 'upgradeBuilding') return ids.some((x) => { const o = G.filter((g) => bare(g.item) === x).sort((a, b) => (b.level || 0) - (a.level || 0))[0]; return ((IT[x] || {}).upgrades || []).slice(o ? o.level || 0 : 0, t.level || 1).every((u) => Object.keys(inputsOf(u.materials)).every((y) => y !== 'CASH' && w.has(y))); });
+      return true;
+    });
+  }
+  function aheadQuests(depth, w) { // [{ m, tasks, now }]: открытые задания сюжета, которые можно закрыть, и те, что откроются за ними, ближние первыми
+    const known = new Set((S.allMissions || []).filter((q) => q.finished).map((q) => bare(q.item))), out = [], plot = (id) => needs().missions[id] && PLOT.includes(bare(needs().missions[id].chapter || ''));
+    let row = plotQuests().filter((q) => plot(bare(q.item))).map((q) => { known.add(bare(q.item)); return { m: needs().missions[bare(q.item)], tasks: q.tasks || {}, now: true }; }).filter((x) => doable(x.m, w, x.tasks));
+    for (let d = 0; row.length; d++) {
+      out.push(...row);
+      if (d >= depth) break;
+      row = row.flatMap((x) => (x.m.open || []).map(bare)).filter((id) => plot(id) && !known.has(id) && known.add(id)).map((id) => ({ m: needs().missions[id], tasks: {} })).filter((x) => doable(x.m, w));
+    }
+    return out;
+  }
+  function questCoins(list) { // сколько монет попросят эти задания: покупки построек и изготовление
+    const price = {}; for (const i of items) if (i.type === 'building') for (const c of i.crafts || []) { const id = bare(c.result || ''), n = (inputsOf(c.materials).COINS || 0) / (c.resultCount || 1); price[id] = Math.min(price[id] ?? Infinity, n); }
+    let sum = 0;
+    for (const { m, tasks } of list) for (const t of m.tasks) {
+      const d = tasks[t.id] || {}, left = d.finished ? 0 : (t.count || 1) - (d.count || 0), ids = (t.item || []).map(bare);
+      if (left <= 0) continue;
+      const each = t.type === 'buy' ? ids.filter((x) => (IT[x] || {}).type === 'building').map((x) => IT[x].buyCoins || Infinity) : t.type === 'craftItem' ? ids.filter((x) => x in price).map((x) => price[x]) : [];
+      if (each.length && ids.length <= 5) sum += left * Math.min(...each);
+    }
+    return Number.isFinite(sum) ? sum : 0;
+  }
   let storyMemo = null; // план считаем один раз на каждое состояние фермы
   function storyPlan() {
     if (storyMemo && storyMemo.S === S && storyMemo.goal === goal()) return storyMemo.plan;
@@ -1431,25 +1467,45 @@
     for (const [id, n] of Object.entries(reserve(false, false))) if (st[id]) { kept[id] = Math.min(st[id], n); st[id] -= kept[id]; }
     if (zombie) for (const [id, n] of Object.entries(HUMAN_KEEP)) { const k = Math.min(n, st[id] || 0); if (k) { st[id] -= k; plan.hold[id] = k; } } // на Зомбиум
     const seen = new Set(), merge = (u) => { for (const k of ['lack', 'crops', 'dishes', 'sets', 'hold']) for (const [id, n] of Object.entries(u[k])) plan[k][id] = (plan[k][id] || 0) + n; plan.crafts.push(...u.crafts.map((c) => ({ ...c, unit: u }))); };
-    let first = '';
-    const consider = (list) => { // взять в работу, пока строек меньше SITES; те, которым не хватает недобываемого, отложить
+    // Загрузка: сколько часов грядок и поваров уже обещано стройкам. По ней и получается, сколько строек вести сразу.
+    const load = { beds: 0, cook: 0 }, room = { beds: G.filter(isPlot).length / 2 * AHEAD, cook: G.filter(isCook).length * AHEAD };
+    const cost = (u) => ({ beds: Object.entries(u.crops).reduce((a, [x, n]) => a + n * Math.min(...seeds().filter((i) => bare(i.storageItem) === x && canSow(i)).map((i) => i.harvestTime / 3600), 99), 0),
+      cook: Object.entries(u.dishes).reduce((a, [x, n]) => a + n * ((needs().recipe[x] || {}).cookingTime || 0) / 3600, 0) });
+    const fits = (c, part = 1) => ['beds', 'cook'].every((k) => !c[k] || load[k] < room[k] * part), carry = (c) => { for (const k of Object.keys(c)) load[k] += c[k]; };
+    const next = goal() === 'story' ? aheadQuests(DEPTH, w) : [], due = plan.due = questCoins(next), broke = S.gameMoney - settings.reserve - TILL < due; // сюжет упирается в монеты: грядки нужнее урожаю на продажу
+    const sprout = (need) => { // только урожай: остальное для далёкого уровня не занимаем
+      for (const [x, n] of Object.entries(need)) {
+        const way = w.get(x); if (!way || way.kind !== 'crop') continue;
+        const had = Math.min(n, Math.max(0, st[x] || 0)), c = cost({ crops: { [x]: n - had }, dishes: {} });
+        if (n > had && (!fits(c) || broke && load.beds + c.beds > room.beds * POOR)) continue;
+        if (had) { st[x] -= had; plan.hold[x] = (plan.hold[x] || 0) + had; }
+        if (n > had) { carry(c); plan.crops[x] = (plan.crops[x] || 0) + n - had; }
+      }
+    };
+    let first = '', quest = null; const asked = new Set(); // quest: стройки, которых просят открытые задания; asked: всё, чего просит сюжет
+    const consider = (list) => { // взять в работу, пока хватает грядок и поваров; те, которым не хватает недобываемого, отложить
       for (const [id, to] of list) {
-        if (plan.focus.length >= SITES) break;
         if (seen.has(id)) continue;
         seen.add(id);
         const o = best[id];
         if (!o && first) continue; // последнее место бережём для узловой постройки, которой его не хватило
         if (!o && !allowedNow('room' + id)) { plan.tight.push(id); if (list === hubs && yardAllowed() && allowedNow('yard' + id)) first = id; continue; } // не поместилась
+        if (!o && list !== hubs && !asked.has(id)) continue; // нового, чего сюжет не просит, не покупаем: на копии это не ускоряло, а монеты уходили в ноль
         if (!o) { plan.focus.push({ id, to, level: 0, buy: IT[id].buyCoins }); plan.buy.push(id); continue; }
         const need = inputsOf(IT[id].upgrades[o.level || 0].materials), left = { ...st }, u = unfold(need, left, w), row = { id, o, to, level: (o.level || 0) + 1, need, hard: u.hard, lack: u.lack };
         if (Object.keys(u.hard).length) { plan.stuck.push(row); continue; }
+        const c = cost(u);
+        if (!fits(c, broke && list !== quest ? TIGHT : 1)) { Object.assign(st, left); continue; } // свои детали отложенная стройка бережёт от тех, кто дальше в очереди
+        carry(c);
+        u.asked = row.asked = list === quest;
         Object.assign(st, left); merge(u); plan.focus.push(row);
+        if (list === hubs || asked.has(id)) for (let l = (o.level || 0) + 1; l < Math.min(to, top(id)); l++) sprout(inputsOf(IT[id].upgrades[l].materials)); // следующие уровни тоже понадобятся: урожай для них растим сразу
         for (const [x, n] of Object.entries(need)) if (x !== 'COINS') plan.parts[x] = (plan.parts[x] || 0) + n;
       }
     };
     if (goal() === 'story') { // постройка, без которой не закрыть открытое задание: дефицитная деталь сначала ей, иначе её съедят узловые
       const pool = { ...st }; for (const [id, n] of Object.entries(kept)) pool[id] = (pool[id] || 0) + n;
-      consider(questParts(w, best, open, pool).asked.filter(([id]) => best[id]));
+      quest = questParts(w, best, open, pool).asked.filter(([id]) => best[id]); quest.forEach(([id]) => asked.add(id)); consider(quest);
     }
     consider(hubs); plan.first = { ...plan.hold }; // они делают детали для всего остального, поэтому материалы сначала им
     if (goal() === 'story') { // потом то, что просят открытые задания, и только потом прочие постройки
@@ -1457,7 +1513,14 @@
       const quests = questParts(w, best, open, pool);
       for (const id of Object.keys(st)) st[id] = Math.min(st[id], Math.max(0, pool[id] || 0));
       for (const u of quests.units) { merge(u); for (const [id, n] of Object.entries(u.hard)) { plan.hard[id] = Math.max(plan.hard[id] || 0, n); plan.lack[id] = Math.max(plan.lack[id] || 0, n); } }
-      consider(quests.asked);
+      quests.asked.forEach(([id]) => asked.add(id)); consider(quests.asked);
+    }
+    for (const { m, now } of next) if (!now) for (const t of m.tasks) { // урожай для следующих заданий сюжета
+      const id = bare((t.item || [])[0] || '');
+      if (t.type === 'upgradeBuilding' && IT[id] && !seen.has(id)) {
+        for (let l = best[id] ? (best[id].level || 0) + 1 : 0; l < Math.min(t.level || 1, top(id)); l++) sprout(inputsOf(IT[id].upgrades[l].materials)); // у стоящей ближайший уровень посчитает общий список ниже
+      }
+      if (t.type === 'cook' && needs().recipe[id]) sprout(Object.fromEntries(Object.entries(inputsOf(needs().recipe[id].ingridients)).map(([x, n]) => [x, n * (t.count || 1)])));
     }
     consider(rest);
     if (zombie && IT[HUMAN]) {
@@ -1599,7 +1662,7 @@
         if ((way.o.loc || 'main') !== place) continue; // мастерская на другом острове
         const need = { ...way.from }, coins = need.COINS || 0;
         delete need.COINS;
-        for (let left = n; left > 0 && coins <= budget && Object.entries(need).every(([i, k]) => (own[i] || 0) >= k && (have[i] || 0) - (held[i] || 0) - (quest ? storyPlan().first[i] || 0 : 0) >= k); left -= way.n) {
+        for (let left = n; left > 0 && coins <= budget - (coins && !quest && !unit.asked ? storyPlan().due : 0) && Object.entries(need).every(([i, k]) => (own[i] || 0) >= k && (have[i] || 0) - (held[i] || 0) - (quest ? storyPlan().first[i] || 0 : 0) >= k); left -= way.n) {
           for (const [i, k] of Object.entries(need)) { have[i] -= k; own[i] -= k; mine[i] = Math.max(0, (mine[i] || 0) - k); }
           have[id] = (have[id] || 0) + way.n; own[id] = (own[id] || 0) + way.n; mine[id] = (mine[id] || 0) + way.n; budget -= coins; if (quest) byPlan[id] = (byPlan[id] || 0) + way.n;
           ev.push(item('craft', { objId: way.o.id, itemId: way.c.id }));
@@ -2300,13 +2363,14 @@
     const spare = (story() ? TILL : 0) + (!chef && !saving && wantsCook(Infinity) && allowedNow('roomSC_COOK_GRAVE') ? IT.SC_COOK_GRAVE.buyCoins : 0); // повар окупается быстрее постройки: сначала копим на него
     // одно улучшение постройки за цикл, если всё есть на складе и запас под задания цел (plan_upgrade)
     const have = Object.fromEntries(S.storageItems.map((x) => [bare(x.item), x.count])), late = hold;
+    const asks = new Set(story() ? storyPlan().focus.filter((x) => x.asked).map((x) => x.o) : []);
     const aim = story() ? storyPlan().focus.filter((x) => x.o && !x.o.loc && !Object.keys(x.lack).length).map((x) => x.o) : [], base = aim.length ? reserve(false, false) : hold; // то, что строим сейчас, берёт детали первым
     if (on('upgrade')) for (const o of [...aim, ...G.filter((x) => goal() !== 'money' && !aim.includes(x))]) { // постройки, пристани и мосты
       const hold = aim.includes(o) ? base : late, ups = (IT[bare(o.item)] || {}).upgrades || [], next = ups[o.level || 0];
       if (!next) continue;
       const need = Object.fromEntries((next.materials || []).map((m) => [bare(m.item), m.count])), coins = need.COINS || 0;
       delete need.COINS;
-      if (need.CASH || coins > budget || !Object.entries(need).every(([i, n]) => (have[i] || 0) - (hold[i] || 0) >= n)) continue;
+      if (need.CASH || coins > budget - (coins && story() && !asks.has(o) ? storyPlan().due : 0) || !Object.entries(need).every(([i, n]) => (have[i] || 0) - (hold[i] || 0) >= n)) continue;
       budget -= coins;
       buy.push(item('upgrade', { objId: o.id }));
       say('улучшаю ' + nm(o.item) + ' до ' + ((o.level || 0) + 1) + '-го уровня');
@@ -3051,7 +3115,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     const free = new Set(((IT.FREE_GIFTS || {}).freeGifts || []).filter((g) => !g.startDate && !g.endDate && !g.limit && !g.mission).map((g) => bare(g.item)));
     const have = (S.wishlist || []).map((w) => (w ? bare(w) : null)), want = [], lack = missingParts();
     for (const q of S.allMissions || []) if (!q.finished && !q.disabled) for (const t of (IT[bare(q.item)] || {}).tasks || []) if (t.type === 'applyGift' && !((q.tasks || {})[t.id] || {}).finished) want.push(...(t.item || []).map(bare));
-    want.push(...Object.entries(lack).sort((a, b) => b[1] - a[1]).map(([i]) => i));
+    want.push(...(story() ? Object.keys(lack) : Object.entries(lack).sort((a, b) => b[1] - a[1]).map(([i]) => i))); // по сюжету: в порядке строек
     // один слот под редкую деталь, которой не хватает меньше всего: друг может подарить её со своего склада
     const hard = story() ? storyPlan().hard : {};
     const parts = new Set([...Object.keys(hard).map((i) => ({ item: i })), ...G.flatMap((o) => ((IT[bare(o.item)] || {}).upgrades || []).flatMap((u) => u.materials || []))].map((m) => bare(m.item)).filter((i) => (IT[i] || {}).type === 'storage' && IT[i].gift && !free.has(i)));
@@ -3063,10 +3127,15 @@ const walk = guests().walk; // у кого не было мест или лим�
     for (const q of activeMissions()) if (never.has(bare(q.item))) for (const t of needs().missions[bare(q.item)].tasks) if (t.type === 'cook') for (const g of (needs().recipe[bare((t.item || [])[0])] || {}).ingridients || []) parts.add(bare(g.item));
     const asked = goal() === 'story' ? want.filter((i) => !free.has(i) && wishable(i) && !rare.includes(i)).slice(0, 1) : []; // «Прими 100 чеснока»: друг может подарить его только со своего склада
     const best = [...[...new Set(want)].filter((x) => free.has(x)).slice(0, have.length - rare.length - asked.length), ...asked, ...rare], todo = best.filter((x) => !have.includes(x));
-    const slots = have.map((w, i) => [w, i]).filter(([w]) => !w || ((free.has(w) || parts.has(w)) && !best.includes(w))).sort((a, b) => !!a[0] - !!b[0]).map(([, i]) => i);
+    const mine = new Set(store.get('wishes.' + user, [])); // что ставили сами: постройку уже могли достроить или отложить, а желание держало бы место вечно
+    const slots = have.map((w, i) => [w, i]).filter(([w]) => !w || ((free.has(w) || parts.has(w) || mine.has(w)) && !best.includes(w))).sort((a, b) => !!a[0] - !!b[0]).map(([, i]) => i);
+    // «Сюжет»: места заняты тем, чего не просят ни стройки, ни задания, а подаркам для них встать некуда. Уступает столько мест, сколько нужно.
+    const need = todo.filter((x) => free.has(x)).length;
+    if (goal() === 'story') slots.push(...have.map((w, i) => [w, i]).filter(([w, i]) => w && !want.includes(w) && !slots.includes(i)).slice(0, Math.max(0, need - slots.length)).map(([, i]) => i));
     const ev = todo.slice(0, slots.length).map((itemId, k) => ({ type: 'wishlist', action: 'add', itemId, index: slots[k] }));
     if (!ev.length) return 0;
     await act(ev);
+    keep('wishes', [...new Set([...have.filter((w) => mine.has(w)), ...ev.map((e) => e.itemId)])]);
     await restart();
     say('в желания: ' + ev.map((e) => nm(e.itemId)).join(', '));
     return ev.length;
