@@ -2606,7 +2606,38 @@ def test_story_digs_out_and_buries_only_neighbour_bots(web, goal, times):
     launch(page)
     wait_state(page, "s.cycles === 1 && s.nextAt")
     assert [e["user"] for e in site.did("digOut")] == ["1.103.b1", "1.103.b2"][:times]
-    assert [(e["user"], e["slot"]) for e in site.did("bury")] == [("1.103.b1", 1), ("1.103.b2", 2)][:times]  # fmt: skip
+    assert [(e["user"], e["slot"]) for e in site.did("bury")] == [("1.103.b4", 1), ("1.103.b5", 2)][:times]  # fmt: skip
+    assert all(x["user"] for x in site.bury_slots)  # ни одного мозга не потеряно
+
+
+def test_story_never_buries_a_neighbour_dug_out_five_minutes_ago(web):
+    _, quest = doing(("digOut", None, 40))  # больше, чем соседей
+    browser = web(with_items(quest))
+    site = browser.site
+    site.missions, site.extra = [OPEN], {"wishlist": [None] * 5}
+    site.bury_slots = [{"enabled": True, "user": f"1.103.b{n}"} for n in range(1, 5)]
+    page = browser.open(**{"autozf.settings": {"careful": False, "goal": "story"}, "autozf.guests.1.103.777": busy_day()})  # fmt: skip
+    launch(page)
+    for n in range(1, 4):
+        wait_state(page, f"s.cycles === {n} && s.nextAt")
+        page.reload()
+    wait_state(page, "s.cycles === 4 && s.nextAt")
+    assert len(site.did("digOut")) == 6  # отдохнувших было шестеро, дальше ждём
+    assert "SERVER_TOO_FAST_BURY" not in " ".join(log_of(page))
+    assert all(x["user"] for x in site.bury_slots)
+
+
+def test_neighbour_refused_by_the_server_is_replaced_by_another(web):
+    browser = web()
+    site = browser.site
+    site.bury_slots = [{"enabled": True, "user": None}]
+    site.dug_out["1.103.b1"] = time.time()  # откопался сам, скрипт об этом не знает
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    page.reload()
+    wait_state(page, "s.cycles === 2 && s.nextAt")
+    assert [e["user"] for e in site.did("bury")] == ["1.103.b1", "1.103.b2"]
 
 
 def test_story_refuses_free_gifts_only_as_many_as_asked(web):
@@ -4545,3 +4576,10 @@ def test_hunt_trusts_the_server_about_the_trap_limit(web):
     source = with_items(*hunt_items(), *fest_items())
     site, page = hunt(web, (31, 32, 33), source, fest=fest_hunt(), refusing={"trap": "SERVER_FRIEND_TRANSFORM_LIMIT_REACHED"})  # fmt: skip
     assert len(site.did("remoteFriendTransform")) == 1 and hunt_sum(page)["trap"] == 0
+
+
+def test_hunt_names_the_sweeper_who_guards_the_traps(web):
+    source = with_items(*hunt_items(), *fest_items())
+    site, page = hunt(web, (31,), source, fest=fest_hunt(), refusing={"trap": "SWEEPER_GUARD_SERVER"})  # fmt: skip
+    assert site.did("remoteFriendTransform") and hunt_sum(page)["trap"] == 0
+    assert "ловушки охраняет Дворник" in hunt_log(page, "Друг31")

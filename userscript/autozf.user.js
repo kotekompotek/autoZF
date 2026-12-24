@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.26.0
+// @version      1.26.1
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.26.0';
+  const VERSION = '1.26.1';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -2121,6 +2121,7 @@
       await goTo(user); await restart();
     }
   }
+  const BURY_REST = 315e3; // живой замер 24.12.2026: через 295 с сервер ещё отказал, через 306 с принял
   async function field() { // своя ферма: всё, что включено в настройках
     await restart();
     if (on('digger')) await friendIds(); // покупка требует 30 друзей
@@ -2138,13 +2139,22 @@
     if (on('crops')) for (const o of route(G.filter((x) => T(x) === 'fruitTree' && x.jobFinishTime <= t))) reap.push(item('pick', { objId: o.id })); // своё плодовое дерево: один плод за раз
     if (on('workers')) for (const o of route(G.filter(fromTree))) ev.push(item('pick', { objId: o.id })); // сундуки от срубленных деревьев и камней
     // закопать соседей-ботов в свободные слоты: каждый даёт мозг (настоящих игроков не трогаем)
-    const buried = new Set((S.burySlots || []).map((x) => x.user).filter(Boolean)), bots = Array.from({ length: 10 }, (_, i) => FV.channelid + '.' + FV.siteid + '.b' + (i + 1)).filter((u) => !buried.has(u));
-    if (on('bury')) (S.burySlots || []).forEach((x, slot) => { if (x.enabled && !x.user && bots.length) ev.push({ type: 'bury', action: 'bury', user: bots.shift(), slot }); });
-    if (on('bury') && goal() === 'story' && (S.playerStatus || {}).canBury !== false) { // места заняты своими же соседями-ботами: откапываем и закапываем снова
+    // Откопанного соседа сервер пять минут не даёт закопать снова (SERVER_TOO_FAST_BURY), поэтому на его место идёт другой
+    const buried = new Set((S.burySlots || []).map((x) => x.user).filter(Boolean)), was = store.get('bury.' + user, {}), rest = Object.fromEntries(Object.entries(was.rest || {}).filter(([, until]) => until > t)), sentNow = {};
+    for (const [u, at] of Object.entries(was.sent || {})) if (!buried.has(u) && at + BURY_REST > t) rest[u] = Math.max(rest[u] || 0, at + BURY_REST); // прошлый раз не лёг: сервер отказал
+    const bots = Array.from({ length: 10 }, (_, i) => FV.channelid + '.' + FV.siteid + '.b' + (i + 1)).filter((u) => !buried.has(u) && !rest[u]);
+    const bury = (slot) => { const u = bots.shift(); sentNow[u] = t; ev.push({ type: 'bury', action: 'bury', user: u, slot }); };
+    if (on('bury')) (S.burySlots || []).forEach((x, slot) => { if (x.enabled && !x.user && bots.length) bury(slot); });
+    if (on('bury') && goal() === 'story' && (S.playerStatus || {}).canBury !== false) { // места заняты своими же соседями-ботами: меняем их на отдохнувших
       const mine = (S.burySlots || []).map((x, slot) => ({ ...x, slot })).filter((x) => /\.b\d+$/.test(x.user || '')), n = Math.max(0, ...plotQuests().flatMap(undone).filter((x) => ['bury', 'digOut'].includes(x.t.type)).map((x) => x.left));
-      for (const x of mine.slice(0, n)) ev.push({ type: 'bury', action: 'digOut', user: x.user, slot: -1 }, { type: 'bury', action: 'bury', user: x.user, slot: x.slot });
-      if (n && mine.length) say('откапываю и закапываю соседей для задания: ' + Math.min(n, mine.length));
+      let swapped = 0;
+      for (const x of mine.slice(0, n)) {
+        if (!bots.length) break; // сменить некем: пустое место отняло бы мозг у рабочих
+        ev.push({ type: 'bury', action: 'digOut', user: x.user, slot: -1 }); rest[x.user] = t + BURY_REST; bury(x.slot); swapped++;
+      }
+      if (swapped) say('откапываю соседей и закапываю других для задания: ' + swapped);
     }
+    if (on('bury')) keep('bury', { rest, sent: sentNow });
     await placeWorkers();
     const desk = brainDesk(), kitchen = on('cook') ? cooks().filter((e) => e.action !== 'start' || desk.take(G.find((o) => o.id === e.objId))) : []; // повару мозг нужнее: он зарабатывает больше
     const busy = new Set(G.map((o) => o.target && o.target.id).filter(Boolean));
@@ -2707,7 +2717,7 @@
   }
   function tourNews(all, seen, [ok, n], dry) { // в общий журнал — без ников: он уходит в отчёты
     const by = tourLog().by, left = all.filter((u) => !by[u]).length, why = new Map();
-    for (const u of all) for (const [name, text] of [...new Map(obstacles(u).map(([a, b]) => [a + ': ' + b, [a, b]])).values()]) { const k = name + ': ' + text.replace(/, ещё \d+ отправлено/, ''); why.set(k, (why.get(k) || 0) + 1); }
+    for (const u of all) for (const [name, text] of [...new Map(obstacles(u).map(([a, b]) => [a + ': ' + b, [a, b]])).values()]) { const k = name + ': ' + text.replace(/, ещё \d+ отправлено/, ', остальные отправлены, но ещё не подтверждены'); why.set(k, (why.get(k) || 0) + 1); }
     if (seen) say('ивентовые постройки: обошёл друзей ' + seen + (left ? ', осталось ' + left : '') + (n ? ', сервер засчитал ' + ok + ' из ' + n : ', новых подарков нет'));
     const text = (dry ? 'обход остановлен, свободных ивентовых подарков нет: ' + [...eventKinds().map((k) => nm(k) + ' — ' + whyNot(k)), room.cone() > 0 ? '' : 'сбор с Чудо-ели — ' + cones().length + ' из ' + FEST.trees].filter(Boolean).join('; ') + '. Продолжу в следующий обход. ' : '')
       + (why.size ? 'пропущено: ' + [...why].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, c]) => k + ' (друзей: ' + c + ')').join('; ') : '');
@@ -3319,7 +3329,7 @@ const walk = guests().walk; // у кого не было мест или лим�
       if (!x) continue;
       if (x.id !== undefined && sent.has(x.id)) row = rowOf.get(sent.get(x.id)) || null;
       if (!row) continue;
-      if (x.type === 'alert' && typeof x.msg === 'string') row.srv = /^SERVER_[A-Z_]+$/.test(x.msg) ? x.msg : 'неизвестный';
+      if (x.type === 'alert' && typeof x.msg === 'string') row.srv = /^(SERVER_[A-Z_]+|SWEEPER_GUARD_SERVER)$/.test(x.msg) ? x.msg : 'неизвестный';
       if (x.type === 'pickup' && x.action === 'add') row.got = lootText(x.pickups || []);
     }
     const seen = new Set(sent.values());
@@ -3328,6 +3338,7 @@ const walk = guests().walk; // у кого не было мест или лим�
       if (r.res !== 'sent') continue;
       if (e.action === 'remoteMonsterPit' && r.srv === 'SERVER_MONSTER_PIT_DIG_OK') r.res = 'ok';
       if (e.action === 'remoteFriendTransform' && r.srv === 'SERVER_FRIEND_TRANSFORM_LIMIT_REACHED') trapsOver = mskDay();
+      if (r.srv === 'SWEEPER_GUARD_SERVER') { r.res = 'skip'; r.why = 'ловушки охраняет Дворник'; continue; } // гостю это заранее не видно
       if (e.action !== 'pick' && e.action !== 'remoteFriendTransform') continue;
       if (r.srv === 'SERVER_PICKUPBOX_STOLEN') { r.res = 'gone'; r.why = 'уже забрал другой игрок'; } else if (r.srv === 'SERVER_PICKUPBOX_GUARDED') r.res = 'guard';
       else if (r.srv || !r.got) { r.res = 'no'; r.why = r.srv ? 'сервер отказал' : 'сервер не прислал добычу'; } else r.res = 'ok';
