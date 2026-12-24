@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.25.1
+// @version      1.26.0
 // @description  Загрузчик autoZF: Tampermonkey сам скачивает свежую версию скрипта для «Зомби Фермы».
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png

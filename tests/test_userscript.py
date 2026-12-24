@@ -141,6 +141,8 @@ def web(chromium):
         if fast:
             assert "const PACE = 500;" in source
             source = source.replace("const PACE = 500;", "const PACE = 5;")
+            assert "const CALM_PACE = 1000;" in source
+            source = source.replace("const CALM_PACE = 1000;", "const CALM_PACE = 0;")
             assert "const SPEED = { real: 1, x2: 0.5 };" in source
             source = source.replace("{ real: 1, x2: 0.5 }", "{ real: 1e-4, x2: 1e-5 }")
             source = source.replace("const PACK_TIME = 20000;", "const PACK_TIME = 400;")
@@ -499,7 +501,10 @@ SPEEDS = "const SPEED = { real: 1, x2: 0.5 };"
 def timed(web, tenth, settings):
     """Запустить на десятой доле игрового времени и записать запросы: [время, [действия]]."""
     browser = web(
-        SOURCE.replace(SPEEDS, tenth).replace("const PACE = 500;", "const PACE = 5;"), False
+        SOURCE.replace(SPEEDS, tenth)
+        .replace("PACE = 500;", "PACE = 5;")
+        .replace("PACE = 1000;", "PACE = 5;"),
+        False,
     )
     stored = {"autozf.settings": settings, "autozf.guests.1.103.777": busy_day()}
     page = browser.open("/about", **stored)
@@ -513,7 +518,10 @@ def timed(web, tenth, settings):
     return page
 
 
-@pytest.mark.parametrize("settings, part", [({}, 0.1), ({"speed": "x2"}, 0.05)])
+@pytest.mark.parametrize(
+    "settings, part",
+    [({}, 0.1), ({"careful": False}, 0.1), ({"careful": False, "speed": "x2"}, 0.05)],
+)
 def test_actions_last_as_long_as_in_the_game(web, settings, part):
     page = timed(web, "const SPEED = { real: 0.1, x2: 0.05 };", settings)
     page.wait_for_function("[1, 2].every((n) => sent.some(([, a]) => a.includes(`dig${n}`)))")
@@ -528,7 +536,7 @@ def test_actions_last_as_long_as_in_the_game(web, settings, part):
 
 
 def test_turbo_is_dangerous_and_off_until_chosen(web):
-    page = web().open()
+    page = web().open(**{"autozf.settings": {"careful": False}})
     page.locator(".pill").click()
     tab(page, "Что делать")
     speed, turbo = page.locator("select[name=speed]"), page.locator("input[name=turbo]")
@@ -544,7 +552,7 @@ def test_turbo_is_dangerous_and_off_until_chosen(web):
 
 
 def test_turbo_sends_actions_together(web):
-    page = timed(web, SPEEDS, {"turbo": True})
+    page = timed(web, SPEEDS, {"careful": False, "turbo": True})
     page.wait_for_function("[1, 2].every((n) => sent.some(([, a]) => a.includes(`dig${n}`)))")
     assert ["pick1", "dig1", "pick2", "dig2"] in [names for _, names in page.evaluate("sent")]
 
@@ -848,7 +856,7 @@ def test_saves_coins_for_the_trader_and_buys_him(web):
     mode = state(page)["mode"]
     assert mode["name"] == "coins" and "Торговец" in mode["why"]
     assert not [e for e in site.did("buy") if e["itemId"] not in ("P_1", "GROUND", "WG")]
-    assert "Режим «Монеты»" in page.locator(".panel .mode").inner_text()
+    assert "Режим «Монеты»" in page.locator(".panel .mode:not(.care)").inner_text()
     site.coins = 60000
     page.reload()
     wait_state(page, "s.cycles === 2 && s.nextAt")
@@ -1012,7 +1020,16 @@ def test_preset_for_knocking_only(web):
     tab(page, "Что делать")
     page.locator("[data-preset=knock]").click()
     on = page.locator(".panel input[type=checkbox]:checked").evaluate_all("l => l.map(e => e.name)")
-    assert set(on) == {"takeGifts", "host", "answer", "visits", "treats", "festive", "besedka"}
+    assert set(on) == {
+        "careful",
+        "takeGifts",
+        "host",
+        "answer",
+        "visits",
+        "treats",
+        "festive",
+        "besedka",
+    }
     tab(page, "Главная")
     page.locator(".panel .big").click()
     wait_state(page, "s.cycles === 1 && s.nextAt")
@@ -1028,7 +1045,7 @@ def test_clear_all_and_take_it_back(web):
     page = web().open(**{"autozf.settings": {"giftMsg": "Привет", "invite": True}})
     page.locator(".pill").click()
     tab(page, "Что делать")
-    checked = page.locator(".panel input[type=checkbox]:checked")
+    checked = page.locator(".panel input[type=checkbox]:checked:not([name=careful])")
     before = checked.count()
     page.get_by_role("button", name="Снять все").click()
     assert checked.count() == 0
@@ -1156,7 +1173,7 @@ def test_never_pays_to_skip_and_stops_if_cash_drops(web):
     browser.site.thief = True
     page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
     launch(page)
-    wait_state(page, "!s.active && s.log.some((l) => l.text.startsWith('Зомбаксов стало меньше'))")
+    wait_state(page, "!s.active && s.log.some((l) => l.text.includes('Зомбаксов стало меньше'))")
     assert page.evaluate("localStorage['autozf.on']") == "false"
 
 
@@ -1378,6 +1395,7 @@ def test_important_news_go_out_soon_and_silence_sends_nothing(web):
     browser = web(quick_beat())
     page = browser.open(**{
         "autozf.share": True, "autozf.shareTerms": 3, "autozf.guests.1.103.777": busy_day(),
+        "autozf.settings": {"careful": False},
     })  # fmt: skip
     launch(page)
     wait_state(page, "s.cycles === 1 && s.nextAt")
@@ -1623,16 +1641,23 @@ def test_crops_are_sold_one_by_one_when_the_lot_pays_less(web, case):
     assert not site.did("craft") and sold(site) == {"S_1": 7}
 
 
-def test_server_refusals_are_written_to_the_journal(web):
+@pytest.mark.parametrize("careful, tries", [(True, 1), (False, 3)])
+def test_server_refusals_are_written_to_the_journal(web, careful, tries):
     browser = web()
     browser.site.bury_slots = [{"enabled": True, "user": None} for _ in range(3)]
     browser.site.bury_refusal = "SERVER_TOO_FAST_BURY"
-    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    stored = {"autozf.settings": {"careful": careful}, "autozf.guests.1.103.777": busy_day()}
+    page = browser.open(**stored)
     launch(page)
     wait_state(page, "s.cycles === 1 && s.nextAt")
-    assert [e["user"] for e in browser.site.did("bury")] == ["1.103.b1", "1.103.b2", "1.103.b3"]
-    lines = [line["text"] for line in state(page)["log"] if "отказал" in line["text"]]
-    assert lines == ["сервер отказал: SERVER_TOO_FAST_BURY (3)"]
+    assert [e["user"] for e in browser.site.did("bury")] == [
+        f"1.103.b{n}" for n in range(1, tries + 1)
+    ]
+    lines = [line["text"] for line in state(page)["log"] if "сервер отказал" in line["text"]]
+    assert lines[-1] == "сервер отказал: SERVER_TOO_FAST_BURY" + (" (3)" if tries > 1 else "")
+    assert len(lines) == (
+        2 if careful else 1
+    )  # аккуратный режим ещё объясняет, почему не повторяет
 
 
 def test_worker_pairs_are_sent_to_work(web):
@@ -3177,7 +3202,7 @@ def test_other_goal_does_not_inherit_the_day_long_wait(web):
     page.locator(".panel").get_by_label("Цель", exact=True).select_option("helper")
     wait_state(page, "s.cycles === 2 && s.nextAt")
     assert (
-        page.evaluate("JSON.parse(localStorage['autozf.state']).nextAt - Date.now()") <= 15.1 * 60e3
+        page.evaluate("JSON.parse(localStorage['autozf.state']).nextAt - Date.now()") <= 60.1 * 60e3
     )
     assert not page.get_by_role("button", name="Обойти сейчас").is_visible()
 
@@ -3421,7 +3446,7 @@ def test_friend_requests_are_slow_and_never_repeated(web):
 
 def test_friend_request_pace_follows_the_setting(web):
     browser = web()
-    stored = {"autozf.settings": {"invite": True, "invitePace": 15}}
+    stored = {"autozf.settings": {"careful": False, "invite": True, "invitePace": 15}}
     page = browser.open(**stored, **{"autozf.guests.1.103.777": busy_day()})
     started = time.monotonic()
     launch(page)
@@ -3772,6 +3797,7 @@ def hunt_items():
 BOTS = [f"1.103.b{n}" for n in range(1, 11)] + ["[BOT]friend2", "[BOT]friend1"]
 VISITOR = {"gameState", "getInfo", "pick", "remoteDig", "remoteNewYear"}
 VISITOR |= {"remoteFertilizeFruitTree", "remoteMonsterPit"}
+VISITOR |= {"remoteValentineCollect", "remoteThanksgiving", "remoteFriendTransform"}
 
 
 def hunt(web, friends=(31,), source=None, run=True, saved=None, **site):
@@ -3968,7 +3994,11 @@ def test_hunt_journal_has_names_and_the_common_log_has_none(web):
     assert "Копка, " in text and "Лопаты: осталось здесь " in text
     common = " ".join(line["text"] for line in state(page)["log"])
     assert "Посещено персонажей: 12 из 12" in common
-    assert "Друг31" not in common and "Чудо" not in common and "1.103." not in common
+    assert (
+        "Друг31" not in common
+        and "Чудо" not in common.replace("Чудо-ел", "")
+        and "1.103." not in common
+    )
 
 
 def test_hunt_goes_once_a_day_and_does_not_share_the_date_with_guests(web):
@@ -4013,3 +4043,500 @@ def test_priced_chest_is_not_opened_in_the_usual_game(web):
     launch(page)
     wait_state(page, "s.cycles === 1 && s.nextAt")
     assert "1.103.31" in site.opened and 61 not in [e.get("objId") for e in site.did("pick")]
+
+
+# Максимально аккуратный режим
+
+
+CAREFUL = "Максимально аккуратный режим"
+QUIET = {"autozf.guests.1.103.777": busy_day()}  # у друзей сегодня уже были: круг короткий
+
+
+def log_of(page):
+    return [line["text"] for line in state(page)["log"]]
+
+
+def saved(page, key):
+    return page.evaluate(f"JSON.parse(localStorage.getItem('autozf.{key}'))")
+
+
+def calls(site):
+    """Сколько запросов ушло в игру и на страницы сайта. Невидимая страница версии и свои заходы не в счёт."""
+    return len([p for p in site.paths if p not in ("/about", "/plain", "/")])
+
+
+def stays_silent(page, site, ms=1500):
+    before = calls(site)
+    page.wait_for_timeout(ms)
+    assert calls(site) == before
+
+
+def watch(page, slow=60):
+    """Записать начало и конец каждого запроса страницы вместе с телом ответа."""
+    page.add_init_script(WATCH.replace("SLOW", str(slow)))
+    page.reload()
+
+
+WATCH = """
+  const plain = fetch;
+  window.fetch = async (url, o) => {
+    const at = Date.now(), r = await plain(url, o), body = await r.arrayBuffer();
+    await new Promise((done) => setTimeout(done, SLOW));
+    const list = JSON.parse(localStorage.getItem('spans') || '[]');
+    const d = o && o.body ? JSON.parse(new URLSearchParams(o.body).get('data') || '{}') : {};
+    list.push([at, Date.now(), String(url), (d.events || []).map((e) => e.action)]);
+    localStorage.setItem('spans', JSON.stringify(list));
+    const copy = new Response(body, { status: r.status, headers: r.headers });
+    Object.defineProperty(copy, 'url', { value: r.url });
+    Object.defineProperty(copy, 'redirected', { value: r.redirected });
+    return copy;
+  };
+"""
+
+
+def spans(page):
+    return sorted(page.evaluate("JSON.parse(localStorage.getItem('spans') || '[]')"))
+
+
+def test_careful_is_on_for_everyone_and_survives_a_restart(web):
+    for stored in ({"autozf.settings": {"turbo": True, "speed": "x2"}}, {}):  # давний игрок, новый
+        browser = web()
+        page = browser.open(allowed=bool(stored), **stored)
+        page.locator(".pill").click()
+        home = page.locator(".panel .home")
+        assert f"{CAREFUL}: включён" in home.inner_text()
+        tab(page, "Что делать")
+        careful, turbo = page.locator("input[name=careful]"), page.locator("input[name=turbo]")
+        speed = page.locator("select[name=speed]")
+        assert careful.is_checked() and not turbo.is_checked() and speed.input_value() == "real"
+        assert turbo.is_disabled() and speed.is_disabled()
+        text = page.locator("label", has=careful).inner_text()
+        assert CAREFUL in text and (
+            "При включении бот работает с пониженной интенсивностью, без турборежима, параллельных "
+            "игровых действий и чрезмерной нагрузки на игровой сервер. Приоритет — безопасность "
+            "аккаунта, а не скорость выполнения задач."
+        ) in re.sub(r"\s+", " ", text)
+        careful.uncheck()
+        assert turbo.is_enabled() and speed.is_enabled()
+        turbo.check()
+        page.reload()
+        page.locator(".pill").click()
+        assert f"{CAREFUL}: выключен" in home.inner_text() and "«Турбо»" in home.inner_text()
+        tab(page, "Что делать")
+        assert not careful.is_checked() and turbo.is_checked()
+        careful.check()  # ускорения снимаются сами и не возвращаются
+        assert not turbo.is_checked() and turbo.is_disabled()
+        assert "turbo" not in saved(page, "settings")
+        page.locator("[data-preset=farm]").click()  # набор говорит, что делать, а не как быстро
+        assert careful.is_checked()
+        page.reload()
+        page.locator(".pill").click()
+        tab(page, "Что делать")
+        assert careful.is_checked() and not turbo.is_checked()
+
+
+@pytest.mark.parametrize("fast", [{"turbo": True}, {"speed": "x2"}, {"turbo": True, "speed": "x2"}])
+def test_careful_ignores_saved_speedups(web, fast):
+    page = timed(web, "const SPEED = { real: 0.1, x2: 0.001 };", fast)
+    page.wait_for_function("[1, 2].every((n) => sent.some(([, a]) => a.includes(`dig${n}`)))")
+    sent = page.evaluate("sent")
+    assert all(len(names) <= 1 for _, names in sent)
+    at = {name: when for when, names in sent for name in names}
+    assert at["dig1"] - at["pick1"] >= 145
+    assert any("ускорение выключено" in line for line in log_of(page))
+    assert not {"turbo", "speed"} & set(saved(page, "settings"))
+
+
+def test_careful_pause_starts_after_the_answer(web):
+    source = SOURCE.replace(SPEEDS, "const SPEED = { real: 1e-4, x2: 1e-5 };")
+    source = source.replace("const CALM_PACE = 1000;", "const CALM_PACE = 200;")
+    browser = web(source, False)
+    page = browser.open("/about", **QUIET)
+    watch(page)
+    launch(page)
+    page.wait_for_function("JSON.parse(localStorage.getItem('spans') || '[]').length > 12")
+    list1 = spans(page)
+    assert min(b[0] - a[1] for a, b in pairwise(list1)) >= 190
+
+
+def test_careful_real_pause_is_a_second(web):
+    browser = web(fast=False)
+    page = browser.open("/about", **QUIET)
+    watch(page)
+    launch(page)
+    page.wait_for_function("JSON.parse(localStorage.getItem('spans') || '[]').length > 5")
+    assert min(b[0] - a[1] for a, b in pairwise(spans(page))) >= 980
+
+
+def search_beside(browser, page):
+    """Долгий поиск игрока в соседней вкладке, и во время него запуск бота в этой."""
+    browser.site.people = [LEV] * 20  # десять страниц
+    second = browser.open("/wiki")
+    watch(second)
+    second.locator(".pill").click()
+    tab(second, "Коллекции")
+    page.bring_to_front()
+    page.locator(".pill").click()
+    find_player(second)
+    page.locator(".panel .big").click()
+
+
+@pytest.mark.parametrize("careful", [True, False])
+def test_requests_never_overlap_even_from_two_tabs(web, careful):
+    """Ферма, заявки в друзья и поиск игроков из соседней вкладки идут через одну очередь."""
+    browser = web()
+    stored = {"careful": careful, "invite": True, "invitePace": 15}
+    page = browser.open("/about", **{"autozf.settings": stored})
+    watch(page, 5)
+    search_beside(browser, page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    list1 = spans(page)
+    kinds = ["search" if "q=Lev" in x[2] else "bot" for x in list1]
+    assert len(list1) > 40 and "bot" in kinds[: len(kinds) - kinds[::-1].index("search")]
+    assert all(b[0] >= a[1] - 1 for a, b in pairwise(list1))
+
+
+def test_careful_friends_wait_for_the_end_of_the_round(web):
+    """Круг здесь длится дольше пяти секунд: столько поток заявок ждёт, пока откроется игра."""
+    browser = web()
+    chosen = {"goal": "treasure", "invite": True, "accept": False}
+    page = browser.open("/about", **{"autozf.settings": chosen})
+    watch(page, 170)
+    launch(page)
+    page.wait_for_function(
+        "JSON.parse(localStorage.getItem('spans') || '[]').some((x) => x[2].endsWith('/add'))",
+        timeout=40_000,
+    )
+    list1 = spans(page)
+    games = [x for x in list1 if x[2].endswith("/zombiesp/go")]
+    first = next(x for x in list1 if x[2].startswith("/players"))
+    assert games[-1][0] - games[0][0] > 6000
+    assert first[0] > games[-1][1] and state(page)["cycles"] == 1
+    left = saved(page, "friendNext") - page.evaluate("Date.now()")
+    assert left > 5000  # не чаще восьми в минуту
+
+
+@pytest.mark.parametrize("careful, least, most", [(True, 15, 15), (False, 1, 2)])
+def test_careful_round_is_not_sooner_than_in_fifteen_minutes(web, careful, least, most):
+    browser = web()
+    site = browser.site
+    site.objects.append(site.obj(90, "P_1", 44, 0, jobFinishTime=120_000))  # созреет через 2 минуты
+    page = browser.open(**{"autozf.settings": {"careful": careful, "goal": "helper"}} | QUIET)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    left = (state(page)["nextAt"] - page.evaluate("Date.now()")) / 60e3
+    assert least - 0.1 < left <= most + 0.1
+    if careful:
+        assert any("круги идут не чаще раза в 15 минут" in line for line in log_of(page))
+
+
+@pytest.mark.parametrize("goal", GOAL_NAMES)
+def test_careful_works_in_every_goal(web, goal):
+    source = with_items(*hunt_items(), *crew_items())
+    _, page = hunt(web, (31, 32), source, run=False)
+    page.evaluate(
+        "(goal) => localStorage.setItem('autozf.settings', JSON.stringify({ goal, turbo: true }))",
+        goal,
+    )
+    watch(page, 1)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert any(line.startswith(f"{CAREFUL}: ВКЛЮЧЁН") for line in log_of(page))
+    list1 = spans(page)
+    # одно действие в запросе; вместе только то, что и в игре принимают одной кнопкой
+    together = {"applyGift", "applyNewYearGift", "trick"}
+    assert all(len([a for a in x[3] if a != "pick"]) <= 1 or set(x[3]) <= together for x in list1)
+    assert all(b[0] >= a[1] - 1 for a, b in pairwise(list1))
+    left = state(page)["nextAt"] - page.evaluate("Date.now()")
+    assert left > 14 * 60e3
+
+
+def test_careful_off_is_the_former_mode(web):
+    browser = web()
+    page = browser.open(**{"autozf.settings": {"careful": False}} | QUIET)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert any(f"{CAREFUL}: ВЫКЛЮЧЕН, скорость: реалистичная" in line for line in log_of(page))
+    assert state(page)["nextAt"] - page.evaluate("Date.now()") <= 15 * 60e3
+
+
+def reply(**fields):
+    return lambda url, data: {"json": {"cmd": "EVT", "id": "1", **fields}} if data else None
+
+
+def status(code, body="", **headers):
+    return lambda url, data: {"status": code, "body": body, "headers": headers} if data else None
+
+
+ALARMS = {
+    "too many requests": (status(429, **{"Retry-After": "600"}), "код 429) и просит подождать 10 мин"),
+    "forbidden": (status(403), "код 403"),
+    "captcha": (status(200, '<div class="g-recaptcha"></div>'), "вы не робот"),
+    "captcha behind an error": (status(503, "<script src=/challenge-platform/x></script>"), "вы не робот"),
+    "ban event": (reply(events=[{"type": "user", "action": "ban", "msg": "до 1 января"}]), "аккаунт заблокирован: «до 1 января»"),
+    "banned": (reply(state={"banned": True}), "аккаунт заблокирован"),
+    "ban message": (reply(state={"banMsg": "за бота"}), "аккаунт заблокирован: «за бота»"),
+    "redirect": ((lambda url, data: {"json": {"cmd": "REDIRECT"}} if data else None), "по другому адресу"),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("careful", [True, False])
+@pytest.mark.parametrize("alarm", ALARMS)
+def test_serious_warning_stops_everything_until_the_player_decides(web, alarm, careful):
+    answer, text = ALARMS[alarm]
+    browser = web()
+    site = browser.site
+    site.failing = answer
+    page = browser.open(
+        "/about", **{"autozf.settings": {"careful": careful, "invite": True}} | QUIET
+    )
+    launch(page)
+    page.wait_for_function("!!JSON.parse(localStorage.getItem('autozf.halt'))")
+    wait_state(page, "!s.active")
+    assert saved(page, "on") is False and text in saved(page, "halt")["why"]
+    assert len([p for p in site.paths if p == "/zombiesp/go"]) == 1  # повторов нет
+    stays_silent(page, site)
+    page.reload()  # перезагрузка ничего не снимает
+    page.locator(".pill", has_text="нужно внимание").click()
+    note = page.locator(".panel .note:not(.rules)")
+    assert text in note.inner_text() and "нажмёте «Запустить»" in note.inner_text()
+    assert "Остановлен для безопасности" in page.locator(".panel h2").inner_text()
+    assert page.title().startswith("⚠ autoZF остановлен")
+    stays_silent(page, site)
+    tab(page, "Действия")
+    page.locator(".panel").get_by_role(
+        "button", name="Один круг"
+    ).click()  # и отдельной кнопкой нельзя
+    stays_silent(page, site, 700)
+    assert len([line for line in log_of(page) if "Защита сработала" in line]) == 1
+    site.failing = None
+    page.locator(".panel .big").click()  # решение человека
+    wait_state(page, "s.cycles === 1")
+    assert saved(page, "halt") is None and not page.title().startswith("⚠")
+
+
+def test_stop_reaches_the_other_tab(web):
+    """Запрет получила вкладка с поиском игроков, а останавливается та, где идёт работа."""
+    browser = web()
+    site = browser.site
+    page = browser.open("/about", **QUIET)
+    playing = lambda: "/zombiesp/go" in site.paths
+    site.failing = lambda url, data: {"status": 403} if "q=" in url and playing() else None
+    search_beside(browser, page)
+    page.wait_for_function("!!localStorage['autozf.halt']")
+    wait_state(page, "!s.active")
+    assert saved(page, "on") is False and "код 403" in saved(page, "halt")["why"]
+    stays_silent(page, site)
+
+
+def test_ban_notice_instead_of_the_game_is_not_a_missing_login(web):
+    browser = web()
+    note = "<main><h1>Аккаунт заблокирован</h1><p>До 1 января за нарушение правил.</p></main>"
+    browser.site.failing = lambda url, data: {"content_type": "text/html; charset=utf-8", "body": note} if url.endswith("/play") else None  # fmt: skip
+    page = browser.open("/about", **QUIET)
+    launch(page)
+    page.wait_for_function("!!JSON.parse(localStorage.getItem('autozf.halt'))")
+    assert "заблокировал аккаунт" in saved(page, "halt")["why"]
+    assert "/zombiesp/go" not in browser.site.paths
+
+
+@pytest.mark.parametrize("careful, tries", [(True, 1), (False, 3)])
+def test_unknown_server_error_stops_the_bot(web, careful, tries):
+    browser = web()
+    browser.site.failing = reply(cmd="ERR", msg="SERVER_SOMETHING_NEW")
+    page = browser.open("/about", **{"autozf.settings": {"careful": careful}} | QUIET)
+    launch(page)
+    for n in range(1, tries):
+        wait_state(page, f"s.nextAt && s.log.filter((x) => x.bad).length === {n}")
+        page.get_by_role("button", name="Продолжить сейчас").click()
+    wait_state(page, "!s.active")
+    assert "SERVER_SOMETHING_NEW" in saved(page, "halt")["why"]
+    assert len([p for p in browser.site.paths if p == "/zombiesp/go"]) == tries
+
+
+def test_words_from_the_game_stop_the_careful_bot_but_stay_out_of_the_common_log(web):
+    browser = web()
+    site = browser.site
+    real = site.event
+    warning = {"type": "alert", "msg": "Вася, мы заметили автоматическую игру"}
+    site.event = lambda e: warning if e["action"] == "dig" else real(e)
+    page = browser.open("/about", **QUIET)
+    launch(page)
+    page.wait_for_function("!!localStorage['autozf.halt']")
+    wait_state(page, "!s.active")
+    assert "мы заметили автоматическую игру" in saved(page, "halt")["why"]
+    assert "Вася" not in " ".join(log_of(page)), log_of(page)
+
+
+@pytest.mark.parametrize(
+    "careful, waits, most", [(True, [5, 15, 30, 60], 5), (False, [1, 2, 3, 4], 20)]
+)
+def test_temporary_errors_wait_longer_each_time_and_then_stop(web, careful, waits, most):
+    browser = web()
+    browser.site.failing = status(502)
+    page = browser.open("/about", **{"autozf.settings": {"careful": careful}} | QUIET)
+    launch(page)
+    for n in range(1, most):
+        wait_state(page, f"s.nextAt && s.log.filter((x) => x.bad).length === {n}")
+        if n <= len(waits):
+            left = (state(page)["nextAt"] - page.evaluate("Date.now()")) / 60e3
+            assert waits[n - 1] - 0.2 < left <= waits[n - 1]
+        page.get_by_role("button", name="Продолжить сейчас").click()
+    wait_state(page, "!s.active")
+    assert f"Ошибок подряд: {most}" in saved(page, "halt")["why"]
+
+
+def test_retry_after_is_respected(web):
+    browser = web()
+    browser.site.failing = status(503, **{"Retry-After": "7200"})
+    page = browser.open("/about", **QUIET)
+    launch(page)
+    wait_state(page, "s.nextAt")
+    assert 119 * 60e3 < state(page)["nextAt"] - page.evaluate("Date.now()") <= 120 * 60e3
+
+
+def test_maintenance_is_waited_out(web):
+    browser = web()
+    browser.site.failing = lambda url, data: {"json": {"status": "maintenance"}} if data else None
+    page = browser.open("/about", **QUIET)
+    launch(page)
+    wait_state(page, "s.trouble === 'maint' && s.nextAt")
+    assert 29 * 60e3 < state(page)["nextAt"] - page.evaluate("Date.now()") <= 30 * 60e3
+    browser.site.failing = None
+    page.get_by_role("button", name="Продолжить сейчас").click()
+    wait_state(page, "s.cycles === 1 && !s.trouble")
+
+
+def test_careful_checks_the_login_three_times_only(web):
+    browser = web()
+    browser.site.logged_in = False
+    page = browser.open("/about")
+    launch(page)
+    for n in (1, 2):
+        wait_state(page, f"s.nextAt && s.log.filter((x) => x.bad).length === {n}")
+        page.get_by_role("button", name="Продолжить сейчас").click()
+    wait_state(page, "!s.active")
+    assert "Войдите сами" in saved(page, "halt")["why"]
+    assert page.locator(".panel .note a[href='/login']").is_visible()
+    assert browser.site.paths.count("/play") == 3
+
+
+def test_careful_does_not_repeat_a_refused_action(web):
+    browser = web()
+    site = browser.site
+    real = site.event
+
+    def event(e):
+        if e["action"] != "buy":
+            return real(e)
+        site.events.append(e)
+        return {"id": e["id"], "type": "alert", "msg": "SERVER_NOT_NOW"}
+
+    site.event, site.coins = event, 50_000
+    page = browser.open("/about", **QUIET)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert len(site.did("buy")) == 3
+    told = [line for line in log_of(page) if "повтор отменён" in line]
+    assert len(told) == 1 and "SERVER_NOT_NOW" in told[0]
+
+
+def test_careful_stops_giving_when_nothing_is_counted(web):
+    browser = web(with_items(*festive()))
+    site = browser.site
+    site.friends, site.stubborn = list(range(31, 91)), {"remoteTrickTreating"}
+    page = browser.open(**{"autozf.settings": {"goal": "guests"}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert len(site.did("remoteTrickTreating")) == 20
+    assert any("не засчитал ни одного" in line for line in log_of(page))
+    assert state(page)["nextAt"] - page.evaluate("Date.now()") > 23 * HOUR
+
+
+def test_careful_checks_gifts_every_twenty(web):
+    for careful, checks in ((True, 3), (False, 2)):
+        browser = web(with_items(*festive()))
+        browser.site.friends = list(range(31, 81))
+        page = browser.open(**{"autozf.settings": {"goal": "guests", "careful": careful}})
+        launch(page)
+        wait_state(page, "s.cycles === 1 && s.nextAt")
+        home = [e for e in browser.site.did("gameState") if e["user"] == "1.103.777"]
+        assert len(browser.site.packs) == 50 and len(home) == checks + 1  # и возвращение домой
+
+
+def test_careful_waits_an_hour_after_too_often(web):
+    browser = web()
+    browser.site.refuse = "Слишком часто. Подождите минуту и попробуйте снова."
+    page = browser.open("/about", **{"autozf.settings": {"invite": True, "accept": False}} | QUIET)
+    launch(page)
+    page.wait_for_function("Number(localStorage['autozf.friendNext'] || 0) - Date.now() > 3e6")
+    page.wait_for_timeout(700)
+    assert len(browser.site.posts) == 1
+
+
+def test_parcel_is_refused_while_stopped(web):
+    browser, page = collector(web)
+    find_player(page)
+    page.get_by_role("button", name="Отправить всё").wait_for()
+    page.evaluate("localStorage.setItem('autozf.halt', JSON.stringify({ t: 1, why: 'Причина.' }))")
+    before = calls(browser.site)
+    page.get_by_role("button", name="Отправить всё").click()
+    page.get_by_text("снимите остановку там").wait_for()
+    assert calls(browser.site) == before
+
+
+def fest_hunt():
+    obj = FakeSite.obj
+    return {
+        "1.103.31": [
+            obj(30, "LOVE", 20, 20, count=5),
+            obj(32, "TABLE", 24, 20, usedPlatesCount=1),
+            obj(33, "TABLE", 26, 20, usedPlatesCount=0),
+            obj(34, "ICE", 28, 20),
+            obj(35, "ICE", 30, 20, transformed=True),
+        ],
+        "1.103.32": [
+            obj(30, "LOVE", 20, 20, count=0),
+            obj(31, "CLOTH", 22, 20, usedPlatesCount=0),
+            obj(32, "TABLE", 24, 20, usedPlatesCount=2),
+            obj(34, "ICE", 28, 20),
+        ],
+        "1.103.33": [obj(30, "LOVE", 20, 20, count=5), obj(32, "TABLE", 24, 20), obj(34, "ICE", 28, 20)],
+    }  # fmt: skip
+
+
+def test_hunt_takes_cones_tables_and_traps(web):
+    source = with_items(*hunt_items(), *fest_items())
+    site, page = hunt(web, (31, 32, 33), source, fest=fest_hunt(), tables=[{"user": "1.103.33"}])
+    assert [c["user"] for c in site.cones] == ["1.103.31", "1.103.33"]
+    gifts = site.did("remoteThanksgiving")
+    assert [(e["objId"], e["itemId"]) for e in gifts] == [(32, "BOX_GIFT")]
+    assert [e["objId"] for e in site.did("remoteFriendTransform")] == [34] * 3
+    total = hunt_sum(page)
+    assert (total["cone"], total["table"], total["trap"]) == (2, 1, 3) and total["bad"] == 0
+    assert total["lim"]["cone"][1] == 300 and total["lim"]["trap"][1] == 50
+    assert total["lim"]["table"] == [2, 100]
+    text = hunt_log(page, "Друг32")
+    assert "на ней сейчас ничего нет" in text and "все места заняты" in text
+    assert "бесплатного подарка для него нет" in text
+    assert "уже сработало" in hunt_log(page, "Друг31")
+    assert not site.did("remoteTrickTreating")  # ивентовые башни остались за «Ходить в гости»
+    # всё у одного игрока за один визит
+    assert visited(site).count("1.103.31") == 1
+
+
+def test_hunt_limits_of_cones_tables_and_traps_are_separate(web):
+    source = with_items(*hunt_items(), *fest_items())
+    used = [{"user": f"x{n}", "count": 0} for n in range(300)]
+    extra = {"remoteTreasure": [], "friendsTransformCount": 49}
+    site, page = hunt(web, (31, 32, 33), source, fest=fest_hunt(), cones=used, extra=extra)
+    assert not site.did("remoteValentineCollect") and len(site.did("remoteThanksgiving")) == 2
+    assert len(site.did("remoteFriendTransform")) == 1 and len(site.opened) == 15
+    assert "сервер засчитал 300 из 300" in hunt_log(page, "Друг31")
+    assert "дневной лимит исчерпан: 50 из 50" in hunt_log(page, "Друг33")
+
+
+def test_hunt_trusts_the_server_about_the_trap_limit(web):
+    source = with_items(*hunt_items(), *fest_items())
+    site, page = hunt(web, (31, 32, 33), source, fest=fest_hunt(), refusing={"trap": "SERVER_FRIEND_TRANSFORM_LIMIT_REACHED"})  # fmt: skip
+    assert len(site.did("remoteFriendTransform")) == 1 and hunt_sum(page)["trap"] == 0
