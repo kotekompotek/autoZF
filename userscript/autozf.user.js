@@ -1447,6 +1447,10 @@
         for (const [x, n] of Object.entries(need)) if (x !== 'COINS') plan.parts[x] = (plan.parts[x] || 0) + n;
       }
     };
+    if (goal() === 'story') { // постройка, без которой не закрыть открытое задание: дефицитная деталь сначала ей, иначе её съедят узловые
+      const pool = { ...st }; for (const [id, n] of Object.entries(kept)) pool[id] = (pool[id] || 0) + n;
+      consider(questParts(w, best, open, pool).asked.filter(([id]) => best[id]));
+    }
     consider(hubs); plan.first = { ...plan.hold }; // они делают детали для всего остального, поэтому материалы сначала им
     if (goal() === 'story') { // потом то, что просят открытые задания, и только потом прочие постройки
       const pool = { ...st }; for (const [id, n] of Object.entries(kept)) pool[id] = (pool[id] || 0) + n;

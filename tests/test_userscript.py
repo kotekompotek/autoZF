@@ -2550,6 +2550,15 @@ def test_story_saves_nothing_for_a_dish_it_cannot_cook(web, cherries, tree, buil
     assert len(site.did("upgrade")) == built
 
 
+def test_story_gives_a_scarce_part_to_the_building_a_quest_asks_for(web):
+    """Краска одна: её получает дом из задания, а не узловой Маяк."""
+    rows = [building(LIGHT, needs(PAINT=1)), building(HOUSE, needs(PAINT=1)), thing("PAINT"),
+            quest_of("Q_1", ("upgradeBuilding", HOUSE, 1))]  # fmt: skip
+    objects = [(LIGHT, {"level": 0}), (HOUSE, {"level": 0})]
+    site, _ = play_goal(web, "story", *rows, objects=objects, storage={"PAINT": 1}, missions=[OPEN])
+    assert [e["objId"] for e in site.did("upgrade")] == [61]
+
+
 def test_story_never_takes_parts_kept_for_an_earlier_building(web):
     """Маяк ждёт три краски, есть одна и одну сделаем: проволока для дома эти две не забирает."""
     crafts = [{"id": "1", "level": 0, "result": "@PAINT", "materials": [{"item": "@S_1", "count": 3}]},
