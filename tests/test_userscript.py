@@ -4060,6 +4060,12 @@ def saved(page, key):
     return page.evaluate(f"JSON.parse(localStorage.getItem('autozf.{key}'))")
 
 
+def wait_halt(page):
+    """Дождаться полной остановки. Запуск сам пишет в autozf.halt null, поэтому строки в хранилище мало."""
+    page.wait_for_function("!!JSON.parse(localStorage.getItem('autozf.halt') || 'null')")
+    wait_state(page, "!s.active")
+
+
 def calls(site):
     """Сколько запросов ушло в игру и на страницы сайта. Невидимая страница версии и свои заходы не в счёт."""
     return len([p for p in site.paths if p not in ("/about", "/plain", "/")])
@@ -4172,7 +4178,7 @@ def search_beside(browser, page):
     """Долгий поиск игрока в соседней вкладке, и во время него запуск бота в этой."""
     browser.site.people = [LEV] * 20  # десять страниц
     second = browser.open("/wiki")
-    watch(second)
+    watch(second, 500)  # поиск не должен кончиться раньше, чем бот войдёт в игру
     second.locator(".pill").click()
     tab(second, "Коллекции")
     page.bring_to_front()
@@ -4291,8 +4297,7 @@ def test_serious_warning_stops_everything_until_the_player_decides(web, alarm, c
         "/about", **{"autozf.settings": {"careful": careful, "invite": True}} | QUIET
     )
     launch(page)
-    page.wait_for_function("!!JSON.parse(localStorage.getItem('autozf.halt'))")
-    wait_state(page, "!s.active")
+    wait_halt(page)
     assert saved(page, "on") is False and text in saved(page, "halt")["why"]
     assert len([p for p in site.paths if p == "/zombiesp/go"]) == 1  # повторов нет
     stays_silent(page, site)
@@ -4323,8 +4328,7 @@ def test_stop_reaches_the_other_tab(web):
     playing = lambda: "/zombiesp/go" in site.paths
     site.failing = lambda url, data: {"status": 403} if "q=" in url and playing() else None
     search_beside(browser, page)
-    page.wait_for_function("!!localStorage['autozf.halt']")
-    wait_state(page, "!s.active")
+    wait_halt(page)
     assert saved(page, "on") is False and "код 403" in saved(page, "halt")["why"]
     stays_silent(page, site)
 
@@ -4335,7 +4339,7 @@ def test_ban_notice_instead_of_the_game_is_not_a_missing_login(web):
     browser.site.failing = lambda url, data: {"content_type": "text/html; charset=utf-8", "body": note} if url.endswith("/play") else None  # fmt: skip
     page = browser.open("/about", **QUIET)
     launch(page)
-    page.wait_for_function("!!JSON.parse(localStorage.getItem('autozf.halt'))")
+    wait_halt(page)
     assert "заблокировал аккаунт" in saved(page, "halt")["why"]
     assert "/zombiesp/go" not in browser.site.paths
 
@@ -4349,7 +4353,7 @@ def test_unknown_server_error_stops_the_bot(web, careful, tries):
     for n in range(1, tries):
         wait_state(page, f"s.nextAt && s.log.filter((x) => x.bad).length === {n}")
         page.get_by_role("button", name="Продолжить сейчас").click()
-    wait_state(page, "!s.active")
+    wait_halt(page)
     assert "SERVER_SOMETHING_NEW" in saved(page, "halt")["why"]
     assert len([p for p in browser.site.paths if p == "/zombiesp/go"]) == tries
 
@@ -4362,8 +4366,7 @@ def test_words_from_the_game_stop_the_careful_bot_but_stay_out_of_the_common_log
     site.event = lambda e: warning if e["action"] == "dig" else real(e)
     page = browser.open("/about", **QUIET)
     launch(page)
-    page.wait_for_function("!!localStorage['autozf.halt']")
-    wait_state(page, "!s.active")
+    wait_halt(page)
     assert "мы заметили автоматическую игру" in saved(page, "halt")["why"]
     assert "Вася" not in " ".join(log_of(page)), log_of(page)
 
@@ -4382,7 +4385,7 @@ def test_temporary_errors_wait_longer_each_time_and_then_stop(web, careful, wait
             left = (state(page)["nextAt"] - page.evaluate("Date.now()")) / 60e3
             assert waits[n - 1] - 0.2 < left <= waits[n - 1]
         page.get_by_role("button", name="Продолжить сейчас").click()
-    wait_state(page, "!s.active")
+    wait_halt(page)
     assert f"Ошибок подряд: {most}" in saved(page, "halt")["why"]
 
 
@@ -4415,7 +4418,7 @@ def test_careful_checks_the_login_three_times_only(web):
     for n in (1, 2):
         wait_state(page, f"s.nextAt && s.log.filter((x) => x.bad).length === {n}")
         page.get_by_role("button", name="Продолжить сейчас").click()
-    wait_state(page, "!s.active")
+    wait_halt(page)
     assert "Войдите сами" in saved(page, "halt")["why"]
     assert page.locator(".panel .note a[href='/login']").is_visible()
     assert browser.site.paths.count("/play") == 3
