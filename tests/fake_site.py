@@ -79,6 +79,9 @@ class FakeSite:
         self.gifts, self.levels = [], {}
         self.album, self.people = [], []  # коллекции в справочнике; кого находит поиск игроков
         self.refusing, self.silent = {}, False  # каким предметам отказ; сервер не пишет sendOk
+        self.failing = (
+            None  # (адрес, данные игры) → чем ответить вместо обычного; None: ответить как всегда
+        )
         self.lose = []  # «after»: принял, но ответ пропал; «before»: запрос не дошёл
         self.bury_slots, self.bury_refusal = [], ""  # места для соседей; чем сервер отказывает
         self.stored, self.brains, self.buffs, self.pits = (
@@ -142,6 +145,10 @@ class FakeSite:
             self.other.append(request.url)
             return route.abort()
         self.paths.append(url.path)
+        if self.failing:
+            sent = parse_qs(request.post_data or "") if url.path == "/zombiesp/go" else {}
+            if answer := self.failing(request.url, sent.get("data", [""])[0]):
+                return route.fulfill(**answer)
         if url.path.endswith("world.bin") and self.world:
             return route.fulfill(body=self.world)
         if url.path in FILES:
@@ -288,6 +295,13 @@ class FakeSite:
                 mine["count"] += 1
                 self.dug.append(self.here)
                 return [seen | loot | {"pickups": [{"type": "shovel", "remoteUser": self.here}]}]
+        if action == "remoteFriendTransform":
+            if self.refusing.get("trap"):
+                return [seen | no(self.refusing["trap"])]
+            if self.extra.get("friendsTransformCount", 0) >= 50:
+                self.paid.append(event)
+            self.extra["friendsTransformCount"] = self.extra.get("friendsTransformCount", 0) + 1
+            return [seen | loot]
         if action == "remoteMonsterPit":
             if sum(u["depth"] for u in self.pit.get("users", [])) >= 100:
                 self.paid.append(event)
