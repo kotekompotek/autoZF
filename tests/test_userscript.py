@@ -3900,8 +3900,11 @@ def test_hunt_stops_digging_after_three_surprise_refusals(web):
 
 
 def test_hunt_uses_the_spade_found_in_a_treasure(web):
-    site, _ = hunt(web, rich={"1.103.31"}, finds=["1.103.31"])
+    site, page = hunt(web, rich={"1.103.31"}, finds=["1.103.31"])
     assert site.dug.count("1.103.31") == 6
+    total = hunt_sum(page)  # кладов на один больше, чем потрачено лопат: сводка объясняет почему
+    assert total["found"] == 1 and total["klads"] == total["used"] + 1
+    assert "Лопат нашлось в кладах: 1" in page.locator(".panel .goal").inner_text()
 
 
 def test_hunt_leaves_guarded_things_and_says_so(web):
