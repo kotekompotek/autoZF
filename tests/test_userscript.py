@@ -2533,6 +2533,47 @@ def doing(*tasks, **extra):
     return {"missions": [OPEN], "coins": 90000, **extra}, quest_of("Q_1", *tasks)
 
 
+JAM = {"id": "RECIPE_J", "type": "recipe", "name": "Джем", "cookingTime": 300, "result": "@R_J",
+       "ingridients": [{"item": "@CHERRY", "count": 1}, {"item": "@S_1", "count": 2}]}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("cherries", "tree", "built"), [(0, False, 1), (0, True, 0), (9, False, 0)]
+)
+def test_story_saves_nothing_for_a_dish_it_cannot_cook(web, cherries, tree, built):
+    """Вишню не посадить: без своего дерева задание с джемом не держит чужие материалы."""
+    more, quest = doing(("cook", ["R_J"], 3))
+    rows = [building(HOUSE, needs(S_1=5)), thing("R_J"), thing("CHERRY"), JAM, quest,
+            {"id": "FT_1", "type": "fruitTree", "name": "Дерево", "objAnim": ["small"], "storageItem": "@CHERRY"}]  # fmt: skip
+    objects = [(HOUSE, {"level": 0})] + [("FT_1", {"jobFinishTime": 1e12})] * tree
+    site, _ = play_goal(web, "story", *rows, objects=objects, storage={"S_1": 6, "CHERRY": cherries}, crops=False, **more)  # fmt: skip
+    assert len(site.did("upgrade")) == built
+
+
+def test_story_frees_a_wish_made_for_a_dish_it_cannot_cook(web):
+    more, quest = doing(("cook", ["R_J"], 3))
+    browser = web(with_items(building(HOUSE, needs(CR_44=5)), thing("R_J"), thing("CHERRY", gift=True), JAM, quest))  # fmt: skip
+    site = browser.site
+    site.objects.append(site.obj(60, HOUSE, 60, 60, level=0))
+    site.missions, site.extra = more["missions"], {"wishlist": ["@CHERRY"]}
+    page = browser.open(**{"autozf.settings": {"goal": "story"}, "autozf.guests.1.103.777": busy_day()})  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt && !s.problem")
+    assert [(e["itemId"], e["index"]) for e in site.did("add") if e["type"] == "wishlist"] == [(PEACE, 0)]  # fmt: skip
+
+
+@pytest.mark.parametrize("goal", ["story", "none"])
+def test_story_sows_for_a_building_before_the_dish_for_sale(web, goal):
+    """Монет хватает: сначала долгий урожай для постройки, поварам остальное поле."""
+    reed = {"id": "REED", "type": "seed", "name": "Бамбук", "buyCoins": 10, "xp": 0, "level": 1,
+            "harvestTime": 57600, "storageItem": "@S_REED", "objAnim": ["ground"]}  # fmt: skip
+    rows = [*kitchen(), reed, thing("S_REED"), building(HOUSE, needs(S_REED=2))]
+    site, _ = play_goal(web, goal, *rows, objects=[(HOUSE, {"level": 0}), ("COOK", {})], coins=90000)  # fmt: skip
+    sown = [e["itemId"] for e in site.did("buy") if e["itemId"] in ("REED", "P_1")]
+    assert sown[:2] == (["REED"] * 2 if goal == "story" else ["P_1"] * 2)
+    assert sown.count("REED") <= 2 and "P_1" in sown
+
+
 @pytest.mark.parametrize(("goal", "count"), [("story", 3), ("none", 0)])
 def test_story_puts_the_cheapest_decorations_a_quest_asks_for(web, goal, count):
     rows = [{"id": f"D_{n}", "type": "decoration", "name": f"D_{n}", "objAnim": ["small"], "level": 1,

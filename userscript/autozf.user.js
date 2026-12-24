@@ -696,15 +696,17 @@
   const profit = (i) => (((IT[bare(i.storageItem)] || {}).sellCoins || 0) - i.buyCoins) * 3600 / i.harvestTime;
   let seedMemo = { of: null, list: [] };
   const seeds = () => { if (seedMemo.of !== items) seedMemo = { of: items, list: [...new Map(items.filter((i) => i.type === 'seed').map((i) => [i.id, i])).values()] }; return seedMemo.list.slice(); };
-  // открытые задания, которые сейчас не закрыть: продукт для блюда ещё не по уровню (stuck_missions)
+  // Открытые задания, которые сейчас не закрыть: продукт для блюда ещё не по уровню (stuck_missions) или его неоткуда взять, как Вишню без своего дерева.
+  // Под них ничего не откладываем: 24.12.2026 «День 3» с джемом забирал весь Бамбук, и Ёлка не росла.
   function stuckMissions() {
-    const out = new Set(), have = stock();
+    const out = new Set(), have = stock(); let from = null;
+    const nowhere = (id) => !(from = from || ways()).has(id) && !G.some((o) => T(o) === 'fruitTree' && bare((IT[bare(o.item)] || {}).storageItem) === id);
     for (const q of activeMissions()) for (const t of needs().missions[bare(q.item)].tasks) {
       const d = (q.tasks || {})[t.id] || {};
       if (t.type !== 'cook' || d.finished) continue;
       for (const g of (needs().recipe[bare((t.item || [])[0])] || {}).ingridients || []) {
         const s = seeds().filter((i) => bare(i.storageItem) === bare(g.item));
-        if ((have[bare(g.item)] || 0) < (g.count || 1) * ((t.count || 0) - (d.count || 0)) && s.length && s.every((i) => (i.level || 0) > S.level)) out.add(bare(q.item));
+        if ((have[bare(g.item)] || 0) < (g.count || 1) * ((t.count || 0) - (d.count || 0)) && ((s.length && s.every((i) => (i.level || 0) > S.level)) || nowhere(bare(g.item)))) out.add(bare(q.item));
       }
     }
     return out;
@@ -736,7 +738,7 @@
     }
     if (story()) for (const [id, n] of Object.entries(storyPlan().crops)) { // продукты для деталей к постройкам
       const ids = new Set(seeds().filter((i) => bare(i.storageItem) === id && canSow(i)).map((i) => i.id)), left = n - growing(ids);
-      if (ids.size && left > 0) out.push({ seeds: ids, left });
+      if (ids.size && left > 0) out.push({ seeds: ids, left, plot: true, of: left });
     }
     return out;
   }
@@ -766,6 +768,12 @@
     // сначала задание, которому осталось меньше всего: короткие закрываются и открывают следующие
     const left = (i) => Math.min(...tasks.filter((t) => t.left > 0 && !t.food && !t.lot && t.seeds.has(i.id)).map((t) => t.left));
     const lacking = (kind) => tasks.filter((t) => t[kind] && t.left > 0).sort((a, b) => b.left / b.of - a.left / a.of).map((t) => ok.find((i) => t.seeds.has(i.id))).find(Boolean); // чего не хватает сильнее
+    // «Сюжет», монет хватает: постройку держит самый долгий урожай, он раньше продуктов для блюд на продажу. Но не больше половины поля, чтобы повара не встали
+    if (goal() === 'story' && (shared.mode || {}).name !== 'coins') {
+      const parts = tasks.filter((t) => t.plot), sown = growing(new Set(parts.flatMap((t) => [...t.seeds]))) + parts.reduce((a, t) => a + t.of - Math.max(0, t.left), 0); // уже растёт и посажено сейчас
+      const plot = sown * 2 < G.filter(isPlot).length && best(ok.filter((i) => parts.some((t) => t.left > 0 && t.seeds.has(i.id))), (i) => [i.harvestTime, profit(i)]);
+      if (plot) return plot;
+    }
     const food = lacking('food') || (quest.length ? null : lacking('lot'));
     if (food) return food;
     if (quest.length) return best(quest, (i) => [-left(i), profit(i)]);
@@ -1352,9 +1360,10 @@
     return list.sort((a, b) => !!best[b[0]] - !!best[a[0]] || (IT[a[0]].buyCoins || 0) - (IT[b[0]].buyCoins || 0) || a[1] - b[1])[0];
   }
   function questParts(w, best, open, have) { // что просят открытые задания: { asked: постройки, units: [разобранные потребности], crafts }
-    const asked = [], units = [];
+    const asked = [], units = [], stuck = stuckMissions();
     for (const q of plotQuests()) for (const { t, ids, left } of undone(q)) {
       const id = ids[0];
+      if (t.type === 'cook' && stuck.has(bare(q.item))) continue; // не закрыть: ни материалов, ни желаний на него не занимаем
       if (t.type === 'upgradeBuilding') { const x = ids.find((y) => open(y, t.level || 1)); if (x) asked.push([x, t.level || 1]); }
       if (t.type === 'craftItem' && ids.length) {
         const ready = [...G, ...far()].flatMap((o) => ((IT[bare(o.item)] || {}).crafts || []).filter((c) => ids.includes(bare(c.result || '')) && (o.level || 0) >= (c.level || 0) && !c.delayTime && !(c.materials || []).some((m) => m.item === '@CASH')).map((c) => ({ kind: 'craft', o, c, n: c.resultCount || 1, from: inputsOf(c.materials) }))).filter((x) => x.n <= left || x.n === 1);
@@ -3043,6 +3052,8 @@ const walk = guests().walk; // у кого не было мест или лим�
     const wishable = (i) => (IT[i] || {}).gift || (IT[i] || {}).type === 'collectionItem';
     const gifts = (q) => ((IT[q] || {}).tasks || []).filter((t) => t.type === 'applyGift').map((t) => (t.item || []).map(bare).filter((i) => wishable(i) && !free.has(i))).filter((x) => x.length);
     for (const q of Object.keys(needs().missions)) if (PLOT.includes(bare(needs().missions[q].chapter || ''))) for (const list of gifts(q)) for (const i of list) parts.add(i); // эти слоты потом можно занять другим
+    const never = stuckMissions(); // то, что просили для задания, которое не закрыть, тоже уступает место
+    for (const q of activeMissions()) if (never.has(bare(q.item))) for (const t of needs().missions[bare(q.item)].tasks) if (t.type === 'cook') for (const g of (needs().recipe[bare((t.item || [])[0])] || {}).ingridients || []) parts.add(bare(g.item));
     const asked = goal() === 'story' ? want.filter((i) => !free.has(i) && wishable(i) && !rare.includes(i)).slice(0, 1) : []; // «Прими 100 чеснока»: друг может подарить его только со своего склада
     const best = [...[...new Set(want)].filter((x) => free.has(x)).slice(0, have.length - rare.length - asked.length), ...asked, ...rare], todo = best.filter((x) => !have.includes(x));
     const slots = have.map((w, i) => [w, i]).filter(([w]) => !w || ((free.has(w) || parts.has(w)) && !best.includes(w))).sort((a, b) => !!a[0] - !!b[0]).map(([, i]) => i);
