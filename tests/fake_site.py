@@ -88,6 +88,7 @@ class FakeSite:
             [],
         )  # склад построек, мозги, бонусы, ямы
         self.pit_owners, self.bare = set(), set()  # у кого яма; у кого стучать некуда
+        self.silent = set()  # чью ферму сервер не присылает
         self.pit = {"state": "DIGGING", "users": [{"user": "x", "depth": 7}]}  # яма друга
         self.guarded, self.opened = set(), set()  # у кого сторож; у кого открывали сундуки
         self.orchards, self.ripe, self.watered = set(), set(), []  # сады; созревшие; кого полили
@@ -267,10 +268,16 @@ class FakeSite:
             ]
             return {"type": "players", "players": cards}
         if action == "gameState" and not event["user"]:  # переезд на свой остров
-            assert event["locationId"] in self.isles and target and event["travelId"] == 0
+            known = [x["locationId"] for x in self.islands]  # открытый остров выбирают на глобусе
+            assert event["locationId"] in self.isles
+            assert event["locationId"] in known or target and event["travelId"] == 0
             self.isle, self.here = event["locationId"], ME
+            if self.isle not in known:
+                self.islands.append({"locationId": self.isle, "maxGameObjectId": 400})
             return {"type": "gameState", "gameObjects": self.isles[self.isle]}
         if action == "gameState":
+            if event["user"] in self.silent:
+                return {"type": "alert", "msg": "SERVER_ERROR"}
             self.here, self.isle = event["user"], "main"
             guest = [
                 self.obj(1, "BOX", 0, 0),
@@ -318,6 +325,19 @@ class FakeSite:
             if self.bury_refusal:
                 return {"id": event["id"], "type": "alert", "msg": self.bury_refusal}
             self.bury_slots[event["slot"]]["user"] = event["user"]
+        if action == "digOut":
+            next(x for x in self.bury_slots if x["user"] == event["user"])["user"] = None
+        if action == "cancelGift":
+            self.gifts = [g for g in self.gifts if g["id"] != event["gift"]["id"]]
+        if action == "chop":
+            n = event["instruments"]["MAGIC_WAND"]
+            assert 0 < n <= min(self.storage["MAGIC_WAND"], target["materialCount"])
+            self.storage["MAGIC_WAND"] -= n
+            target["materialCount"] -= n
+            if not target["materialCount"]:
+                ground.remove(target)
+        if action == "upgrade" and self.isle != "main":
+            target["level"] = target.get("level", 0) + 1
         if action == "sell" and self.thief:
             self.cash -= 1
         if action == "placeFromStorage":
@@ -398,13 +418,15 @@ class FakeSite:
             self.storage.pop(event["itemId"])
         elif action == "sell":
             self.objects.remove(target)
+        elif action == "buy" and "objId" not in event:  # одежда: на поле не ставят
+            pass
         elif action == "buy":
             extra = {"id": event["itemId"], "type": "extra", "buyCoins": 50000}
             item = next((i for i in ITEMS if i["id"] == event["itemId"]), extra)
             self.coins -= item["buyCoins"]
             if target is None:
                 target = self.obj(event["objId"], item["id"], event["x"], event["y"])
-                self.objects.append(target)
+                ground.append(target)
             target["item"] = f"@{item['id']}"
             if item["type"] == "seed":
                 target["jobFinishTime"] = 3_600_000
