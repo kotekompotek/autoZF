@@ -2401,8 +2401,9 @@ def test_story_can_never_sell_a_growing_bed(web):
 
 def quest_of(name, *tasks, **extra):
     return {"id": name, "type": "gameMission", "name": name, **extra, "tasks": [
-        {"id": f"T{n}", "type": kind, "item": [f"@{thing}"], "count": count}
-        for n, (kind, thing, count) in enumerate(tasks)]}  # fmt: skip
+        {"id": f"T{n}", "type": kind, "count": count, **(more[0] if more else {}),
+         "item": [f"@{x}" for x in ([thing] if isinstance(thing, str) else thing or [])]}
+        for n, (kind, thing, count, *more) in enumerate(tasks)]}  # fmt: skip
 
 
 OPEN = {"item": "@Q_1", "type": "gameMission", "finished": False, "tasks": {}}
@@ -2497,6 +2498,258 @@ def test_story_opens_an_island_as_soon_as_its_pier_is_ready(web, goal):
     seen = [e["locationId"] for e in site.did("gameState") if e["locationId"] != "main"]
     assert seen[:1] == (["isle_x"] if goal == "story" else [])
     assert ("открыт новый остров: Песочный" in str(state(page)["log"])) == (goal == "story")
+
+
+# Сюжет игры: задания «Первых шагов» и «Любви Зомби»
+
+
+def doing(*tasks, **extra):
+    """Открытое задание Q_1 и всё, что нужно play_goal."""
+    return {"missions": [OPEN], "coins": 90000, **extra}, quest_of("Q_1", *tasks)
+
+
+@pytest.mark.parametrize(("goal", "count"), [("story", 3), ("none", 0)])
+def test_story_puts_the_cheapest_decorations_a_quest_asks_for(web, goal, count):
+    rows = [{"id": f"D_{n}", "type": "decoration", "name": f"D_{n}", "objAnim": ["small"], "level": 1,
+             "buyCoins": 900 - 100 * n} for n in range(1, 8)]  # fmt: skip
+    more, quest = doing(("buy", [f"D_{n}" for n in range(1, 8)], 3))
+    site, _ = play_goal(web, goal, *rows, quest, **more)
+    bought = [e["itemId"] for e in site.did("buy") if e["itemId"].startswith("D_")]
+    assert bought == ["D_7"] * count
+    places = {(e["x"], e["y"]) for e in site.did("buy") if e["itemId"] == "D_7"}
+    assert len(places) == count
+
+
+@pytest.mark.parametrize(("done", "raised"), [(False, 1), (True, 0)])
+def test_story_raises_the_workshop_a_quest_needs(web, done, raised):
+    """«Изготовь 20 цемента»: Мельница делает его с третьего уровня, до него её и растим."""
+    craft = [{"id": "9", "level": 1, "result": "@BUCKET", "materials": [{"item": "@CR_44", "count": 1}]}]  # fmt: skip
+    rows = [building("B_MILL", needs(CR_44=2), crafts=craft, buyCoins=9), building(HOUSE, needs(CR_44=2), buyCoins=5),
+            thing("BUCKET"), quest_of("Q_1", ("craftItem", "BUCKET", 1))]  # fmt: skip
+    quest = OPEN | {"tasks": {"T0": {"count": 1, "finished": True}} if done else {}}
+    site, _ = play_goal(web, "story", *rows, storage={PEACE: 2}, missions=[quest],
+                        objects=[(HOUSE, {"level": 0}), ("B_MILL", {"level": 0})])  # fmt: skip
+    assert len([e for e in site.did("upgrade") if e["objId"] == 61]) == raised
+
+
+@pytest.mark.parametrize(("allowed", "stones"), [(True, 5), (False, 0)])
+def test_story_sells_what_a_quest_asks_but_stones_only_with_permission(web, allowed, stones):
+    rows = [thing("NAIL", sellCoins=5), thing("S_26", sellCoins=5)]
+    more, quest = doing(("sell", "NAIL", 3), ("sell", "S_26", 5))
+    site, _ = play_goal(web, "story", *rows, quest, storage={"NAIL": 9, "S_26": 9},
+                        questStones=allowed, **more)  # fmt: skip
+    sold = {e["itemId"]: e["count"] for e in site.did("sell") if "itemId" in e}
+    assert (sold.get("NAIL"), sold.get("S_26", 0)) == (3, stones)
+
+
+def test_story_never_sells_other_goods_or_in_other_goals(web):
+    rows = [thing("NAIL", sellCoins=5)]
+    more, quest = doing(("sell", "NAIL", 3))
+    site, _ = play_goal(web, "none", *rows, quest, storage={"NAIL": 9}, **more)
+    assert "NAIL" not in [e.get("itemId") for e in site.did("sell")]
+
+
+def test_story_wears_what_a_quest_asks_and_dresses_back(web):
+    rows = [{"id": "CL_1", "type": "clothes", "name": "Каска", "hat": True, "level": 1, "buyCoins": 500},
+            {"id": "CL_2", "type": "clothes", "name": "Шляпа", "hat": True, "level": 1, "buyCoins": 0, "buyCash": 9}]  # fmt: skip
+    quest = quest_of("Q_1", ("setClothes", ["CL_2", "CL_1"], 1))
+    browser = web(with_items(*rows, quest))
+    site = browser.site
+    site.missions, site.coins = [json.loads(json.dumps(OPEN))], 90000
+    site.extra = {"wishlist": [None] * 5, "playerSettings": {"userName": "Я", "hatId": "OLD", "dressId": "D"}}  # fmt: skip
+    page = browser.open(**{"autozf.settings": {"goal": "story"}, "autozf.guests.1.103.777": busy_day()})  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert [e["itemId"] for e in site.did("buy") if e["itemId"].startswith("CL_")] == ["CL_1"]
+    worn = [e["playerSettings"] for e in site.did("setPlayerSettings")]
+    assert worn == [{"userName": "Я", "hatId": "CL_1", "dressId": "D"}]
+    site.missions[0]["finished"] = True
+    site.extra["playerSettings"] = worn[0]
+    page.reload()
+    wait_state(page, "s.cycles === 2 && s.nextAt")
+    assert site.did("setPlayerSettings")[-1]["playerSettings"]["hatId"] == "OLD"
+
+
+@pytest.mark.parametrize(("goal", "times"), [("story", 2), ("none", 0)])
+def test_story_digs_out_and_buries_only_neighbour_bots(web, goal, times):
+    _, quest = doing(("bury", None, 2))
+    browser = web(with_items(quest))
+    site = browser.site
+    site.missions, site.extra = [OPEN], {"wishlist": [None] * 5}
+    site.bury_slots = [{"enabled": True, "user": u} for u in ("1.103.8", "1.103.b1", "1.103.b2", "1.103.b3")]  # fmt: skip
+    page = browser.open(**{"autozf.settings": {"goal": goal}, "autozf.guests.1.103.777": busy_day()})  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert [e["user"] for e in site.did("digOut")] == ["1.103.b1", "1.103.b2"][:times]
+    assert [(e["user"], e["slot"]) for e in site.did("bury")] == [("1.103.b1", 1), ("1.103.b2", 2)][:times]  # fmt: skip
+
+
+def test_story_refuses_free_gifts_only_as_many_as_asked(web):
+    _, quest = doing(("cancelGift", None, 2))
+    browser = web(with_items(quest))
+    site = browser.site
+    site.missions, site.extra = [OPEN], {"wishlist": [None] * 5}
+    site.gifts = [{"id": n, "item": "@CR_44", "count": 1, "free": n > 1, "msg": ""} for n in range(1, 6)]  # fmt: skip
+    page = browser.open(**{"autozf.settings": {"goal": "story"}, "autozf.guests.1.103.777": busy_day()})  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert [e["gift"]["id"] for e in site.did("cancelGift")] == [2, 3]
+    assert {e["gift"]["id"] for e in site.did("applyGift")} >= {1, 4, 5}
+
+
+def underground(web, *tasks, level=2, storage=None, goal="story", isle=()):
+    """Колодец на ферме, под ним Подножье: спуск дальше, грядка и подземные ресурсы."""
+    down = {"id": "B_WELL", "type": "building", "name": "Колодец", "objAnim": ["small"], "level": 1,
+            "upgrades": [needs(CR_44=1), needs(CR_44=1)], "travels": [{"location": "un_01", "level": 2}]}  # fmt: skip
+    deep = down | {
+        "id": "B_UN_02",
+        "name": "Тоннель",
+        "travels": [{"location": "un_02", "level": 2}],
+    }
+    place = {"type": "location", "allowCompositionIds": ["GROUND_1", "SLAG_1", "P_45", "UN_CAR"]}
+    rows = [down, deep, place | {"id": "un_01", "name": "Подножье"}, place | {"id": "un_02", "name": "Пещеры"},
+            {"id": "GROUND_1", "type": "ground", "name": "Земля", "objAnim": ["small"]},
+            {"id": "P_45", "type": "seed", "name": "Зомбильон", "storageItem": "@S_45", "harvestTime": 60, "buyCoins": 5,
+             "level": 1, "locations": ["un_01"], "objAnim": ["small"]}, thing("S_45", sellCoins=1),
+            {"id": "UN_CAR", "type": "woodTree", "name": "Ресурс", "material": "@CR_44", "objAnim": ["small"],
+             "locations": ["un_01"]}, {"id": "MAGIC_WAND", "type": "magicWand", "name": "Палочка"},
+            quest_of("Q_1", *tasks)]  # fmt: skip
+    browser = web(with_items(*rows))
+    site = browser.site
+    site.objects.append(site.obj(90, "B_WELL", 90, 90, level=level))
+    site.isles = {"un_01": [site.obj(300, "B_UN_02", 9, 9, level=0), site.obj(301, "GROUND_1", 0, 0),
+                            site.obj(302, "UN_CAR", 20, 20, materialCount=5), site.obj(303, "UN_CAR", 24, 20, materialCount=2),
+                            *isle], "un_02": []}  # fmt: skip
+    site.missions, site.extra, site.coins = [json.loads(json.dumps(OPEN))], {"wishlist": [None] * 5}, 90000  # fmt: skip
+    site.storage |= storage or {}
+    page = browser.open(**{"autozf.settings": {"goal": goal}, "autozf.guests.1.103.777": busy_day()})  # fmt: skip
+    launch(page)
+    return site, page
+
+
+@pytest.mark.parametrize(("level", "goal", "seen"), [(2, "story", True), (0, "story", False), (2, "helper", False)])  # fmt: skip
+def test_story_goes_down_when_the_way_is_built(web, level, goal, seen):
+    site, page = underground(web, ("travelToLocation", "un_01", 1), level=level, goal=goal)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    trips = [(e["locationId"], e["objId"], e["travelId"]) for e in site.did("gameState") if e["locationId"] != "main"]  # fmt: skip
+    assert trips[:1] == ([("un_01", 90, 0)] if seen else [])
+    assert site.isle == "main"
+
+
+def test_story_builds_the_next_way_down_on_the_island_itself(web):
+    task = ("upgradeBuilding", "B_UN_02", 1), ("travelToLocation", "un_01", 1)
+    site, page = underground(web, *task, storage={PEACE: 1})
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert {e["objId"] for e in site.abroad if e["action"] == "upgrade"} == {300}
+    assert not [e for e in site.did("upgrade") if e["objId"] == 300 and e not in site.abroad]
+
+
+@pytest.mark.parametrize(("wands", "cut"), [(9, [(303, 2), (302, 5)]), (4, [(303, 2)]), (1, [])])
+def test_story_cuts_underground_things_with_wands_smallest_first(web, wands, cut):
+    task = ("travelToLocation", "un_01", 1), ("destroy", "UN_CAR", 5)
+    site, page = underground(web, *task, storage={"MAGIC_WAND": wands})
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    done = [(e["objId"], e["instruments"]["MAGIC_WAND"]) for e in site.did("chop")]
+    assert done == cut and all(e in site.abroad for e in site.did("chop"))
+
+
+def test_story_sows_underground_only_what_grows_there(web):
+    task = ("travelToLocation", "un_01", 1), ("pick", "S_45", 5)
+    site, page = underground(web, *task)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert {e["itemId"] for e in site.abroad if e["action"] == "buy"} == {"P_45"}
+    assert "P_45" not in [e["itemId"] for e in site.did("buy") if e not in site.abroad]
+
+
+def test_story_waits_on_the_island_a_quest_names(web):
+    site, page = underground(
+        web, ("stayOnLocation", None, None, {"location": "@un_01", "time": 43200})
+    )
+    page.wait_for_function("JSON.parse(localStorage['autozf.state'] || '{}').log?.some((l) => l.text.includes('остаюсь здесь'))")  # fmt: skip
+    assert site.isle == "un_01"
+    assert not [e for e in site.did("remoteDig")]
+
+
+@pytest.mark.parametrize(("goal", "chapter", "left"), [
+    ("story", "chapter_love", 3), ("story", "chapter_sport", 5), ("none", "chapter_love", 5),
+])  # fmt: skip
+def test_story_keeps_collections_for_its_later_quests(web, goal, chapter, left):
+    """Обмен засчитывается, только пока задание открыто: два набора ждут, остальные идут в дело."""
+    row = {"id": "C_1", "type": "collection", "name": "Звёзды", "items": ["@C_1_1"], "prizes": []}
+    rows = [row, quest_of("Q_1", ("buy", "NONE", 1)),
+            quest_of("Q_9", ("collect", "C_1", 2), chapter="@" + chapter)]  # fmt: skip
+    browser = web(with_items(*rows))
+    site = browser.site
+    site.missions = [OPEN, OPEN | {"item": "@Q_9", "disabled": True}]
+    site.extra = {"wishlist": [None] * 5, "collectionItems": {"C_1_1": 5}}
+    page = browser.open(**{"autozf.settings": {"goal": goal}, "autozf.guests.1.103.777": busy_day()})  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert site.did("collect")[0]["count"] == left
+
+
+@pytest.mark.parametrize(("hands", "cooked"), [(3, 1), (2, 0)])
+def test_story_cooks_from_stock_what_can_not_be_grown(web, hands, cooked):
+    """Чернила варят из Белой руки: грядкой её не вырастить, но на складе она уже есть."""
+    rows = [thing("HAND"), thing("INK"), {"id": "RECIPE_9", "type": "recipe", "name": "Чернила", "result": "@INK",
+            "cookingTime": 60, "ingridients": [{"item": "@HAND", "count": 3}]},
+            {"id": "COOK1", "type": "cookGrave", "name": "Повара", "brainsCount": 0, "objAnim": ["small"]}]  # fmt: skip
+    more, quest = doing(("addStorageItems", "INK", 1))
+    site, _ = play_goal(web, "story", *rows, quest, objects=[("COOK1", {"isUp": True})], storage={"HAND": hands}, **more)  # fmt: skip
+    assert len([e for e in site.did("cook") if e["itemId"] == "RECIPE_9"]) == cooked
+
+
+@pytest.mark.parametrize(("goal", "asks"), [("story", True), ("none", False)])
+def test_story_wishes_for_a_quest_gift_that_is_never_free(web, goal, asks):
+    more, quest = doing(("applyGift", "GARLIC", 100))
+    site, _ = play_goal(web, goal, thing("GARLIC", gift=True), quest, **more)
+    assert ("GARLIC" in [e["itemId"] for e in site.did("add")]) == asks
+
+
+@pytest.mark.parametrize(("goal", "bought"), [("story", 1), ("none", 0)])
+def test_story_builds_the_workshop_for_things_a_quest_collects(web, goal, bought):
+    """Пружины делает Замок, а бот ждал их только из коллекций."""
+    craft = [{"id": "9", "level": 1, "result": "@SPRING", "materials": [{"item": "@CR_44", "count": 1}]}]  # fmt: skip
+    rows = [building("B_CASTLE", needs(CR_44=50), crafts=craft, buyCoins=80000), thing("SPRING")]
+    more, quest = doing(("addStorageItems", "SPRING", 30))
+    site, _ = play_goal(web, goal, *rows, quest, **more)
+    assert len([e for e in site.did("buy") if e["itemId"] == "B_CASTLE"]) == bought
+
+
+@pytest.mark.parametrize(("goal", "count"), [("story", 7), ("none", 0)])
+def test_story_gives_any_gifts_from_spare_crops_only(web, goal, count):
+    """«Подари 100 подарков», всё равно каких: уходит лишний урожай, материалы остаются."""
+    more, quest = doing(("sendGift", None, 7))
+    crop = thing("S_1", gift=True, sellCoins=22)
+    seed = {"id": "P_1", "type": "seed", "name": "Семя", "storageItem": "@S_1", "harvestTime": 3600,
+            "buyCoins": 5, "level": 1, "objAnim": ["small"]}  # fmt: skip
+    site, _ = play_goal(web, goal, seed, crop, thing("NAIL", gift=True, sellCoins=1), quest,
+                        storage={"S_1": 40, "NAIL": 40, "GIFT": 99}, sellCrops=False, **more)  # fmt: skip
+    sent = [e["gift"]["item"] for e in site.did("sendGift")]
+    assert sent == ["@S_1"] * count
+
+
+@pytest.mark.parametrize(("goal", "hired"), [("story", True), ("helper", False)])
+def test_story_hires_a_woodcutter_on_the_island_with_palms(web, goal, hired):
+    """Подсказка игры: брёвна пальмы можно добыть на острове Любви. Рабочий нужен там же."""
+    rows = [
+        {"id": "isle_03", "type": "location", "name": "Остров Любви", "mapFile": "world"},
+        {"id": "PALM", "type": "woodTree", "name": "Пальма", "material": "@CR_41", "objAnim": ["small"]},
+        {"id": "WG", "type": "woodGrave", "name": "Дровосек", "buyCoins": 1000, "level": 1, "objAnim": ["small"]},
+        thing("CR_41"), quest_of("Q_1", ("gain", "CR_41", 50)),
+    ]  # fmt: skip
+    browser = web(with_items(*rows))
+    site = browser.site
+    site.isles = {"isle_03": [site.obj(400, "PALM", 20, 20, materialCount=35)]}
+    site.islands = [{"locationId": "isle_03", "maxGameObjectId": 400}]
+    site.missions, site.extra, site.coins = [json.loads(json.dumps(OPEN))], {"wishlist": [None] * 5}, 90000  # fmt: skip
+    page = browser.open(**{"autozf.settings": {"goal": goal}, "autozf.guests.1.103.777": busy_day()})  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert ("WG" in [e["itemId"] for e in site.abroad if e["action"] == "buy"]) == hired
+    if hired:
+        assert [e["extraId"] for e in site.abroad if e["action"] == "gain"] == [400]
+    assert site.isle == "main"
 
 
 def festive():
@@ -2873,9 +3126,136 @@ def test_goal_guests_stops_when_nothing_is_left_and_goes_on_later(web):
     assert not {"1.103.31", "1.103.32"} & went  # делать там нечего
     assert "сервер засчитал 100 из 100" in skipped(page, "обход остановлен")
     site.packs = []  # сервер снова принимает
-    page.reload()
+    page.get_by_role("button", name="Обойти сейчас").click()
     wait_state(page, "s.cycles === 2 && s.nextAt")
     assert {p["user"] for p in site.packs} == {"1.103.31", "1.103.32"}
+
+
+HOUR = 3600e3
+
+
+def guests_page(web, **extra):
+    browser = web(with_items(*festive()))
+    browser.site.friends = [8]  # Вася у нас в друзьях, другого гостя там нет
+    page = browser.open(**{"autozf.settings": {"goal": "guests"}} | extra)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    return browser.site, page
+
+
+def test_goal_guests_walks_once_a_day_even_after_reload(web):
+    site, page = guests_page(web)
+    left = page.evaluate("JSON.parse(localStorage['autozf.state']).nextAt - Date.now()")
+    assert 23.9 * HOUR < left <= 24 * HOUR
+    page.locator(".panel").get_by_text(  # такая же строка есть и на скрытом экране вместо игры
+        re.compile(r"Продолжит через (23 ч 5\d|24 ч 0) мин, в \d\d:\d\d")
+    ).first.wait_for()
+    seen = len(site.did("gameState"))
+    page.reload()  # новая версия или обновлённая страница обход заново не начинает
+    wait_state(page, "s.active && s.nextAt")
+    again = page.evaluate("JSON.parse(localStorage['autozf.state']).nextAt - Date.now()")
+    assert abs(again - left) < 60e3 and len(site.did("gameState")) == seen
+    page.locator(".pill").click() if not page.locator(".panel").is_visible() else None
+    due = "JSON.parse(localStorage['autozf.state']).nextAt"
+    before = page.evaluate(due)
+    page.get_by_role("button", name="Обойти сейчас").click()
+    wait_state(page, "s.cycles === 2 && s.nextAt")
+    assert page.evaluate(due) > before + 500  # срок отсчитан заново, от нового обхода
+
+
+def test_goal_guests_start_button_does_not_wait_a_day(web):
+    _, page = guests_page(web)
+    page.get_by_role("button", name="Остановить", exact=True).click()
+    wait_state(page, "!s.active")
+    page.get_by_role("button", name="Запустить", exact=True).click()
+    wait_state(page, "s.active && s.cycles === 1 && s.nextAt")
+    assert skipped(page, "круг закончен").count("круг закончен") == 2
+
+
+def test_other_goal_does_not_inherit_the_day_long_wait(web):
+    _, page = guests_page(web)
+    page.locator(".panel").get_by_label("Цель", exact=True).select_option("helper")
+    wait_state(page, "s.cycles === 2 && s.nextAt")
+    assert (
+        page.evaluate("JSON.parse(localStorage['autozf.state']).nextAt - Date.now()") <= 15.1 * 60e3
+    )
+    assert not page.get_by_role("button", name="Обойти сейчас").is_visible()
+
+
+def test_goal_guests_retries_soon_when_a_farm_did_not_open(web):
+    browser = web(with_items(*festive()))
+    browser.site.friends = [31]
+    browser.site.silent = {"1.103.31"}
+    page = browser.open(**{"autozf.settings": {"goal": "guests"}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    left = page.evaluate("JSON.parse(localStorage['autozf.state']).nextAt - Date.now()")
+    assert left <= 15.1 * 60e3
+
+
+def test_home_tab_names_who_knocked_and_whom_we_answered(web):
+    _, page = guests_page(web)
+    box = page.locator("#view-home .knocks")
+    text = box.inner_text()
+    assert "Сегодня стучали 2 игрока. Отвечено 1 из 2." in text
+    assert "Его нет в друзьях: 1" in text and "Не ответили: 1" in text and "Ответили: 1" in text
+    for group in box.locator("summary").all():
+        group.click()
+    rows = box.locator("li").all_inner_texts()
+    assert len(rows) == 2
+    assert "Его нет в друзьях" in rows[0] and "Наш подарок у него: " in rows[1]
+    assert box.locator("a").first.get_attribute("href") == "/players/9"
+    # имена видны только в панели: в отчёт список не попадает
+    tab(page, "Действия")
+    page.get_by_role("button", name="Собрать отчёт для автора").click()
+    report = page.get_by_label("Отчёт", exact=True).input_value()
+    assert not [n for n in ("Аня", "Вася", "1.103.") if n in report]
+
+
+def test_yesterdays_answers_stay_until_new_guests_come(web):
+    def guest(name, ok, text):
+        back = {"day": "2020-01-05", "ok": ok, "text": text}
+        reply = {"day": "2020-01-06", "ok": False, "text": "до него ещё не дошли"}
+        days = {"2020-01-05": 1, "2020-01-04": 1}
+        counts = {"free": 1, "paid": 0, "gifts": 1, "cash": 0}
+        return {"name": name, "days": days, "back": back, "reply": reply} | counts
+
+    old = guest("Зоя", True, "наш подарок у него") | {"days": {"2020-01-04": 1}}
+    book = {
+        "1.103.8": guest("Вася", True, "наш подарок у него"),
+        "1.103.9": guest("Аня", False, "суточный лимит исчерпан раньше, чем до него дошла очередь"),
+        "1.103.10": old,
+    }
+    page = web().open(**{"autozf.user": "1.103.777", "autozf.book.1.103.777": book})
+    page.locator(".pill").click()
+    tab(page, "Гости")
+    text = page.locator("#view-guests .knocks").inner_text()
+    assert "05.01 стучали 2 игрока. Отвечено 1 из 2." in text
+    assert "Не хватило подарков, суточный лимит исчерпан: 1" in text and "Зоя" not in text
+
+
+GOAL_NAMES = ["helper", "none", "story", "money", "clear", "crops", "guests"]
+
+
+def test_every_goal_explains_itself(web):
+    page = web().open()
+    page.locator(".pill").click()
+    panel = page.locator(".panel")
+    pick = panel.get_by_label("Цель", exact=True)
+    assert [o.get_attribute("value") for o in pick.locator("option").all()] == GOAL_NAMES
+    panel.get_by_text("Подробнее: что делает эта цель").click()
+    seen = set()
+    for name in GOAL_NAMES:
+        pick.select_option(name)
+        about = panel.locator(".about")
+        text = about.inner_text()
+        assert "По шагам" in text and "На что тратит" in text and "Как часто" in text
+        assert about.locator("ol li").count() >= 3
+        seen.add(text)
+    assert len(seen) == len(GOAL_NAMES)
+    pick.select_option("helper")
+    assert "Собирать урожай и сажать" in panel.locator(".about").inner_text()
+    assert "Копать клады" not in panel.locator(".about").inner_text()
 
 
 def test_goal_guests_settles_what_an_interrupted_walk_sent(web):

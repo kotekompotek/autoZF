@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.23.0
+// @version      1.24.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.23.0';
+  const VERSION = '1.24.0';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -52,6 +52,7 @@
       ['clearFirst', 'Что вырубать сначала', '', 'both', { hidden: true, options: { both: '', wood: '', stone: '' } }],
       ['clearPlots', 'Разрешить удаление грядок, в том числе с растениями', '', false, { hidden: true }],
       ['storyPlots', 'Разрешить убирать пустые грядки под постройки', '', false, { hidden: true }],
+      ['questStones', 'Продавать камни и брёвна, если просит задание', 'Для цели «Сюжет». Задание «Бездна» просит продать 100 камней, без этого дальше не пройти. Без галочки скрипт их не продаёт никогда.', false],
     ]],
     ['Грядки и урожай', [
       ['crops', 'Собирать урожай и сажать', 'Сначала то, что просят задания, потом самое прибыльное.', true],
@@ -176,7 +177,34 @@
     money: { title: 'Больше монет', usual: true, hint: 'Растит, варит и изготавливает то, что выгоднее продать. Из построек улучшает только Маяк: в нём Клеверхелл становится краской, а она дороже. Задания выполняет, только если они закрываются сами.', must: ['crops', 'sellCrops', 'plots', 'cook', 'cookSell', 'craft', 'craftSell', 'upgrade', 'takeGifts', 'wishlist'], off: ['build', 'questGifts'] },
     clear: { title: 'Очистка острова', hint: 'Ставит со склада рабочих под выбранный режим, сначала пары, а ненужных отправляет домой, собирает их продукцию и убирает на склад. Собирает материалы и сразу открывает сундуки. Ничего не покупает.', must: ['workers', 'place'], may: ['bury', 'games', 'takeGifts', 'bonus'] },
     crops: { title: 'Растить урожай', hint: 'Собирает и сажает то, что вы выбрали. Урожай остаётся на складе. Подходит для «Супер-урожая»: включаете его вы сами, скрипт бонусы не тратит.', must: ['crops'], may: ['games', 'takeGifts', 'bonus'] },
-    guests: { title: 'Ходить в гости', hint: 'Один раз обходит всех друзей от старшего уровня к младшему: оставляет бесплатные подарки в ивентовых постройках и собирает шишки с Чудо-ели. Обычные ёлки, которые стоят круглый год, не трогает. Записывает, кто стучал к вам, но в ответ не ходит. Больше ничего не делает.', must: ['host', 'treats', 'visits'], may: [] },
+    guests: { title: 'Ходить в гости', hint: 'Один раз обходит всех друзей от старшего уровня к младшему: оставляет бесплатные подарки в ивентовых постройках и собирает шишки с Чудо-ели. Обычные ёлки, которые стоят круглый год, не трогает. Записывает, кто стучал к вам, и показывает, кому из них достался ваш подарок. Идёт раз в 24 часа, ферму не трогает.', must: ['host', 'treats', 'visits'], may: [] },
+  };
+  // «Подробнее» под целью: [заголовок, что именно]. Правишь поведение цели — поправь и здесь.
+  const OFTEN = 'Круг начинается, как только что-то созрело или рабочий вернулся: не чаще раза в минуту и не реже раза в 15 минут.';
+  const ABOUT = {
+    helper: [['По шагам', ['Собирает созревший урожай и сажает новый: то, что выбрано ниже в «Что сажать».', 'Продаёт лишний урожай, а нужный заданиям оставляет на складе.', 'Забирает брёвна и камни у рабочих и отправляет их снова.', 'Принимает подарки, ежедневный бонус и подарки гостей.']],
+      ['На что тратит', ['Монеты только на семена.']],
+      ['Чего не делает', ['Не строит, не улучшает, не варит, не нанимает рабочих, не докупает грядки, ничего не дарит и не ходит к друзьям.']], ['Как часто', [OFTEN]]],
+    none: [['По шагам', ['Своя ферма: урожай, посадка, рабочие, повара, постройки, задания, коллекции.', 'Гости: принимает их подарки и заходит в ответ.', 'Беседка, новости с промокодами, обмены, бесплатный подарок каждому другу раз в день.', 'Обход друзей: праздничные постройки и ёлки, сундуки, клады, удобрения. Каждый друг один раз в день.']],
+      ['На что тратит', ['Монеты: сам решает, копить их или вкладывать в материалы, смотря чего не хватает. Это «Что сейчас важнее» на вкладке «Что делать».']],
+      ['Чего не делает', ['То, что вы выключили на вкладке «Что делать».']], ['Как часто', [OFTEN, 'Обход друзей долгий: если за это время созрел урожай, сходит домой и потом продолжит.']]],
+    story: [['По шагам', ['Выполняет открытые задания: растит, варит, изготавливает, дарит и покупает то, что они просят.', 'Доводит до 3-го уровня Маяк, Ёлку и Пирамиду: в них делаются детали для остальных построек.', 'Улучшает и покупает постройки для заданий, потом все прочие за монеты, от дешёвых к дорогим.', 'Открывает новые острова, если проезд бесплатный, и делает там то, что просит задание.', 'Готовит всё, чтобы стать человеком.', 'Остальное, что включено в настройках, делает как в обычной игре: друзья, гости, подарки.']],
+      ['На что тратит', ['Монеты: семена, грядки, рабочие, постройки, вещи для заданий. На постройку копит, оставляя 5000 на семена.', 'Материалы со склада: на постройки и на то, что просят задания.']],
+      ['Чего ждёт от вас', ['Редкие детали дарят только друзья: одну такую он держит в списке желаний.', 'Покупать поваров, убирать пустые грядки под постройки, продавать брёвна и камни для задания он будет, только если вы это разрешите.']], ['Как часто', [OFTEN]]],
+    money: [['По шагам', ['Сажает то, что приносит больше монет, и докупает грядки.', 'Варит блюда и изготавливает вещи на продажу, когда это выгоднее самого урожая.', 'Продаёт урожай, блюда и изготовленное.', 'Улучшает только Маяк: в нём Клеверхелл становится краской, а она дороже.', 'Остальное, что включено в настройках, делает как в обычной игре: друзья, гости, подарки.']],
+      ['На что тратит', ['Монеты: семена, грядки, рабочие, изготовление и улучшение Маяка.']],
+      ['Чего не делает', ['Не покупает постройки, не сажает ради заданий и не дарит вещи со склада. Задания закрываются, только если сошлось само.']], ['Как часто', [OFTEN]]],
+    clear: [['По шагам', ['Смотрит, что осталось: деревья, камни или и то и другое, по режиму ниже.', 'Ставит рабочих со склада, сначала пары: они быстрее.', 'Рабочих, которые этому режиму не нужны, отправляет домой, забирает у них готовое и убирает на склад.', 'Повара и других убирает, только если не хватает их мозгов или места. Продукты начатых блюд возвращаются.', 'Собирает брёвна и камни, сразу открывает найденные сундуки и отправляет рабочих снова.']],
+      ['На что тратит', ['Ни на что: ничего не покупает и не продаёт брёвна и камни.']],
+      ['Чего не делает', ['Не сажает и не собирает урожай, к друзьям не ходит.', 'Ничего не удаляет с поля. Исключение одно: грядки, если вы поставили галочку ниже.']], ['Как часто', [OFTEN, 'Когда рубить больше нечего, напишет «Готово».']]],
+    crops: [['По шагам', ['Собирает всё созревшее.', 'Сажает растения из вашего списка: по кругу поровну или каждое до нужного количества.', 'Считает, сколько посажено, и показывает это под целью.']],
+      ['На что тратит', ['Монеты только на семена.']],
+      ['Чего не делает', ['Не продаёт урожай: он копится на складе.', 'Не докупает грядки, не варит, не отправляет рабочих, к друзьям не ходит.', '«Супер-урожай» не включает: это делаете вы.']], ['Как часто', [OFTEN]]],
+    guests: [['По шагам', ['Принимает подарки в ваших праздничных постройках и записывает, кто их оставил.', 'Обходит всех друзей от старшего уровня к младшему, каждого один раз.', 'У каждого друга кладёт бесплатный подарок в ивентовые постройки и на праздничные столы, собирает шишку с Чудо-ели.', 'После каждых 40 подарков сверяется с сервером: засчитан ли подарок.', 'Отмечает ниже, кому из стучавших вы ответили, а кому нет и почему.']],
+      ['Что считается ответом', ['Наш подарок у этого игрока за сегодня. Отдельно к стучавшим не ходит: до них доходит очередь по уровню. Собранная шишка ответом не считается.']],
+      ['На что тратит', ['Ни на что: только бесплатные подарки. Сервер принимает до 100 каждого вида в день и до 300 сборов с Чудо-ели. Счёт обнуляется в 00:00 по Москве.']],
+      ['Чего не делает', ['Ферму не трогает: урожай ждёт вас.', 'Обычные ёлки, сундуки, клады и деревья у друзей не трогает.']],
+      ['Как часто', ['Раз в 24 часа, считая от начала обхода. Раньше пойдёт по кнопке «Обойти сейчас».', 'Если часть ферм не открылась или вы сами открыли игру, доделает обход в тот же день.']]],
   };
   const goal = () => settings.goal;
   const ordinary = () => goal() === 'none' || !!GOALS[goal()].usual; // ферма живёт по обычным правилам
@@ -309,7 +337,7 @@
   }
   const isFree = (i) => !!i && !i.buyCash && !i.buyCoins && !i.buyReal && !i.buyItem && !i.originalBuyReal && !i.disabled;
   // Отправляем только это. Пропуска заданий и ожидания за зомбаксы (skipTask, skipWait, speedup) здесь нет и быть не должно.
-  const ALLOWED = new Set(['add', 'applyGift', 'applyNewYearGift', 'applyThanksgivingGift', 'bury', 'buy', 'cancel', 'collect', 'cook', 'craft', 'dig', 'gain', 'gameState', 'getInfo', 'move', 'moveToStorage', 'pick', 'play', 'placeFromStorage', 'remoteDig', 'remoteExchange', 'remoteFertilizeFruitTree', 'remoteFriendTransform', 'remoteMonsterPit', 'remoteNewYear', 'remoteThanksgiving', 'remoteTrickTreating', 'remoteValentineCollect', 'sell', 'sendFreeGifts', 'sendGift', 'start', 'stop', 'trick', 'upgrade']);
+  const ALLOWED = new Set(['add', 'cancelGift', 'chop', 'fertilize', 'digOut', 'setPlayerSettings', 'applyGift', 'applyNewYearGift', 'applyThanksgivingGift', 'bury', 'buy', 'cancel', 'collect', 'cook', 'craft', 'dig', 'gain', 'gameState', 'getInfo', 'move', 'moveToStorage', 'pick', 'play', 'placeFromStorage', 'remoteDig', 'remoteExchange', 'remoteFertilizeFruitTree', 'remoteFriendTransform', 'remoteMonsterPit', 'remoteNewYear', 'remoteThanksgiving', 'remoteTrickTreating', 'remoteValentineCollect', 'sell', 'sendFreeGifts', 'sendGift', 'start', 'stop', 'trick', 'upgrade']);
   function harmless(e) { // последняя проверка перед отправкой: ничего за зомбаксы
     if (!ALLOWED.has(e.action)) return false;
     if (parcel) return ['gameState', 'getInfo'].includes(e.action) || (e.action === 'sendGift' && e.gift.user === parcel.uid && e.gift.count === 1 && parcel.ids.has(bare(e.gift.item)) && (S.collectionItems[bare(e.gift.item)] || 0) > 0);
@@ -341,7 +369,7 @@
   const COST = {
     buy: GAME.job, dig: GAME.job, pick: GAME.job, remoteDig: GAME.job, remoteFriendTransform: GAME.job, // герой идёт к месту и работает
     applyGift: GAME.menu, applyNewYearGift: GAME.menu, applyThanksgivingGift: GAME.menu, trick: GAME.menu, // выезжает окно; подарки в нём принимают одной кнопкой
-    add: GAME.menu, bury: GAME.menu, collect: GAME.menu, cook: GAME.menu, craft: GAME.menu, gain: GAME.menu, sell: GAME.menu, sendGift: GAME.menu, start: GAME.menu, upgrade: GAME.menu,
+    add: GAME.menu, bury: GAME.menu, digOut: GAME.menu, setPlayerSettings: GAME.menu, cancelGift: GAME.menu, chop: GAME.job, fertilize: GAME.job, collect: GAME.menu, cook: GAME.menu, craft: GAME.menu, gain: GAME.menu, sell: GAME.menu, sendGift: GAME.menu, start: GAME.menu, upgrade: GAME.menu,
     remoteFertilizeFruitTree: GAME.menu, remoteMonsterPit: GAME.menu, remoteExchange: GAME.menu, remoteNewYear: GAME.menu, remoteThanksgiving: GAME.menu, remoteTrickTreating: GAME.menu, remoteValentineCollect: GAME.menu,
     move: GAME.menu, moveToStorage: GAME.menu, stop: GAME.menu, cancel: GAME.menu, placeFromStorage: GAME.menu, // сам перенос в игре мгновенный, считаем окно
     gameState: GAME.menu, getInfo: GAME.menu, // карточка друга, список друзей; загрузку фермы ждём по-настоящему
@@ -543,6 +571,11 @@
     for (const q of activeMissions()) for (const id of [bare(q.item), ...(n.missions[bare(q.item)].open || [])]) for (const x of n.byMission[id] || []) out.add(x);
     return out;
   }
+  function plotSets() { // сколько каких коллекций попросят ещё не открытые задания сюжета; «любая из двух» — пополам
+    const open = new Map((S.allMissions || []).filter((q) => q.finished || !q.disabled).map((q) => [bare(q.item), q])), sets = {};
+    for (const [id, m] of Object.entries(needs().missions)) if (!open.has(id) && PLOT.includes(bare(m.chapter || ''))) for (const t of m.tasks) if (t.type === 'collect') for (const c of t.item || []) sets[bare(c)] = (sets[bare(c)] || 0) + Math.ceil((t.count || 1) / t.item.length);
+    return sets;
+  }
   function collectionPlan() { // сколько раз какую коллекцию можно обменять без потерь для заданий
     const cols = items.filter((i) => i.type === 'collection'), have = {}, plan = {};
     for (const c of cols) have[c.id] = Math.min(...(c.items || [0]).map((x) => S.collectionItems[bare(x)] || 0));
@@ -551,6 +584,11 @@
       let left = (t.count || 0) - (d.count || 0);
       if (t.type !== 'collect' || d.finished) continue;
       for (const x of t.item || []) { const id = bare(x), n = Math.min(left, (have[id] || 0) - (plan[id] || 0)); if (n > 0) { plan[id] = (plan[id] || 0) + n; left -= n; } }
+    }
+    if (goal() === 'story') { // обмен засчитывается, только пока задание открыто: наборы для сюжета ждут своего задания, если их не просит стройка
+      const later = plotSets(), build = storyPlan().sets;
+      for (const c of cols) { const n = have[c.id] - (plan[c.id] || 0) - Math.max(0, (later[c.id] || 0) - (build[c.id] || 0)); if (n > 0) plan[c.id] = (plan[c.id] || 0) + n; }
+      return plan;
     }
     const keep = soon(); // под далёкие задания не копим: опыт и награды обмена нужны сейчас
     for (const c of cols) if (have[c.id] > 0 && !keep.has(c.id) && !(c.items || []).some((x) => keep.has(bare(x)))) plan[c.id] = have[c.id];
@@ -591,10 +629,11 @@
     if (goal() === 'money') return out; // поле целиком под то, что продаём
     for (const q of activeMissions()) if (!stuck.has(bare(q.item))) for (const t of needs().missions[bare(q.item)].tasks) {
       const d = (q.tasks || {})[t.id] || {}, left = (t.count || 0) - (d.count || 0), want = new Set((t.item || []).map(bare));
+      if (t.type === 'buy' && story() && !d.finished && left > 0) { const sow = new Set(seeds().filter((i) => want.has(i.id) && canSow(i)).map((i) => i.id)); if (sow.size) out.push({ seeds: sow, left }); }
       if (t.type !== 'pick' || d.finished || left <= 0) continue;
       const ids = new Set(seeds().filter((i) => want.has(bare(i.storageItem))).map((i) => i.id));
-      const growing = G.filter((o) => ids.has(bare(o.item))).length;
-      if (ids.size && left > growing) out.push({ seeds: ids, left: left - growing });
+      const up = growing(ids);
+      if (ids.size && left > up) out.push({ seeds: ids, left: left - up });
     }
     // продукты для блюд, которые просят задания; блюдо пропускаем, если чего-то пока не посадить (recipe_tasks)
     const have = stock();
@@ -611,7 +650,7 @@
       if (ok) out.push(...found);
     }
     if (story()) for (const [id, n] of Object.entries(storyPlan().crops)) { // продукты для деталей к постройкам
-      const ids = new Set(seeds().filter((i) => bare(i.storageItem) === id && canBuy(i, Infinity)).map((i) => i.id)), left = n - G.filter((o) => ids.has(bare(o.item))).length;
+      const ids = new Set(seeds().filter((i) => bare(i.storageItem) === id && canSow(i)).map((i) => i.id)), left = n - growing(ids);
       if (ids.size && left > 0) out.push({ seeds: ids, left });
     }
     return out;
@@ -650,7 +689,8 @@
   // витрина магазина: чего в ней нет, сервер не продаёт (Catalog.sold); грядки продаются и без неё
   let onSale = null;
   const sold = (id) => { if (!onSale) onSale = new Set(Object.values(IT.shop || {}).filter(Array.isArray).flat().filter((x) => typeof x === 'string').map(bare)); return !onSale.size || onSale.has(id); };
-  const canBuy = (i, budget) => i && sold(i.id) && !i.buyCash && !i.buyReal && i.buyCoins > 0 && i.buyCoins <= budget && (i.level || 0) <= S.level && !i.startSellingDate && !i.endSellingDate && (!i.locations || i.locations.includes(place));
+  const allows = (i, loc) => { const l = (IT[loc] || {}).allowCompositionIds; return (!i.locations || i.locations.includes(loc)) && (!l || !l.length || l.includes(i.id)); };
+  const canBuy = (i, budget) => i && (sold(i.id) || !!i.locations) && !i.buyCash && !i.buyReal && i.buyCoins > 0 && i.buyCoins <= budget && (i.level || 0) <= S.level && !i.startSellingDate && !i.endSellingDate && allows(i, place);
   const rectOf = (o) => { const it = IT[o.item.slice(1)], c = it && it.objAnim && SOC[it.objAnim[o.rotate || 0] || it.objAnim[0]]; return c && c[2] > 0 ? [o.x + c[0], o.y + c[1], c[2], c[3]] : null; };
   // Участок карты под точкой: 1 открыт с начала, остальные нужно купить. На закрытом игра не даёт ни строить, ни рубить, и бот туда не ходит.
   let openCells = new Set([1]);
@@ -658,7 +698,8 @@
     const names = new Set(((location || {}).openedAreas || []).map((a) => (a && a.name) || a));
     openCells = new Set([1, ...((IT.main || {}).areas || []).filter((a) => names.has(a.name)).flatMap((a) => a.cells || [])]);
   }
-  const cellAt = (x, y) => (MAP[y >> 1] || [])[x >> 1];
+  const lands = {}; // остров → его карта
+  const cellAt = (x, y) => ((home ? MAP : lands[place] || [])[y >> 1] || [])[x >> 1];
   const isOpen = (x, y) => openCells.has(cellAt(x, y)) && [1, 2, 4].includes(cellAt(x, y)); // строят только на суше: 3 и 8 — берег, 5 и 7 — вода
   const reachable = (o) => { if (!home) return true; const [x, y] = rectOf(o) || [o.x, o.y]; return openCells.has(cellAt(x, y)); }; // как в игре: клетка под левым верхним углом
   // Другие острова игрока: мозги на всех общие, а номера новых объектов должны быть больше всех имеющихся.
@@ -682,7 +723,7 @@
   const seats = () => { const s = store.get('seats.' + user, null); return s && Date.now() - s.at < 24 * 36e5 && s.goal === goal() ? s.list : []; };
   function nearSpot(itemId, ax, ay, placed = [], step = 1) { // ближайшее к точке место, куда предмет встаёт целиком
     const c = SOC[((IT[itemId] || {}).objAnim || [])[0]];
-    if (!home || !c || !(c[2] > 0) || G.some((o) => !rectOf(o))) return null;
+    if (!(home || lands[place]) || !c || !(c[2] > 0) || G.some((o) => !rectOf(o))) return null;
     const occ = new Set();
     for (const o of [...G, ...placed]) { const r = rectOf(o); for (let x = r[0]; x < r[0] + r[2]; x++) for (let y = r[1]; y < r[1] + r[3]; y++) occ.add(x + ',' + y); }
     const whole = (r) => { for (let x = r[0]; x < r[0] + r[2]; x++) for (let y = r[1]; y < r[1] + r[3]; y++) if (!isOpen(x, y) || occ.has(x + ',' + y)) return false; return true; };
@@ -1119,6 +1160,7 @@
     if (shelf) await shelf.put(place, new Response(text, { headers: { 'x-saved': String(Date.now()) } })).catch(() => {});
     return fresh;
   }
+  let landOf = async () => {};
   async function loadFiles() { // справочник, размеры объектов, карта
     doing('Загружает справочник игры');
     items = await catalog();
@@ -1126,13 +1168,13 @@
     const R = '/zf/res-sp/', dg = await (await request(R + FV.digestVer + 'digests.txt')).text();
     const DG = Object.fromEntries(dg.split('\n').filter((l) => l && l[0] !== '!').map((l) => l.trim().split('=')));
     const res = async (p) => { const i = p.lastIndexOf('/') + 1, buf = await (await request(R + p.slice(0, i) + DG[p] + p.slice(i))).arrayBuffer(); return new Uint8Array(buf)[0] === 0x78 ? inflate(buf) : new Uint8Array(buf); };
-    const soc = await res('res/compositions.soc'), dv = new DataView(soc.buffer), sizes = {}, map = [];
+    const soc = await res('res/compositions.soc'), dv = new DataView(soc.buffer), sizes = {};
     let p = 0;
     const ri = () => { const v = dv.getInt32(p); p += 4; return v; };
     for (let i = 0, n = ri(); i < n; i++) { let l = ri(), s = ''; while (l-- > 0) s += String.fromCharCode(soc[p++]); p++; const rect = [ri(), ri(), ri(), ri()]; const k = ri(); p += 12 * k; sizes[s] = rect; }
-    const w8 = await res('world.bin'), wd = new DataView(w8.buffer), cols = wd.getInt32(0), rows = wd.getInt32(4);
-    for (let y = 0, q = 8; y < rows; y++) { const row = []; for (let x = 0; x < cols; x++, q += 4) row.push(wd.getInt32(q)); map.push(row); }
-    SOC = sizes; MAP = map; filesAt = Date.now();
+    const world = async (name) => { const w8 = await res(name + '.bin'), wd = new DataView(w8.buffer), cols = wd.getInt32(0), rows = wd.getInt32(4), map = []; for (let y = 0, q = 8; y < rows; y++) { const row = []; for (let x = 0; x < cols; x++, q += 4) row.push(wd.getInt32(q)); map.push(row); } return map; };
+    MAP = await world('world'); SOC = sizes; filesAt = Date.now();
+    landOf = async (loc) => { const f = (IT[loc] || {}).mapFile; if (lands[loc] || !f || !DG[f + '.bin']) return; try { lands[loc] = await world(f); } catch (e) { if (e.kind === 'stop') throw e; } }; // без карты на острове только собираем и сажаем
   }
 
   const openTasks = (type) => activeMissions().flatMap((q) => needs().missions[bare(q.item)].tasks.filter((t) => t.type === type).map((t) => { const d = (q.tasks || {})[t.id] || {}; return { items: (t.item || []).map(bare), left: d.finished ? 0 : (t.count || 0) - (d.count || 0) }; })).filter((t) => t.left > 0);
@@ -1174,8 +1216,8 @@
     for (const g of (IT.FREE_GIFTS || {}).freeGifts || []) if (!g.startDate && !g.endDate && !g.limit && !g.mission) add(bare(g.item), { kind: 'gift' });
     const crew = { woodTree: G.some((x) => T(x).startsWith('woodGrave')), stone: G.some((x) => T(x).startsWith('stoneGrave')) };
     for (const o of G) if (crew[T(o)] === true && (IT[bare(o.item)] || {}).material) add(bare(IT[bare(o.item)].material), { kind: 'work' });
-    for (const i of seeds()) if (canBuy(i, Infinity) && i.harvestTime > 0 && i.storageItem) add(bare(i.storageItem), { kind: 'crop' });
-    const benches = G.flatMap((o) => ((IT[bare(o.item)] || {}).crafts || []).filter((c) => (o.level || 0) >= (c.level || 0) && !c.delayTime && !c.mission && !c.playerStatus && !(c.actions || []).length && c.result).map((c) => ({ id: bare(c.result), way: { kind: 'craft', o, c, n: c.resultCount || 1, from: inputsOf(c.materials) } }))).sort((a, b) => a.way.n - b.way.n);
+    for (const i of seeds()) if (canSow(i) && i.harvestTime > 0 && i.storageItem) add(bare(i.storageItem), { kind: 'crop' });
+    const benches = [...G, ...far()].flatMap((o) => ((IT[bare(o.item)] || {}).crafts || []).filter((c) => (o.level || 0) >= (c.level || 0) && !c.delayTime && !c.mission && !c.playerStatus && !(c.actions || []).length && c.result).map((c) => ({ id: bare(c.result), way: { kind: 'craft', o, c, n: c.resultCount || 1, from: inputsOf(c.materials) } }))).sort((a, b) => a.way.n - b.way.n);
     const dishes = G.some(isCook) ? recipes.map((r) => ({ id: bare(r.result), way: { kind: 'dish', r, n: 1, from: inputsOf(r.ingridients) } })) : [];
     const grow = () => { for (let more = true; more;) { more = false; for (const { id, way } of [...benches, ...dishes]) if (!w.has(id) && !('CASH' in way.from) && Object.keys(way.from).every((x) => w.has(x))) { w.set(id, way); more = true; } } };
     grow();
@@ -1197,7 +1239,7 @@
       plus(out.lack, id, n);
       const way = w.get(id);
       const shut = !way && !seen.includes(id) && w.shut.get(id); // называем сам недостающий продукт, а не блюдо из него
-      if (shut) { for (const [x, k] of Object.entries(shut)) pull(x, k * n, [...seen, id]); return; }
+      if (shut) { plus(out.dishes, id, n); for (const [x, k] of Object.entries(shut)) pull(x, k * n, [...seen, id]); return; }
       if (!way) return plus(out.hard, id, n);
       if (way.kind === 'crop') plus(out.crops, id, n);
       if (way.kind === 'dish') plus(out.dishes, id, n);
@@ -1208,22 +1250,84 @@
     for (const [id, n] of Object.entries(need)) pull(id, n);
     return out;
   }
+  // Главный сюжет игры: «Любовь Зомби» (кончается заданием «Крылья домой») и «Первые шаги». Их задания идут раньше праздничных.
+  const PLOT = ['chapter_love', 'chapter_help'], plotRank = (q) => { const n = PLOT.indexOf(bare(needs().missions[bare(q.item)].chapter || '')); return n < 0 ? PLOT.length : n; };
+  const plotQuests = () => activeMissions().slice().sort((a, b) => plotRank(a) - plotRank(b));
+  const undone = (q) => needs().missions[bare(q.item)].tasks.map((t) => { const d = (q.tasks || {})[t.id] || {}; return { t, ids: (t.item || []).map(bare), left: d.finished ? 0 : (t.count || 1) - (d.count || 0) }; }).filter((x) => x.left > 0);
+  function benchFor(id, best, open) { // постройка, которая это изготовит: [что, до какого уровня]; своя раньше новой, дешёвая раньше дорогой
+    const list = [];
+    for (const i of items) if (i.type === 'building') for (const c of i.crafts || []) if (bare(c.result || '') === id && !c.mission && !c.playerStatus && !(c.actions || []).length && !(c.materials || []).some((m) => m.item === '@CASH') && open(i.id, Math.max(1, c.level || 0))) list.push([i.id, Math.max(1, c.level || 0)]);
+    return list.sort((a, b) => !!best[b[0]] - !!best[a[0]] || (IT[a[0]].buyCoins || 0) - (IT[b[0]].buyCoins || 0) || a[1] - b[1])[0];
+  }
+  function questParts(w, best, open, have) { // что просят открытые задания: { asked: постройки, units: [разобранные потребности], crafts }
+    const asked = [], units = [];
+    for (const q of plotQuests()) for (const { t, ids, left } of undone(q)) {
+      const id = ids[0];
+      if (t.type === 'upgradeBuilding') { const x = ids.find((y) => open(y, t.level || 1)); if (x) asked.push([x, t.level || 1]); }
+      if (t.type === 'craftItem' && ids.length) {
+        const ready = [...G, ...far()].flatMap((o) => ((IT[bare(o.item)] || {}).crafts || []).filter((c) => ids.includes(bare(c.result || '')) && (o.level || 0) >= (c.level || 0) && !c.delayTime && !(c.materials || []).some((m) => m.item === '@CASH')).map((c) => ({ kind: 'craft', o, c, n: c.resultCount || 1, from: inputsOf(c.materials) }))).filter((x) => x.n <= left || x.n === 1);
+        const way = ready.find((x) => Object.keys(x.from).every((y) => w.has(y))) || ready[0];
+        if (way) { const times = Math.ceil(left / way.n), u = unfold(Object.fromEntries(Object.entries(way.from).map(([x, n]) => [x, n * times])), have, w); u.crafts.push({ id: bare(way.c.result), n: left, way, quest: true }); units.push(u); } else { const b = benchFor(id, best, open); if (b) asked.push(b); }
+      }
+      if (t.type === 'travelToLocation') { const w1 = wayTo(id); if (w1 && w1.gate && (w1.gate.o.level || 0) < w1.gate.need) asked.push([bare(w1.gate.o.item), w1.gate.need]); }
+      if (t.type === 'destroy' || (t.type === 'removeStorageItems' && id === 'MAGIC_WAND')) { // подземные ресурсы рубят палочками: одна на каждую единицу
+        const wood = Object.values(isleBook()).flatMap((x) => x.wood || []).filter(([x]) => ids.includes(x)).map(([, n]) => n).sort((a, b) => a - b).slice(0, left);
+        const n = t.type === 'destroy' ? wood.reduce((a, b) => a + b, 0) : left;
+        if (n) units.push(unfold({ MAGIC_WAND: Math.min(n, 60) }, have, w));
+      }
+      if (t.type === 'cook' && needs().recipe[id]) { // грядки под само блюдо считает questCrops, здесь только то, что варят и изготавливают
+        const from = inputsOf(needs().recipe[id].ingridients), u = unfold(Object.fromEntries(Object.entries(from).map(([x, n]) => [x, n * left])), have, w);
+        for (const x of Object.keys(from)) delete u.crops[x];
+        units.push(u);
+      }
+      if (t.type === 'addStorageItems' && ids.length === 1 && ![...G, ...far()].some((o) => ((IT[bare(o.item)] || {}).crafts || []).some((c) => bare(c.result || '') === id && (o.level || 0) >= (c.level || 0) && !(c.materials || []).some((m) => m.item === '@CASH')))) { const b = benchFor(id, best, open); if (b) asked.push(b); }
+      if (t.type === 'addStorageItems' && ids.length === 1) { const had = have[id]; have[id] = 0; units.push(unfold({ [id]: left }, have, w)); have[id] = had; } // считается только новое
+      if (['sell', 'sendGift', 'sendNonFreeGift', 'removeStorageItems', 'giveItems'].includes(t.type) && ids.length && ids.length <= 5) units.push(unfold({ [ids.find((x) => (have[x] || 0) >= left) || ids.find((x) => w.has(x)) || id]: left }, have, w));
+    }
+    return { asked, units };
+  }
+  // Острова сюжета. С какого на какой ведёт спуск, сказано в подсказках игры («Построй Колодец…», «…пристань на острове Любви»).
+  const UPSTREAM = { un_01: 'main', un_02: 'un_01', un_03: 'un_02', un_04: 'un_03', un_05: 'un_04', un_06: 'un_05', un_07: 'un_06', isle_03: 'main', isle_02: 'isle_03' };
+  const isleBook = () => store.get('isles.' + user, {}); // что мы видели на других островах: { остров: { at, objs, ripe, beds } }
+  function noteIsle() {
+    const objs = G.filter((o) => { const i = IT[bare(o.item)] || {}; return (i.upgrades || []).length || (i.crafts || []).length || (i.travels || []).length; }).map((o) => ({ id: o.id, item: o.item, level: o.level || 0 }));
+    const beds = G.filter(isPlot), ripe = beds.filter((o) => T(o) === 'seed').map((o) => o.jobFinishTime || 0), grow = {};
+    for (const o of beds) if (T(o) === 'seed') grow[bare(o.item)] = (grow[bare(o.item)] || 0) + 1;
+    const wood = G.filter((o) => T(o) === 'woodTree' && o.materialCount > 0).map((o) => [bare(o.item), o.materialCount]);
+    keep('isles', { ...isleBook(), [place]: { at: Date.now(), objs, beds: beds.length, free: beds.length - ripe.length, ripe: ripe.length ? Math.min(...ripe) : 0, grow, wood } });
+  }
+  const far = () => (goal() === 'story' ? Object.entries(isleBook()).flatMap(([loc, x]) => (loc === place ? [] : x.objs.map((o) => ({ ...o, loc })))) : []);
+  const WILD = { CR_41: 'isle_03' }; // чего дома нет: «Брёвна пальмы можно добыть на острове Любви» (подсказка в справочнике)
+  const wild = () => plotQuests().flatMap(undone).filter((x) => x.t.type === 'gain').flatMap((x) => x.ids).filter((i) => WILD[i]);
+  const opened = (loc) => loc === 'main' || (S.locationInfos || []).some((l) => l && l.locationId === loc);
+  const grows = (i) => (i.locations || []).find((l) => UPSTREAM[l] && opened(l) && (isleBook()[l] || { beds: 0 }).beds > 0); // остров, где это семя растёт
+  const canSow = (i) => canBuy(i, Infinity) || goal() === 'story' && !!i.locations && !!grows(i) && !i.buyCash && i.buyCoins > 0 && (i.level || 0) <= S.level && !i.startSellingDate && !i.endSellingDate;
+  const growing = (ids) => G.filter((o) => ids.has(bare(o.item))).length + (goal() === 'story' ? Object.entries(isleBook()).reduce((a, [loc, x]) => a + (loc === place ? 0 : Object.entries(x.grow || {}).reduce((b, [id, n]) => b + (ids.has(id) ? n : 0), 0)), 0) : 0);
+  function gateTo(loc) { // { o, n, need }: чем попасть на остров с соседнего и какой нужен уровень
+    for (const o of [...G, ...far()]) { const n = ((IT[bare(o.item)] || {}).travels || []).findIndex((x) => x.location === loc); if (n >= 0) return { o, n, need: IT[bare(o.item)].travels[n].level || 0 }; }
+    return null;
+  }
+  function wayTo(loc) { // первый ещё не открытый остров на пути: { loc, from, gate }; null — путь открыт
+    const chain = []; for (let l = loc; l && l !== 'main'; l = UPSTREAM[l]) chain.unshift(l);
+    for (const l of chain) if (!opened(l)) return { loc: l, from: UPSTREAM[l], gate: gateTo(l) };
+    return null;
+  }
   let storyMemo = null; // план считаем один раз на каждое состояние фермы
   function storyPlan() {
     if (storyMemo && storyMemo.S === S && storyMemo.goal === goal()) return storyMemo.plan;
     const w = ways(), plan = { focus: [], stuck: [], buy: [], parts: {}, lack: {}, crops: {}, dishes: {}, crafts: [], sets: {}, hard: {}, hold: {}, tight: [], human: '' };
     storyMemo = { S, goal: goal(), plan };
     const best = {}; // лучшая из одинаковых построек
-    for (const o of G) { const id = bare(o.item); if (((IT[id] || {}).upgrades || []).length && (!best[id] || (o.level || 0) > (best[id].level || 0))) best[id] = o; }
+    for (const o of [...G, ...far()]) { const id = bare(o.item); if (((IT[id] || {}).upgrades || []).length && (!best[id] || (o.level || 0) > (best[id].level || 0))) best[id] = o; }
     const top = (id) => ((IT[id] || {}).upgrades || []).length, paid = (id, from, to) => ((IT[id] || {}).upgrades || []).slice(from, to).some((u) => (u.materials || []).some((m) => m.item === '@CASH'));
     const open = (id, to) => (best[id] ? (best[id].level || 0) < Math.min(to, top(id)) && !paid(id, best[id].level || 0, to) : canBuy(IT[id], Infinity) && !paid(id, 0));
-    const hubs = HUBS.filter(([id, to]) => IT[id] && (goal() === 'story' || id === 'B_LIGHTHOUSE') && open(id, to)), asked = [], rest = [];
+    const hubs = HUBS.filter(([id, to]) => IT[id] && (goal() === 'story' || id === 'B_LIGHTHOUSE') && open(id, to)), rest = [];
     if (goal() === 'story') {
-      for (const q of activeMissions()) for (const t of needs().missions[bare(q.item)].tasks) if (t.type === 'upgradeBuilding' && !((q.tasks || {})[t.id] || {}).finished) { const id = (t.item || []).map(bare).find((x) => open(x, t.level || 1)); if (id) asked.push([id, t.level || 1]); }
-      rest.push(...items.filter((i) => ['building', 'pier', 'bridge'].includes(i.type) && (best[i.id] || (i.type === 'building' && i.buyCoins > 0 && !i.buyCash)) && open(i.id, best[i.id] ? top(i.id) : 1)).sort((a, b) => a.buyCoins - b.buyCoins).map((i) => [i.id, top(i.id)]));
+      rest.push(...items.filter((i) => ['building', 'pier', 'bridge'].includes(i.type) && !(best[i.id] || {}).loc && (best[i.id] || (i.type === 'building' && i.buyCoins > 0 && !i.buyCash)) && open(i.id, best[i.id] ? top(i.id) : 1)).sort((a, b) => a.buyCoins - b.buyCoins).map((i) => [i.id, top(i.id)]));
     }
     const st = stock(), zombie = goal() === 'story' && !isHuman();
-    for (const [id, n] of Object.entries(reserve(false, false))) if (st[id]) st[id] = Math.max(0, st[id] - n); // это ждут задания
+    const kept = {}; // это ждут задания
+    for (const [id, n] of Object.entries(reserve(false, false))) if (st[id]) { kept[id] = Math.min(st[id], n); st[id] -= kept[id]; }
     if (zombie) for (const [id, n] of Object.entries(HUMAN_KEEP)) { const k = Math.min(n, st[id] || 0); if (k) { st[id] -= k; plan.hold[id] = k; } } // на Зомбиум
     const seen = new Set(), merge = (u) => { for (const k of ['lack', 'crops', 'dishes', 'sets', 'hold']) for (const [id, n] of Object.entries(u[k])) plan[k][id] = (plan[k][id] || 0) + n; plan.crafts.push(...u.crafts); };
     let first = '';
@@ -1242,7 +1346,15 @@
         for (const [x, n] of Object.entries(need)) if (x !== 'COINS') plan.parts[x] = (plan.parts[x] || 0) + n;
       }
     };
-    consider(hubs); consider(asked); consider(rest);
+    consider(hubs); plan.first = { ...plan.hold }; // они делают детали для всего остального, поэтому материалы сначала им
+    if (goal() === 'story') { // потом то, что просят открытые задания, и только потом прочие постройки
+      const pool = { ...st }; for (const [id, n] of Object.entries(kept)) pool[id] = (pool[id] || 0) + n;
+      const quests = questParts(w, best, open, pool);
+      for (const id of Object.keys(st)) st[id] = Math.min(st[id], Math.max(0, pool[id] || 0));
+      for (const u of quests.units) { merge(u); for (const [id, n] of Object.entries(u.hard)) { plan.hard[id] = Math.max(plan.hard[id] || 0, n); plan.lack[id] = Math.max(plan.lack[id] || 0, n); } }
+      consider(quests.asked);
+    }
+    consider(rest);
     if (zombie && IT[HUMAN]) {
       const left = { ...st };
       for (const id of Object.keys(HUMAN_KEEP)) left[id] = (left[id] || 0) + (plan.hold[id] || 0);
@@ -1371,22 +1483,24 @@
     return ev;
   }
   function crafts(budget) { // изготовить в своих постройках то, что просят задания (plan_crafts)
-    const ev = [], have = stock(), mine = {};
+    const ev = [], have = stock(), mine = {}, byPlan = {};
     if (story()) { // детали по плану раньше заданий: сначала то, из чего делают остальное
       const held = reserve(false, false);
       Object.assign(mine, storyPlan().hold);
-      for (const { id, n, way } of storyPlan().crafts) {
+      for (const { id, n, way, quest } of storyPlan().crafts) {
+        if ((way.o.loc || 'main') !== place) continue; // мастерская на другом острове
         const need = { ...way.from }, coins = need.COINS || 0;
         delete need.COINS;
-        for (let left = n; left > 0 && coins <= budget && Object.entries(need).every(([i, k]) => (have[i] || 0) - (held[i] || 0) >= k); left -= way.n) {
+        for (let left = n; left > 0 && coins <= budget && Object.entries(need).every(([i, k]) => (have[i] || 0) - (held[i] || 0) - (quest ? storyPlan().first[i] || 0 : 0) >= k); left -= way.n) {
           for (const [i, k] of Object.entries(need)) { have[i] -= k; mine[i] = Math.max(0, (mine[i] || 0) - k); }
-          have[id] = (have[id] || 0) + way.n; mine[id] = (mine[id] || 0) + way.n; budget -= coins;
+          have[id] = (have[id] || 0) + way.n; mine[id] = (mine[id] || 0) + way.n; budget -= coins; if (quest) byPlan[id] = (byPlan[id] || 0) + way.n;
           ev.push(item('craft', { objId: way.o.id, itemId: way.c.id }));
         }
       }
     }
     if (goal() !== 'money') for (const t of openTasks('craftItem')) for (const o of G) for (const c of (IT[bare(o.item)] || {}).crafts || []) {
       if (!t.items.includes(bare(c.result)) || (o.level || 0) < (c.level || 0) || c.delayTime) continue;
+      if (byPlan[bare(c.result)]) { t.left -= byPlan[bare(c.result)]; byPlan[bare(c.result)] = 0; }
       const need = Object.fromEntries((c.materials || []).map((m) => [bare(m.item), m.count])), coins = need.COINS || 0;
       delete need.COINS;
       while (t.left > 0 && !need.CASH && coins <= budget && Object.entries(need).every(([i, n]) => (have[i] || 0) - (mine[i] || 0) >= n)) {
@@ -1413,6 +1527,42 @@
     }
     return [ev, budget];
   }
+  // «Установи 50 декораций», «Напиши слово Любовь»: самое дешёвое из списка задания, до 20 за круг.
+  function questDecor(budget, placed, objId, plot = G.find(isPlot)) {
+    const ev = [];
+    if (goal() !== 'story' || !on('build') || !plot) return ev;
+    for (const q of plotQuests()) for (const { t, ids, left } of undone(q)) {
+      if (t.type !== 'buy') continue;
+      const area = (x) => { const s = SOC[(IT[x].objAnim || [])[0]]; return s ? s[2] * s[3] : 99; };
+      const list = ids.filter((x) => ['decoration', 'woodTree'].includes((IT[x] || {}).type) && canBuy(IT[x], Infinity)).sort((a, b) => IT[a].buyCoins - IT[b].buyCoins || area(a) - area(b));
+      if (!list.length || ids.some((x) => ['building', 'cookGrave'].includes((IT[x] || {}).type))) continue;
+      for (let n = Math.min(left, 20); n > 0 && IT[list[0]].buyCoins <= budget; n--) {
+        const spot = nearSpot(list[0], plot.x, plot.y, placed);
+        if (!spot) { if (allowedNow('room' + list[0])) { banned.set('room' + list[0], Date.now() + 6 * 36e5); say('для задания «' + nm(q.item) + '» не хватает места на ферме', true); } break; }
+        placed.push({ item: '@' + list[0], x: spot[0], y: spot[1] }); budget -= IT[list[0]].buyCoins;
+        ev.push(item('buy', { objId: objId + ev.length, itemId: list[0], x: spot[0], y: spot[1] }));
+      }
+    }
+    if (ev.length) say('ставлю украшения для задания: ' + ev.length);
+    return ev;
+  }
+  // «Переоденься в Каску», «Закопай друзей в Противогазе»: купить за монеты, надеть, потом вернуть прежний наряд.
+  function dress(budget) {
+    const ev = [], now1 = S.playerSettings || {}, was = store.get('look.' + user, null), own = new Set((S.buyedClothing || []).map((x) => bare((x && (x.item || x.id)) || x)));
+    const put = (id) => ({ type: 'settings', action: 'setPlayerSettings', playerSettings: { ...now1, [IT[id].hat ? 'hatId' : 'dressId']: id } });
+    if (goal() === 'story') for (const q of plotQuests()) for (const { t, ids } of undone(q)) {
+      const list = ids.filter((x) => (IT[x] || {}).type === 'clothes').sort((a, b) => own.has(b) - own.has(a) || IT[a].buyCoins - IT[b].buyCoins), id = list.find((x) => own.has(x) || isClothes(IT[x], budget));
+      if (!['setClothes', 'bury'].includes(t.type) || !id) continue;
+      if (now1.hatId === id || now1.dressId === id) { if (t.type === 'bury') return ev; continue; }
+      if (!own.has(id)) ev.push(item('buy', { itemId: id }));
+      if (!was) keep('look', { hatId: now1.hatId ?? null, dressId: now1.dressId ?? null });
+      say('надеваю для задания: ' + nm(id));
+      return [...ev, put(id)];
+    }
+    if (was) { keep('look', null); if (was.hatId !== now1.hatId || was.dressId !== now1.dressId) ev.push({ type: 'settings', action: 'setPlayerSettings', playerSettings: { ...now1, ...was } }); }
+    return ev;
+  }
+  const isClothes = (i, budget) => i.type === 'clothes' && !i.buyCash && i.buyCoins > 0 && i.buyCoins <= budget && (i.level || 0) <= S.level && !i.startSellingDate && !i.endSellingDate && sold(i.id);
   // одна постройка за цикл: только то, что просит купить открытое задание.
   // Покупка засчитывается, только пока задание открыто, поэтому нужное будущим заданиям заранее не берём.
   function buildingPlan(budget, placed, objId, look = false) { // look: только назвать постройку, не покупать
@@ -1590,11 +1740,12 @@
         if (offer && money >= offer.buyCoins && G.some((o) => T(o) === k && o.materialCount > 0 && reachable(o))) list.push(offer.id);
       }
     }
-    if (wantsCook(money)) list.push('SC_COOK_GRAVE');
-    if (questWorker(money)) list.push(questWorker(money));
+    const many = (id, top) => Array(Math.max(1, Math.min(top, ...openTasks('buy').filter((t) => t.items.includes(id) && t.left > 0).map((t) => t.left)))).fill(id), hand = questWorker(money); // «купи пять дровосеков»: место сразу под всех, перестановка бывает редко
+    if (wantsCook(money)) list.push(...(goal() === 'story' && openTasks('buy').some((t) => t.items.includes('SC_COOK_GRAVE') && t.left > 0) ? many('SC_COOK_GRAVE', 4 - G.filter(isCook).length) : ['SC_COOK_GRAVE']));
+    if (hand) list.push(...many(hand, 5));
     if (on('build') && story()) list.push(...[...storyPlan().tight.slice(0, 1), ...storyPlan().buy].filter((x) => canBuy(IT[x], money))); // и та, что в прошлый раз не поместилась
     if (on('build')) for (const t of openTasks('buy')) if (t.items.length <= 5) for (const x of t.items) if (['building', 'decoration'].includes((IT[x] || {}).type) && x !== 'D_FLOWER1' && canBuy(IT[x], money)) { list.push(x); break; }
-    return list.slice(0, 4);
+    return list.slice(0, hand ? 9 : 4);
   }
   // Планировщик места. land: клетки N×N, 1 — можно ставить (деревья, камни и чужие участки уже вычтены, всё подвижное нет).
   // things: { id, x, y, w, h } в клетках; wants: { w, h }, чему освободить место. Возвращает ходы, каждый на свободное место.
@@ -1681,7 +1832,8 @@
   async function repack() { // возвращает то, под что освобождено место
     const plots = G.filter(isPlot), N = 128, size = IT.GROUND && SOC[IT.GROUND.objAnim[0]];
     if (!on('pack') || !home || !size || plots.length < 4 || G.some((o) => !rectOf(o))) return [];
-    const ids = roomless(), tight = [], at = plots[0], sizeOf = (id) => SOC[((IT[id] || {}).objAnim || [])[0]];
+    const misses = store.get('misses.' + user, {}), want1 = roomless().filter((id) => !(misses[id] > Date.now())), tight = [], at = plots[0], sizeOf = (id) => SOC[((IT[id] || {}).objAnim || [])[0]];
+    let ids = want1;
     for (const id of ids) { const s = nearSpot(id, at.x, at.y, tight); if (s) tight.push({ item: '@' + id, x: s[0], y: s[1] }); }
     const crowded = tight.length < ids.length, full = on('plots') && plots.length < settings.maxPlots && !nearSpot('GROUND', at.x, at.y, tight);
     if (!crowded && !full) return [];
@@ -1697,12 +1849,19 @@
       if (canMove(o) && home1(o)) things.push({ id: o.id, x, y, w, h, plot: isPlot(o) });
       else for (let i = Math.max(0, x); i < Math.min(N, x + w); i++) for (let j = Math.max(0, y); j < Math.min(N, y + h); j++) land[i * N + j] = 0;
     }
-    const wants = ids.filter(sizeOf).map((id) => ({ w: sizeOf(id)[2], h: sizeOf(id)[3] }));
     let plan = null;
-    for (let turn = 0; turn < 3 && alive(); turn++) { // поиск случайный: берём лучший из трёх
+    for (let turn = 0, tries = new Set(ids).size < ids.length ? 5 : 3; turn < tries && alive(); turn++) { // поиск случайный: берём лучший из трёх
+      const wants = ids.filter(sizeOf).map((id) => ({ w: sizeOf(id)[2], h: sizeOf(id)[3] }));
       const p = await planLayout({ N, land, things, wants, P: size[2], Q: size[3], time: PACK_TIME, rest: () => nap(0) });
-      if (p && (!plan || p.holes > plan.holes)) plan = p;
+      if (p && (!plan || p.fits > plan.fits || (p.fits === plan.fits && p.holes > plan.holes))) plan = { ...p, ids };
+      if (new Set(ids).size < ids.length) { // просили место под нескольких одинаковых: под всех сразу не вышло, просим вдвое меньше лишних
+        if (p && p.fits === ids.length) break;
+        const seen = new Set(), extra = []; ids.forEach((id, i) => { if (seen.has(id)) extra.push(i); seen.add(id); });
+        const drop = new Set(extra.slice(Math.floor(extra.length / 2))); ids = ids.filter((_, i) => !drop.has(i));
+      }
     }
+    if (plan) ids = plan.ids;
+    if (alive() && (!plan || plan.fits <= tight.length)) keep('misses', { ...misses, ...Object.fromEntries(ids.map((id) => [id, Date.now() + 6 * 36e5])) }); // поиск долгий, а ферма за час не меняется
     if (!plan || !alive() || (plan.fits <= tight.length && plan.holes < 3)) return []; // выигрыша нет
     const shift = new Map(G.map((o) => { const c = rectOf(o); return [o.id, [c[0] - o.x, c[1] - o.y, o.rotate || 0]]; }));
     const moves = plan.moves.map(([id, x, y]) => [id, x - shift.get(id)[0], y - shift.get(id)[1], shift.get(id)[2]]);
@@ -1757,15 +1916,90 @@
   }
   const newIslands = () => [...new Set(G.flatMap((o) => (IT[bare(o.item)] || {}).travels || []).map((x) => x.location))].filter((l) => l && l !== 'main' && l !== place && crossing(l)); // пристань достроена, проезд бесплатный, а там ещё не были
   const isleDue = new Map(); // остров → когда там будет что делать
+  const staying = (q) => undone(q).every((x) => x.t.type === 'stayOnLocation'); // ждём на острове, только когда остальное в задании готово: дома в это время никто не работает
+  function errands() { // куда по сюжету идти сейчас: { остров: зачем }
+    const out = {}, plan = storyPlan(), st = stock(), book = isleBook(), add = (loc, why) => { if (loc && loc !== 'main' && !out[loc]) out[loc] = why; };
+    const reach = (loc, why) => { const w = wayTo(loc); if (!w) return add(loc, why); if (w.gate) { if ((w.gate.o.level || 0) >= w.gate.need) add(w.loc, w.loc === loc ? why : 'открыть'); } else if (w.from !== 'main' && !book[w.from]) add(w.from, 'осмотреть'); };
+    for (const q of plotQuests()) for (const { t, ids } of undone(q)) {
+      if (t.type === 'travelToLocation') reach(ids[0], 'задание');
+      if (t.type === 'gain' && WILD[ids[0]] && (isleDue.get(WILD[ids[0]]) || 0) <= Date.now()) reach(WILD[ids[0]], 'рабочие');
+      if (t.type === 'stayOnLocation' && staying(q)) reach(bare(t.location), 'ожидание');
+      if (t.type === 'destroy' && st.MAGIC_WAND) { const loc = Object.keys(book).find((l) => opened(l) && (book[l].wood || []).some(([x, n]) => ids.includes(x) && n <= st.MAGIC_WAND)); if (loc) add(loc, 'рубка'); }
+      if (t.type === 'removeStorageItems' && ids.includes('MAGIC_WAND') && st.MAGIC_WAND) { const loc = Object.keys(book).find((l) => opened(l) && (book[l].wood || []).length); if (loc) add(loc, 'рубка'); }
+      if (t.type === 'buy' && !ids.some((x) => canBuy(IT[x], Infinity))) { const loc = Object.keys(UPSTREAM).find((l) => l !== place && opened(l) && ids.some((x) => IT[x] && IT[x].type === 'woodTree' && IT[x].buyCoins > 0 && IT[x].buyCoins <= S.gameMoney && allows(IT[x], l))); if (loc) add(loc, 'покупка'); }
+    }
+    for (const x of plan.focus) if (x.o && x.o.loc && !Object.keys(x.lack).length) add(x.o.loc, 'улучшение');
+    for (const x of plan.crafts) if (x.way.o.loc && Object.entries(x.way.from).every(([i, n]) => i === 'COINS' || (st[i] || 0) >= n)) add(x.way.o.loc, 'изготовление');
+    for (const loc of Object.keys(UPSTREAM)) if (opened(loc) && !book[loc]) add(loc, 'осмотреть'); // были там без скрипта
+    const sow = questCrops().flatMap((x) => [...x.seeds]).map((id) => grows(IT[id])).filter(Boolean);
+    for (const loc of sow) if (book[loc].free > 0) add(loc, 'посадка');
+    for (const [loc, x] of Object.entries(book)) if (opened(loc) && x.ripe && x.ripe <= now()) add(loc, 'урожай');
+    return out;
+  }
+  async function reachIsle(loc) { // true, если мы на острове
+    const hop = async (e) => { await act([{ type: 'gameState', action: 'gameState', user: null, objId: null, travelId: null, ...e }]); await restart(true); };
+    const near = crossing(loc);
+    if (near) await hop({ locationId: loc, ...near });
+    else if (opened(loc) && !(IT[loc] || {}).paid) await hop({ locationId: loc }); // открытый остров выбирают на глобусе, это бесплатно
+    else {
+      if (UPSTREAM[loc] !== place && UPSTREAM[loc] !== 'main') await hop({ locationId: UPSTREAM[loc] });
+      const way = crossing(loc);
+      if (way) await hop({ locationId: loc, ...way });
+    }
+    if (place === loc) { await landOf(loc); noteIsle(); return true; }
+    return false;
+  }
+  async function storyTrip(loc, why) { // всё, что сюжету нужно на этом острове
+    const has = () => stock(), mine = () => plotQuests().flatMap(undone);
+    if (on('upgrade')) for (let n = 0; n < 4 && alive(); n++) { // спуск, батут, Алтарь: то, что просят задания
+      const st = has(), asks = new Set(mine().flatMap((x) => (x.t.type === 'upgradeBuilding' ? x.ids : x.t.type === 'travelToLocation' ? [((gateTo(x.ids[0]) || {}).o || {}).item || ''].map(bare) : x.t.type === 'craftItem' ? G.filter((o) => ((IT[bare(o.item)] || {}).crafts || []).some((c) => x.ids.includes(bare(c.result || '')) && (o.level || 0) < (c.level || 0))).map((o) => bare(o.item)) : [])));
+      const o = G.find((x) => asks.has(bare(x.item)) && ((IT[bare(x.item)] || {}).upgrades || [])[x.level || 0] && !IT[bare(x.item)].upgrades[x.level || 0].materials.some((m) => m.item === '@CASH' || (m.item === '@COINS' ? S.gameMoney : st[bare(m.item)] || 0) < m.count));
+      if (!o) break;
+      await act([item('upgrade', { objId: o.id })]); say('улучшаю ' + nm(o.item) + ' до ' + ((o.level || 0) + 1) + '-го уровня'); await restart(true);
+    }
+    if (on('craft') && alive()) for (const x of mine()) if (x.t.type === 'craftItem') for (const o of G) for (const c of (IT[bare(o.item)] || {}).crafts || []) {
+      const st = has(), need = inputsOf(c.materials);
+      if (!x.ids.includes(bare(c.result || '')) || (o.level || 0) < (c.level || 0) || c.delayTime || need.CASH || !Object.entries(need).every(([i, n]) => (i === 'COINS' ? S.gameMoney : st[i] || 0) >= n)) continue;
+      await act([item('craft', { objId: o.id, itemId: c.id })]); say('изготовил: ' + nm(c.result)); await restart(true);
+    }
+    const ev = [], spots = [];
+    let wands = has().MAGIC_WAND || 0;
+    for (const x of mine()) if (x.t.type === 'destroy' || (x.t.type === 'removeStorageItems' && x.ids.includes('MAGIC_WAND'))) { // рубим то, что кончится быстрее
+      let left = x.left;
+      for (const o of G.filter((y) => T(y) === 'woodTree' && y.materialCount > 0 && (x.t.type !== 'destroy' || x.ids.includes(bare(y.item)))).sort((a, b) => a.materialCount - b.materialCount)) {
+        const n = x.t.type === 'destroy' ? o.materialCount : Math.min(o.materialCount, left, wands);
+        if (left <= 0 || n <= 0 || n > wands) break;
+        wands -= n; left -= x.t.type === 'destroy' ? 1 : n; o.materialCount -= n; if (!o.materialCount) spots.push(o);
+        ev.push({ type: 'chop', action: 'chop', instruments: { MAGIC_WAND: n }, objId: o.id });
+      }
+    }
+    if (ev.length) { await take(await act(ev)); say('срубил палочками подземных ресурсов: ' + spots.length); await restart(true); }
+    const plot = G.find(isPlot) || { x: (IT[place] || {}).playerI || 20, y: (IT[place] || {}).playerJ || 20 }, buy = questDecor(S.gameMoney - settings.reserve, [], topId() + 1, plot);
+    if (buy.length) { await act(buy); await restart(true); }
+    const q = why === 'ожидание' && plotQuests().find((x) => staying(x) && undone(x).some((y) => bare(y.t.location) === place));
+    if (q) {
+      const name = nm(q.item), hours = Math.ceil(Math.max(...undone(q).map((x) => x.t.time || 0)) / 3600), until = Date.now() + (hours + 1) * 36e5;
+      say('по заданию «' + name + '» остаюсь здесь на ' + hours + ' ч. Дома в это время никто не работает');
+      while (alive() && Date.now() < until && plotQuests().some((x) => x.item === q.item)) { doing('Ждёт на острове «' + nm(place) + '» по заданию «' + name + '»'); await nap(10 * MINUTE); if (alive()) await restart(true); if (place !== loc) break; }
+    }
+  }
   async function islands() {
     if (!on('islands') || !ordinary()) return;
-    const known = otherIslands().map((l) => l.locationId).filter(Boolean), fresh = goal() === 'story' ? newIslands().filter((l) => !known.includes(l)) : [];
-    for (const loc of [...known, ...fresh]) {
-      const way = crossing(loc);
-      if (!alive() || !way || !allowedNow('isle' + loc) || (isleDue.get(loc) || 0) > Date.now()) continue;
+    const known = otherIslands().map((l) => l.locationId).filter(Boolean), fresh = goal() === 'story' ? newIslands().filter((l) => !known.includes(l)) : [], plot = goal() === 'story' ? errands() : {};
+    for (const loc of [...new Set([...Object.keys(plot), ...known, ...fresh])]) {
+      const way = plot[loc] || crossing(loc);
+      if (!alive() || !way || !allowedNow('isle' + loc) || (!plot[loc] && (isleDue.get(loc) || 0) > Date.now())) continue;
       doing('Заходит на остров «' + nm(loc) + '»');
-      await act([{ type: 'gameState', action: 'gameState', locationId: loc, user: null, ...way }]); await restart(true);
+      if (goal() === 'story') await reachIsle(loc);
+      else { await act([{ type: 'gameState', action: 'gameState', locationId: loc, user: null, ...way }]); await restart(true); }
       if (place !== loc) { banned.set('isle' + loc, Date.now() + 6 * 36e5); say('на остров «' + nm(loc) + '» попасть не вышло. 6 часов не пробую', true); await restart(); continue; }
+      if (goal() === 'story' && on('hire')) for (const m of wild().filter((x) => WILD[x] === loc)) { // свой дровосек на острове: первый сразу, ещё двое, пока есть свободный мозг
+        const goalTree = G.find((o) => ['woodTree', 'stone'].includes(T(o)) && o.materialCount > 0 && bare((IT[bare(o.item)] || {}).material || '') === m), kind = goalTree && (T(goalTree) === 'woodTree' ? 'woodGrave' : 'stoneGrave'), b = brains();
+        const team = G.filter((o) => T(o) === kind).length, offer = kind && items.filter((i) => i.type === kind && canBuy(i, S.gameMoney - settings.reserve)).sort((x, y) => x.buyCoins - y.buyCoins)[0];
+        if (!offer || team >= 3 || (team && b.have + b.temporary - b.used < 1)) continue;
+        const spot = nearSpot(offer.id, goalTree.x, goalTree.y, []);
+        if (spot) { await act([item('buy', { objId: topId() + 1, itemId: offer.id, x: spot[0], y: spot[1] })]); await restart(true); say('нанял на острове: ' + nm(offer.id)); }
+      }
       const t = now(), reap = [], ev = [], spots = G.length;
       let picked = 0, planted = 0, sentOut = 0;
       if (on('crops')) for (const o of route(G.filter((x) => T(x) === 'slag' || (T(x) === 'seed' && x.jobFinishTime <= t)))) { if (T(o) === 'seed') { picked++; reap.push(item('pick', { objId: o.id })); } reap.push(item('dig', { objId: o.id })); }
@@ -1783,10 +2017,12 @@
       if (on('crops') && alive()) {
         let budget = S.gameMoney - settings.reserve;
         const buy = [];
-        for (const o of route(G.filter((x) => x.item === '@GROUND'))) { const seed = chooseSeed(budget, []); if (!seed) break; budget -= seed.buyCoins; planted++; buy.push(item('buy', { itemId: seed.id, objId: o.id, x: o.x, y: o.y })); }
+        const tasks = goal() === 'story' ? questCrops() : [];
+        for (const o of route(G.filter((x) => T(x) === 'ground'))) { const seed = chooseSeed(budget, tasks); if (!seed) break; for (const x of tasks) if (x.seeds.has(seed.id)) x.left--; budget -= seed.buyCoins; planted++; buy.push(item('buy', { itemId: seed.id, objId: o.id, x: o.x, y: o.y })); }
         if (buy.length) { await act(buy); await restart(true); }
       }
-      const next = G.map((o) => o.jobFinishTime || o.jobEndTime).filter((x) => x > now()), wait = next.length ? Math.min(...next) - now() : 36e5;
+      if (goal() === 'story' && alive()) { await storyTrip(loc, plot[loc]); if (place === loc) noteIsle(); }
+      const next = G.map((o) => o.jobFinishTime || o.jobEndTime).filter((x) => x > now()), wait = next.length ? Math.min(...next) - now() : goal() === 'story' ? 12 * 36e5 : 36e5;
       isleDue.set(loc, Date.now() + Math.max(wait, 15 * MINUTE));
       if (fresh.includes(loc)) say('открыт новый остров: ' + nm(loc));
       say('остров «' + nm(loc) + '»: собрано грядок ' + picked + ', посажено ' + planted + ', рабочих отправлено ' + sentOut + (spots ? '' : ', на нём пусто'));
@@ -1799,7 +2035,8 @@
     const t = now(), ev = [], reap = [];
     step = 'crops';
     let picked = 0;
-    if (on('takeGifts')) for (const g of S.gifts || []) ev.push({ type: 'gift', action: 'applyGift', gift: { id: g.id } });
+    let refuse = goal() === 'story' ? openTasks('cancelGift').reduce((a, x) => a + x.left, 0) : 0; // «Откажись от подарков»: только от бесплатных
+    if (on('takeGifts')) for (const g of S.gifts || []) ev.push({ type: 'gift', action: refuse > 0 && g.free && refuse-- ? 'cancelGift' : 'applyGift', gift: { id: g.id } });
     // ежедневный бонус: рулетка раз в сутки, когда наступило dailyBonus.playFrom (plan_daily_bonus)
     if (on('bonus') && S.dailyBonus && S.dailyBonus.playFrom != null && S.dailyBonus.playFrom <= t) { ev.push({ type: 'dailyBonus', action: 'play' }); say('ежедневный бонус'); }
     if (on('crops')) for (const o of route(G.filter((x) => T(x) === 'slag' || (T(x) === 'seed' && x.jobFinishTime <= t)))) {
@@ -1811,6 +2048,11 @@
     // закопать соседей-ботов в свободные слоты: каждый даёт мозг (настоящих игроков не трогаем)
     const buried = new Set((S.burySlots || []).map((x) => x.user).filter(Boolean)), bots = Array.from({ length: 10 }, (_, i) => FV.channelid + '.' + FV.siteid + '.b' + (i + 1)).filter((u) => !buried.has(u));
     if (on('bury')) (S.burySlots || []).forEach((x, slot) => { if (x.enabled && !x.user && bots.length) ev.push({ type: 'bury', action: 'bury', user: bots.shift(), slot }); });
+    if (on('bury') && goal() === 'story' && (S.playerStatus || {}).canBury !== false) { // места заняты своими же соседями-ботами: откапываем и закапываем снова
+      const mine = (S.burySlots || []).map((x, slot) => ({ ...x, slot })).filter((x) => /\.b\d+$/.test(x.user || '')), n = Math.max(0, ...plotQuests().flatMap(undone).filter((x) => ['bury', 'digOut'].includes(x.t.type)).map((x) => x.left));
+      for (const x of mine.slice(0, n)) ev.push({ type: 'bury', action: 'digOut', user: x.user, slot: -1 }, { type: 'bury', action: 'bury', user: x.user, slot: x.slot });
+      if (n && mine.length) say('откапываю и закапываю соседей для задания: ' + Math.min(n, mine.length));
+    }
     await placeWorkers();
     const desk = brainDesk(), kitchen = on('cook') ? cooks().filter((e) => e.action !== 'start' || desk.take(G.find((o) => o.id === e.objId))) : []; // повару мозг нужнее: он зарабатывает больше
     const busy = new Set(G.map((o) => o.target && o.target.id).filter(Boolean));
@@ -1827,6 +2069,10 @@
     const play = games();
     if (play.length) { ev.push(...play); say('играю в бесплатные игры построек: ' + [...new Set(play.map((e) => nm(G.find((o) => o.id === e.objId).item)))].join(', ')); }
     ev.push(...kitchen);
+    if (goal() === 'story') for (const x of openTasks('removeStorageItems')) { // «Используй удобрения»: на то, что ещё растёт
+      const beds = G.filter((o) => T(o) === 'seed' && !o.fertilized && o.jobFinishTime > t + MINUTE), have = stock();
+      for (const id of x.items) if ((IT[id] || {}).type === 'fertilizer') for (; (have[id] || 0) > 0 && x.left > 0 && beds.length; have[id]--, x.left--) ev.push(item('fertilize', { objId: beds.shift().id, itemId: id }));
+    }
     if (on('collections')) for (const [id, n] of Object.entries(collectionPlan())) ev.push(item('collect', { itemId: id, count: n }));
     if (on('answer')) invited(S.gifts || []);
     if ((S.gifts || []).length && on('takeGifts')) {
@@ -1853,6 +2099,13 @@
     }
     const sell = !on('sellCrops') ? [] : S.storageItems.filter((s) => crops.has(s.item) && s.count > (hold[bare(s.item)] || 0))
       .map((s) => item('sell', { itemId: bare(s.item), count: s.count - (hold[bare(s.item)] || 0) }));
+    if (goal() === 'story') for (const x of openTasks('sell')) { // «Продай 30 гвоздей»; брёвна и камни только с разрешения
+      const have = stock();
+      for (const id of x.items) {
+        const it = IT[id] || {}, n = sell.some((e) => e.itemId === id) ? 0 : Math.min(x.left, have[id] || 0);
+        if (n > 0 && it.sellCoins > 0 && (on('questStones') || !['S_19', 'S_26'].includes(id))) { x.left -= n; sell.push(item('sell', { itemId: id, count: n })); say('продаю по заданию: ' + nm(id) + ' (' + n + ')'); }
+      }
+    }
     if (dish) { // блюдо продаём, если его не ждут задания и улучшения
       const id = bare(dish.r.result), later = !dish.into && (settings.mode === 'auto' ? (shared.mode || {}).name : settings.mode) !== 'coins' && resale(id, true); // мастерская вот-вот дорастёт: сейчас 210, а потом 800
       const n = (stock()[id] || 0) - Math.max(hold[id] || 0, partChain().dishes[id] || 0) - (later ? SAVE : 0);
@@ -1929,7 +2182,7 @@
     const spare = (story() ? TILL : 0) + (!chef && !saving && wantsCook(Infinity) && allowedNow('roomSC_COOK_GRAVE') ? IT.SC_COOK_GRAVE.buyCoins : 0); // повар окупается быстрее постройки: сначала копим на него
     // одно улучшение постройки за цикл, если всё есть на складе и запас под задания цел (plan_upgrade)
     const have = Object.fromEntries(S.storageItems.map((x) => [bare(x.item), x.count])), late = hold;
-    const aim = story() ? storyPlan().focus.filter((x) => x.o && !Object.keys(x.lack).length).map((x) => x.o) : [], base = aim.length ? reserve(false, false) : hold; // то, что строим сейчас, берёт детали первым
+    const aim = story() ? storyPlan().focus.filter((x) => x.o && !x.o.loc && !Object.keys(x.lack).length).map((x) => x.o) : [], base = aim.length ? reserve(false, false) : hold; // то, что строим сейчас, берёт детали первым
     if (on('upgrade')) for (const o of [...aim, ...G.filter((x) => goal() !== 'money' && !aim.includes(x))]) { // постройки, пристани и мосты
       const hold = aim.includes(o) ? base : late, ups = (IT[bare(o.item)] || {}).upgrades || [], next = ups[o.level || 0];
       if (!next) continue;
@@ -1945,12 +2198,25 @@
     buy.push(...made); budget = left;
     const taken = [hire, chef].filter(Boolean), house = !on('build') || buy.some((e) => e.itemId === 'D_FLOWER1') ? null : buildingPlan(budget - spare, [...placed.filter((x) => !kept.includes(x)), ...taken.map((e) => ({ item: '@' + e.itemId, x: e.x, y: e.y }))], nextId + taken.length);
     if (house) buy.push(house);
+    if (!saving) { buy.push(...questDecor(budget - spare - (house ? IT[house.itemId].buyCoins : 0), [...placed, ...[house, hire, chef].filter(Boolean).map((e) => ({ item: '@' + e.itemId, x: e.x, y: e.y }))], nextId + taken.length + 1)); buy.push(...dress(budget - spare)); }
     // подарить со склада то, что просят задания; получатель — сосед-бот (plan_quest_gifts)
     const inStock = stock(), given = [];
-    if (on('questGifts')) for (const t of openTasks('sendGift')) if (t.items.length === 1) {
+    if (on('questGifts')) for (const t of [...openTasks('sendGift'), ...(goal() === 'story' ? openTasks('sendNonFreeGift') : [])]) if (t.items.length === 1) {
       const n = Math.min(t.left, inStock[t.items[0]] || 0), who = n > 0 ? await wishers(t.items[0]) : [];
       for (let k = 0; k < n; k++) buy.push({ type: 'gift', action: 'sendGift', gift: { item: '@' + t.items[0], count: 1, user: who[k] || FV.channelid + '.' + FV.siteid + '.b1', msg: '' } });
       if (n > 0) given.push([t.items[0], inStock[t.items[0]], n, who.length]);
+    }
+    if (on('questGifts') && goal() === 'story') for (const t of openTasks('sendGift')) if (!t.items.length) {
+      const hold = reserve(false), crops = [...new Set(seeds().map((i) => bare(i.storageItem || '')))].filter((i) => (IT[i] || {}).gift && IT[i].sellCoins > 0 && !HUMAN_KEEP[i]).sort((a, b) => IT[a].sellCoins - IT[b].sellCoins);
+      let left = t.left;
+      for (const id of crops) {
+        const n = Math.min(left, (inStock[id] || 0) - (hold[id] || 0) - given.filter((g) => g[0] === id).reduce((a, g) => a + g[2], 0));
+        if (n <= 0) continue;
+        const who = await wishers(id);
+        for (let k = 0; k < n; k++) buy.push({ type: 'gift', action: 'sendGift', gift: { item: '@' + id, count: 1, user: who[k] || FV.channelid + '.' + FV.siteid + '.b1', msg: '' } });
+        given.push([id, inStock[id], n, who.length]); left -= n;
+        if (!left) break;
+      }
     }
     if (buy.length) { await act(buy); await restart(); }
     tally('spend'); step = '';
@@ -2285,6 +2551,7 @@
     }
     const n = sent.length;
     sent.length = 0; saveTour(); goalNote();
+    if (touring()) replyMarks(); // список «кто стучал» под целью растёт на ходу
     return [ok, n];
   }
   async function eventWalk() {
@@ -2328,6 +2595,7 @@
       await confirm();
     } finally { tourLog().dry = dry; saveTour(); }
     await goTo(user);
+    walkLeft = !alive() || (anyRoom() && all.some(wantsVisit)); // кто-то не открылся или подарок не засчитан: вернёмся через несколько минут
     tourNews(all, seen, sum, dry);
     return sum[0];
   }
@@ -2335,7 +2603,7 @@
     const by = tourLog().by, left = all.filter((u) => !by[u]).length, why = new Map();
     for (const u of all) for (const [name, text] of [...new Map(obstacles(u).map(([a, b]) => [a + ': ' + b, [a, b]])).values()]) { const k = name + ': ' + text.replace(/, ещё \d+ отправлено/, ''); why.set(k, (why.get(k) || 0) + 1); }
     if (seen) say('ивентовые постройки: обошёл друзей ' + seen + (left ? ', осталось ' + left : '') + (n ? ', сервер засчитал ' + ok + ' из ' + n : ', новых подарков нет'));
-    const text = (dry ? 'обход остановлен, свободных ивентовых подарков нет: ' + [...eventKinds().map((k) => nm(k) + ' — ' + whyNot(k)), room.cone() > 0 ? '' : 'сбор с Чудо-ели — ' + cones().length + ' из ' + FEST.trees].filter(Boolean).join('; ') + '. Продолжу, когда сервер снова начнёт их принимать. ' : '')
+    const text = (dry ? 'обход остановлен, свободных ивентовых подарков нет: ' + [...eventKinds().map((k) => nm(k) + ' — ' + whyNot(k)), room.cone() > 0 ? '' : 'сбор с Чудо-ели — ' + cones().length + ' из ' + FEST.trees].filter(Boolean).join('; ') + '. Продолжу в следующий обход. ' : '')
       + (why.size ? 'пропущено: ' + [...why].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, c]) => k + ' (друзей: ' + c + ')').join('; ') : '');
     if (text && told.tour !== text) say(text);
     told.tour = text;
@@ -2343,7 +2611,10 @@
   // Ответили ли мы гостю сегодня, и если нет — почему.
   function replyTo(u) {
     const today = guests(), stuck = obstacles(u);
-    if (treatedToday(u)) return [true, 'наш подарок у него'];
+    if (treatedToday(u)) {
+      const what = goal() === 'guests' ? [...new Set(((tourLog().by[u] || {}).rows || []).filter((r) => r.kind !== 'cone' && (r.res === 'ok' || r.res === 'have') && r.gift).map((r) => r.gift))] : [];
+      return [true, 'наш подарок у него' + (what.length ? ': ' + what.join(', ') : '')];
+    }
     if (friends && !friends.includes(u.split('.').pop())) return [false, 'его нет в друзьях'];
     if (stuck.length) return [false, stuck.map(([name, why]) => name + ': ' + why).join('; ')];
     if (goal() === 'guests') {
@@ -2352,17 +2623,25 @@
     }
     return [false, today.users.includes(u) && !postBook()[u] ? 'у него нет построек для бесплатного подарка' : 'до него ещё не дошли'];
   }
-  function replyNews() {
-    const day = mskDay(), count = { came: 0, ok: 0 }, whys = new Map();
+  function replyMarks() { // отметить в книге гостей, кому сегодня ответили. back — ответ за день, когда гость приходил: завтра он не сотрётся
+    const day = mskDay();
     for (const [u, r] of Object.entries(guestBook)) {
       const [ok, text] = replyTo(u);
       r.reply = { day, ok, text };
+      if (r.days[day]) r.back = r.reply;
       if (ok) r.given = day;
-      if (!r.days[day]) continue;
-      count.came++;
-      if (ok) count.ok++; else { const why = /лимит исчерпан/.test(text) ? 'не хватило подарков, суточный лимит исчерпан' : text; whys.set(why, (whys.get(why) || 0) + 1); }
     }
     saveBook();
+  }
+  const shortWhy = (text) => (/лимит исчерпан/.test(text) ? 'не хватило подарков, суточный лимит исчерпан' : text);
+  function replyNews() {
+    replyMarks();
+    const day = mskDay(), count = { came: 0, ok: 0 }, whys = new Map();
+    for (const r of Object.values(guestBook)) {
+      if (!r.days[day]) continue;
+      count.came++;
+      if (r.reply.ok) count.ok++; else { const why = shortWhy(r.reply.text); whys.set(why, (whys.get(why) || 0) + 1); }
+    }
     const text = 'гостей сегодня: ' + count.came + ', наш подарок есть у ' + count.ok + [...whys].sort((a, b) => b[1] - a[1]).map(([w, n]) => '; ' + w + ': ' + n).join('');
     if (count.came && told.reply !== text) say(text);
     told.reply = text;
@@ -2645,7 +2924,11 @@ const walk = guests().walk; // у кого не было мест или лим�
     const hard = story() ? storyPlan().hard : {};
     const parts = new Set([...Object.keys(hard).map((i) => ({ item: i })), ...G.flatMap((o) => ((IT[bare(o.item)] || {}).upgrades || []).flatMap((u) => u.materials || []))].map((m) => bare(m.item)).filter((i) => (IT[i] || {}).type === 'storage' && IT[i].gift && !free.has(i)));
     const rare = Object.entries(lack).filter(([i]) => parts.has(i)).sort((a, b) => !!hard[b[0]] - !!hard[a[0]] || a[1] - b[1]).slice(0, 1).map(([i]) => i);
-    const best = [...[...new Set(want)].filter((x) => free.has(x)).slice(0, have.length - rare.length), ...rare], todo = best.filter((x) => !have.includes(x));
+    const wishable = (i) => (IT[i] || {}).gift || (IT[i] || {}).type === 'collectionItem';
+    const gifts = (q) => ((IT[q] || {}).tasks || []).filter((t) => t.type === 'applyGift').map((t) => (t.item || []).map(bare).filter((i) => wishable(i) && !free.has(i))).filter((x) => x.length);
+    for (const q of Object.keys(needs().missions)) if (PLOT.includes(bare(needs().missions[q].chapter || ''))) for (const list of gifts(q)) for (const i of list) parts.add(i); // эти слоты потом можно занять другим
+    const asked = goal() === 'story' ? want.filter((i) => !free.has(i) && wishable(i) && !rare.includes(i)).slice(0, 1) : []; // «Прими 100 чеснока»: друг может подарить его только со своего склада
+    const best = [...[...new Set(want)].filter((x) => free.has(x)).slice(0, have.length - rare.length - asked.length), ...asked, ...rare], todo = best.filter((x) => !have.includes(x));
     const slots = have.map((w, i) => [w, i]).filter(([w]) => !w || ((free.has(w) || parts.has(w)) && !best.includes(w))).sort((a, b) => !!a[0] - !!b[0]).map(([, i]) => i);
     const ev = todo.slice(0, slots.length).map((itemId, k) => ({ type: 'wishlist', action: 'add', itemId, index: slots[k] }));
     if (!ev.length) return 0;
@@ -2834,8 +3117,13 @@ const walk = guests().walk; // у кого не было мест или лим�
     say(shared.problem + (enough ? ' Много ошибок подряд, останавливаюсь.' : again ? ' Попробую снова.' : ''), true);
     return Math.min(strikes, 15) * MINUTE;
   }
+  // «Ходить в гости»: обошли всех, кого можно, — следующий обход через сутки от начала этого. Срок переживает перезагрузку страницы.
+  const DAY = 24 * 60 * MINUTE;
+  let walkLeft = true, hurry = false; // walkLeft: обход не закончен; hurry: человек просит начать сейчас
+  const walkRest = () => (goal() === 'guests' ? Math.min(DAY, Math.max(0, store.get('walkAt.' + store.get('user', ''), 0) - Date.now())) : 0);
   async function full() { // полный круг; возвращает, сколько ждать следующего
     const began = Date.now();
+    walkLeft = true;
     acts = {}; stages = {}; stageName = '';
     doing('Подключается к игре');
     await open();
@@ -2861,7 +3149,8 @@ const walk = guests().walk; // у кого не было мест или лим�
     const t = now();
     const times = ripe() || idleCook() ? [t] : G.map((o) => o.jobFinishTime || o.jobEndTime).filter((x) => x > t), signed = (n) => (n >= 0 ? '+' : '−') + Math.abs(n).toLocaleString('ru');
     say('круг закончен: опыт ' + signed(S.experience - was.xp) + ', монеты ' + signed(S.gameMoney - was.coins));
-    const wait = Math.min(Math.max((times.length ? Math.min(...times) - t : 15 * MINUTE) + 5e3, MINUTE), 15 * MINUTE);
+    const daily = touring() && !walkLeft, wait = daily ? Math.max(began + DAY - Date.now(), MINUTE) : Math.min(Math.max((times.length ? Math.min(...times) - t : 15 * MINUTE) + 5e3, MINUTE), 15 * MINUTE);
+    if (daily) { keep('walkAt', Date.now() + wait); say('следующий обход друзей через 24 часа после начала этого'); }
     stageMark(''); farmDetail(); roundDetail(Date.now() - began, wait);
     shareReport();
     return wait;
@@ -3093,13 +3382,14 @@ const walk = guests().walk; // у кого не было мест или лим�
     store.set('speedTold', true);
     trace('запуск: ' + VERSION + ', цель ' + goal() + ', вкладка ' + (document.hidden ? 'в фоне' : 'открыта'));
     if (renewing() && store.get('shareTold', 0) !== SHARE_TERMS) { store.set('shareTold', SHARE_TERMS); say('условия отчётов изменились: ответьте на главной вкладке, отправлять ли их дальше', true); }
-    const beat = setInterval(() => { publish(true); renew(); checkInstalled(); shareReport(); }, 60e3); // обход друзей долгий: новости не ждут конца круга
+    const beat = setInterval(() => { if (shared.nextAt && Date.now() > shared.nextAt + MINUTE) wake('loop'); /* компьютер спал, таймер отстал */ publish(true); renew(); checkInstalled(); shareReport(); }, 60e3); // обход друзей долгий: новости не ждут конца круга
     const flow = friendFlow();
     while (alive()) {
       if (pending) { const name = pending; pending = ''; await perform(name); if (!alive()) break; }
-      let delay;
+      let delay = hurry ? 0 : walkRest();
+      hurry = false;
       const wish = () => JSON.stringify([settings.goal, settings.clearFirst, settings.clearPlots, settings.storyPlots]), asked1 = wish();
-      try { delay = await full(); if (wish() !== asked1) delay = Math.min(delay, 1000); /* цель сменили посреди круга: новый круг сразу */ } catch (e) { delay = trouble(e, true); }
+      if (!delay) try { delay = await full(); if (wish() !== asked1) delay = Math.min(delay, 1000); /* цель сменили посреди круга: новый круг сразу */ } catch (e) { delay = trouble(e, true); }
       if (!alive() || pending) continue;
       shared.phase = ''; shared.nextAt = Date.now() + delay;
       publish();
@@ -3128,6 +3418,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     if (siteWarning() || !permitted(start)) return;
     store.set('state', { ...EMPTY, log: (store.get('state', EMPTY).log || []) }); // новый сеанс: прирост считаем заново
     store.set('on', true);
+    store.set('walkAt.' + store.get('user', ''), 0); // «Запустить» — значит сейчас
     if (location.pathname !== HOME) { store.set('opened', true); location.assign(HOME); return; } // работает со страницы «Об игре», панель там откроется сама
     if (!working()) shared = { ...EMPTY, ...store.get('state', {}) };
     react();
@@ -3151,7 +3442,7 @@ const walk = guests().walk; // у кого не было мест или лим�
       finish();
     });
   }
-  const resume = () => { if (mine) wake('loop'); else tell({ resume: true }); }; // «Продолжить сейчас»
+  const resume = () => { if (mine) { hurry = !!shared.nextAt; wake('loop'); } else tell({ resume: true }); }; // «Продолжить сейчас»
   const cancel = () => { if (mine) { cancelled = true; wake(); } else tell({ cancel: true }); };
   if (channel) channel.onmessage = ({ data }) => {
     if (data.screened) { screenedAt = Date.now(); if (mine && shared.trouble === 'other') wake('loop'); }
@@ -3211,7 +3502,7 @@ const walk = guests().walk; // у кого не было мест или лим�
   const num = (n) => Math.round(n).toLocaleString('ru');
   const plus = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + num(Math.abs(n));
   const clock = (t) => new Date(t).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
-  const left = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+  const left = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); if (s >= 3600) return Math.floor(s / 3600) + ' ч ' + Math.floor(s % 3600 / 60) + ' мин'; return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
   const plural = (n, one, few, many) => n + ' ' + (n % 10 === 1 && n % 100 !== 11 ? one : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? few : many);
 
   const CSS = `
@@ -3286,6 +3577,8 @@ const walk = guests().walk; // у кого не было мест или лим�
     .day { width: 100%; border-collapse: collapse; margin: 6px 0 8px; font-size: 14px; }
     .day th, .day td { padding: 6px 0; text-align: left; border-top: 1px solid var(--line); font-weight: 400; }
     .lines { white-space: pre-line; }
+    .about { font-size: 13px; padding: 6px 0 2px; } .about b { display: block; margin-top: 8px; } .about ol, .about ul { margin: 2px 0 0; padding-left: 20px; } .about li { margin: 3px 0; }
+    .knocks { display: flex; flex-direction: column; gap: 6px; } .came { list-style: none; margin: 4px 0 0; padding: 0; max-height: 320px; overflow-y: auto; } .came li { padding: 6px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
     .day th + th, .day td + td, .day th + td { text-align: right; padding-left: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
     .day thead th { border: 0; color: var(--soft); font-size: 13px; } .day tfoot th, .day tfoot td { font-weight: 600; }
     .promo, .mode { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
@@ -3337,7 +3630,7 @@ const walk = guests().walk; // у кого не было мест или лим�
       const busy = working(), run = wanted(), bad = shared.problem;
       const task = shared.task === 'parcel' ? 'Отправка коллекций' : shared.task && TASKS[shared.task] ? TASKS[shared.task][0] : '';
       title.textContent = blocked ? 'Остановлен сайтом' : !busy ? (run ? 'Запускается' : 'Не запущен') : !run && !task ? 'Останавливается' : shared.trouble === 'other' ? 'Ждёт, пока игра закроется' : shared.trouble === 'login' ? 'Ждёт входа на сайт' : task || (shared.nextAt ? 'Ждёт следующего круга' : 'Играет');
-      sub.textContent = !busy ? (run ? 'Подключается к игре.' : 'Нажмите «Запустить», остальное autoZF сделает сам.') : shared.nextAt ? 'Продолжит через ' + left(shared.nextAt - Date.now()) : shared.phase || 'Подключается к игре';
+      sub.textContent = !busy ? (run ? 'Подключается к игре.' : 'Нажмите «Запустить», остальное autoZF сделает сам.') : shared.nextAt ? 'Продолжит через ' + left(shared.nextAt - Date.now()) + (shared.nextAt - Date.now() > 36e5 ? ', в ' + clock(shared.nextAt) : '') : shared.phase || 'Подключается к игре';
       big.textContent = busy && !run && !task ? 'Останавливается' : run || busy ? 'Остановить' : 'Запустить';
       big.className = run || busy ? 'big stop' : 'big';
       big.disabled = blocked || !navigator.locks || (busy && !run && (!task || cancelled));
@@ -3374,6 +3667,7 @@ const walk = guests().walk; // у кого не было мест или лим�
       readSettings(); previous = { ...settings };
       for (const k of flags) settings[k] = list ? list.includes(k) : DEFAULTS[k] || settings[k];
       Object.assign(settings, { goal: 'none' }, extra);
+      if (previous.goal === 'guests' && working() && !shared.phase) resume(); // иначе новая цель ждала бы до суток
       done(title + (working() ? ' Действует со следующего шага.' : ''));
     };
     el.append(h('div', { className: 'stack' }, h('h3', { textContent: 'Готовые наборы' }), h('p', { className: 'soft', textContent: 'Набор включает своё и выключает остальное. Потом любой пункт можно поменять.' }),
@@ -3488,6 +3782,23 @@ const walk = guests().walk; // у кого не было мест или лим�
     const setting = (name, value) => { readSettings(); settings[name] = cleaned(name, value); saveSettings(); drawSettings(); draw(); };
     const option = (value, textContent) => h('option', { value, textContent }), pick = h('select', { ariaLabel: 'Цель' }, ...Object.entries(GOALS).map(([k, g]) => option(k, g.title)));
     const hint = h('p', { className: 'soft' }), status = h('p', { role: 'status', className: 'lines' });
+    const about = h('div', { className: 'about' }), more = h('details', {}, h('summary', { textContent: 'Подробнее: что делает эта цель' }), about);
+    const now2 = h('button', { type: 'button', className: 'second', textContent: 'Обойти сейчас', onclick: resume });
+    let told2 = '';
+    const alone = { workers: 'Отправлять рабочих за брёвнами и камнями', hire: 'Нанимать новых рабочих', tradesAuto: 'Соглашаться на обмены без вас', promoAuto: 'Активировать промокоды без вас', boxes: 'Открывать сундуки у друзей' }; // подписи, непонятные вне своего раздела
+    function drawAbout(g) { // шаги написаны руками, а что включено и выключено, берём из настроек
+      const mark = g + JSON.stringify(settings);
+      if (mark === told2) return;
+      told2 = mark;
+      const free = GOALS[g].usual || g === 'none', x = GOALS[g], names = { on: [], off: [] };
+      for (const [name, label, , usual, extra = {}] of GROUPS.flatMap(([, list]) => list)) {
+        if (typeof usual !== 'boolean' || extra.hidden || ['turbo', 'accept', 'invite'].includes(name) || (name === 'questStones' && g !== 'story')) continue;
+        const must = (x.must || []).includes(name);
+        if (must || (free ? !(x.off || []).includes(name) : x.may.includes(name))) names[must || settings[name] ? 'on' : 'off'].push(alone[name] || label);
+      }
+      const extra1 = g === 'guests' ? [] : [['Сейчас включено', names.on], ['Выключено вами или по умолчанию', names.off]].filter(([, l]) => l.length).map(([title, l]) => [title, [l.join('; ') + '.']]);
+      about.replaceChildren(...[...ABOUT[g], ...extra1].flatMap(([title, list]) => [h('b', { textContent: title }), list.length > 1 ? h(title === 'По шагам' ? 'ol' : 'ul', {}, ...list.map((textContent) => h('li', { textContent }))) : h('p', { textContent: list[0] })]));
+    }
     const first = h('select', { ariaLabel: 'Режим очистки' }, ...['wood', 'stone', 'both'].map((k) => option(k, CUTS[k])));
     const plots = h('input', { type: 'checkbox' });
     const clear = h('div', {}, h('label', {}, 'Режим', first), h('label', { className: 'tick' }, plots, 'Разрешить удаление грядок, в том числе с растениями'), h('p', { className: 'soft', textContent: 'Только если рабочему со склада не хватает места: столько грядок, сколько он займёт, сначала пустые. Растущий урожай на них пропадёт. Другие объекты не удаляются никогда.' })), crops = h('div', { className: 'plan' });
@@ -3517,7 +3828,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     }
     views.push(() => {
       const g = goal(), me = who(), p = cropPlan(me), list = store.get('seeds.' + me, []), now1 = store.get('goalNow.' + me, {}), done = store.get('grown.' + me, {}), name = (id) => (list.find((x) => x.id === id) || {}).name || id;
-      pick.value = g; first.value = settings.clearFirst; plots.checked = settings.clearPlots; yards.checked = settings.storyPlots; story1.hidden = g !== 'story'; hint.textContent = GOALS[g].hint; clear.hidden = g !== 'clear'; crops.hidden = g !== 'crops';
+      pick.value = g; first.value = settings.clearFirst; plots.checked = settings.clearPlots; yards.checked = settings.storyPlots; story1.hidden = g !== 'story'; hint.textContent = GOALS[g].hint; drawAbout(g); now2.hidden = !(g === 'guests' && working() && wanted() && shared.nextAt && !shared.trouble); clear.hidden = g !== 'clear'; crops.hidden = g !== 'crops';
       const mark = JSON.stringify([me, p, list]);
       if (mark !== drawn) { drawn = mark; drawPlan(p, list); }
       const fresh = now1.goal === g;
@@ -3526,7 +3837,7 @@ const walk = guests().walk; // у кого не было мест или лим�
         : g === 'guests' ? walkText() : fresh && now1.story ? storyText(now1.story, g) : '';
       status.hidden = !status.textContent;
     });
-    return h('div', { className: 'sow goal' }, h('label', {}, h('b', { textContent: 'Цель' }), pick), hint, clear, crops, status, story1);
+    return h('div', { className: 'sow goal' }, h('label', {}, h('b', { textContent: 'Цель' }), pick), hint, more, clear, crops, status, now2, knockView('guests'), story1);
   }
   function storyText(s, g) { // по строке на мысль
     return [...(s.now.length ? s.now.map((x, i) => (i ? 'Потом: ' : 'Сейчас: ') + x + '.') : ['Строить сейчас нечего.']),
@@ -3544,9 +3855,38 @@ const walk = guests().walk; // у кого не было мест или лим�
       const who = store.get('user', ''), n = store.get('goalNow.' + who, {}), sum = store.get('tourSum.' + who, {}), tour = sum.day === mskDay() ? sum : { all: 0, got: 0, none: 0 };
       const real = Object.values(store.get('book.' + who, {})).filter((r) => (r.days || {})[mskDay()]).length; // came не годится: в нём ещё вчерашние долги и просьбы из подписей
       return 'Сегодня к вам стучали: ' + real + '. Ивентовые постройки: обошёл друзей ' + tour.all + ', подарок оставлен или шишка собрана у ' + tour.got + ', таких построек нет у ' + tour.none + '.'
-        + (n.goal === 'guests' && (n.kinds || []).length ? ' По данным сервера: ' + n.kinds.map(([name, k, max]) => name + ' ' + k + ' из ' + max).join(', ') + '.' : '');
+        + (n.goal === 'guests' && (n.kinds || []).length ? '\nПо данным сервера: ' + n.kinds.map(([name, k, max]) => name + ' ' + k + ' из ' + max).join(', ') + '.' : '');
     }
     return 'Сегодня к вам пришли: ' + came + ', ответил: ' + back + ', осталось ответить: ' + (came - back) + '. ' + walked + 'Постучал: ' + w.hit.length + ', стучать некуда: ' + w.empty.length + ', нет мест или кончился лимит: ' + w.later.length + '.';
+  }
+  // Кто стучал за последний день, когда были гости, и кому мы ответили. Имена остаются в браузере: в журнал и отчёты не идут.
+  function knockDay() {
+    const all = bookRows(store.get('book.' + store.get('user', ''), {})), day = all.flatMap((r) => Object.keys(r.days || {})).reduce((a, b) => (a > b ? a : b), ''), came = all.filter((r) => (r.days || {})[day]);
+    const back = (r) => [r.back, r.reply].find((x) => x && x.day === day) || { ok: false, text: 'обход ещё не закончен, отметки нет' };
+    const rows = came.map((r) => ({ r, ...back(r) })), whys = new Map();
+    for (const x of rows) if (!x.ok) whys.set(shortWhy(x.text), (whys.get(shortWhy(x.text)) || 0) + 1);
+    return { day, yes: rows.filter((x) => x.ok), no: rows.filter((x) => !x.ok), whys: [...whys].sort((a, b) => b[1] - a[1]) };
+  }
+  function knockView(only) { // only: показывать лишь при этой цели
+    const sum = h('p'), why = h('p', { className: 'soft lines' }), lists = [['Не ответили', 'no'], ['Ответили', 'yes']].map(([title, key]) => { const head = h('summary'), list = h('ul', { className: 'came' }); return { title, key, head, list, el: h('details', {}, head, list) }; });
+    const el = h('section', { className: 'knocks' }, h('h3', { textContent: 'Кто стучал и кому ответили' }), sum, why, ...lists.map((x) => x.el));
+    let drawn = '';
+    views.push(() => {
+      el.hidden = !!only && goal() !== only;
+      if (el.hidden || el.closest('[hidden]')) return;
+      const d = knockDay(), mark = JSON.stringify(d) + mskDay();
+      if (mark === drawn) return;
+      drawn = mark;
+      const all = d.yes.length + d.no.length;
+      sum.textContent = !all ? 'Пока никто не стучал. Имена появятся здесь после первого обхода.' : (d.day === mskDay() ? 'Сегодня' : d.day.split('-').reverse().slice(0, 2).join('.')) + ' стучали ' + plural(all, 'игрок', 'игрока', 'игроков') + '. Отвечено ' + d.yes.length + ' из ' + all + '.';
+      why.textContent = d.whys.map(([text, n]) => text.charAt(0).toUpperCase() + text.slice(1) + ': ' + n).join('\n'); why.hidden = !d.whys.length;
+      for (const x of lists) {
+        const rows = d[x.key];
+        x.el.hidden = !rows.length; x.head.textContent = x.title + ': ' + rows.length;
+        x.list.replaceChildren(...rows.map(({ r, text }) => h('li', {}, h('a', { href: '/players/' + encodeURIComponent(r.id), target: '_blank', rel: 'noopener', textContent: r.name || 'Игрок без имени' }), r.level ? ', уровень ' + r.level : '', h('p', { className: 'soft', textContent: text.charAt(0).toUpperCase() + text.slice(1) + '.' }))));
+      }
+    });
+    return el;
   }
   function sowView() { // что сажать: сам, ждать или выбранное растение
     const pick = h('select', { ariaLabel: 'Что сажать' }), note = h('p', { className: 'soft' });
@@ -3788,7 +4128,7 @@ const walk = guests().walk; // у кого не было мест или лим�
 
   const dot = h('span', { className: 'dot' }), pillText = h('span');
   const pill = h('button', { type: 'button', className: 'pill', onclick: () => show() }, dot, pillText);
-  const TABS = { home: ['Главная', homeView(false)], settings: ['Что делать', settingsView()], quests: ['Задания', questsView()], tasks: ['Действия', tasksView()], guests: ['Гости', h('div', {}, tourView(), guestsView())], parcel: ['Коллекции', parcelView()] };
+  const TABS = { home: ['Главная', homeView(false)], settings: ['Что делать', settingsView()], quests: ['Задания', questsView()], tasks: ['Действия', tasksView()], guests: ['Гости', h('div', {}, knockView(), tourView(), guestsView())], parcel: ['Коллекции', parcelView()] };
   const tabs = h('div', { className: 'tabs', role: 'tablist' }), body = h('div', { className: 'body' });
   for (const [name, [title, view]] of Object.entries(TABS)) {
     const tab = h('button', { type: 'button', role: 'tab', id: 'tab-' + name, textContent: title, onclick: () => show(name) });
