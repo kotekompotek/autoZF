@@ -2324,10 +2324,9 @@ def seated(web, coins, seats):
     """Одна растущая грядка слева, место под постройку 8×8 отведено справа, хотя ближе есть другое."""
     house = building(HOUSE, needs(S_1=500), buyCoins=2000) | {"objAnim": ["single"]}
     field = {10: ("P_1", 0, 0, {"jobFinishTime": 9_000_000})}
-    browser, site = clear_farm(
-        web, field, {}, brains=0, size=(16, 8), source=with_items(*crew_items(), house)
-    )
-    site.coins, site.prices = coins, {"S_1": 22}
+    source = with_items(*crew_items(), house, quest_of("Q_1", ("upgradeBuilding", HOUSE, 1)))
+    browser, site = clear_farm(web, field, {}, brains=0, size=(16, 8), source=source)
+    site.coins, site.prices, site.missions = coins, {"S_1": 22}, [OPEN]
     kept = {"goal": "story", "list": [{"id": HOUSE, "x": 8, "y": 0}] if seats else []}
     page = browser.open(
         **{
@@ -2354,12 +2353,12 @@ def test_beds_do_not_take_a_reserved_place(web, seats):
 def crowded_story(web, row, leave=4, coins=20000, goal="story", allowed=True, broken=("", "")):
     """Ферма сплошь в грядках 4×4, постройка 8×8 встанет только на место четырёх."""
     house = building(HOUSE, needs(S_1=500), buyCoins=2000) | {"objAnim": ["single"]}
-    source = with_items(*crew_items(), house)
+    source = with_items(*crew_items(), house, quest_of("Q_1", ("upgradeBuilding", HOUSE, 1)))
     for old, new in (("leave: 100", f"leave: {leave}"), broken):
         assert not old or source.count(old) == 1, old
         source = source.replace(old, new) if old else source
     browser, site = clear_farm(web, bed_row(row), {}, brains=0, size=(16, 8), source=source)
-    site.coins, site.prices = coins, {"S_1": 22}
+    site.coins, site.prices, site.missions = coins, {"S_1": 22}, [OPEN]
     page = browser.open(
         **{
             "autozf.settings": {"goal": goal, "storyPlots": allowed},
@@ -2473,16 +2472,72 @@ def test_story_makes_parts_of_parts(web):
     assert site.storage["WIRE"] == 1
 
 
-@pytest.mark.parametrize(("goal", "coins", "bought"), [
-    ("story", 20000, ["B_HUT"]), ("story", 5500, []), ("money", 20000, []), ("none", 20000, []),
+@pytest.mark.parametrize(("goal", "coins", "asked", "bought"), [
+    ("story", 20000, True, [HOUSE]), ("story", 5500, True, []), ("story", 20000, False, []),
+    ("money", 20000, True, []),
 ])  # fmt: skip
-def test_story_buys_buildings_cheapest_first_and_keeps_some_coins(web, goal, coins, bought):
+def test_story_buys_only_what_quests_ask_for_and_keeps_some_coins(web, goal, coins, asked, bought):
     rows = [
-        building("B_DEAR", needs(CR_44=5), buyCoins=9000),
+        building("B_DEAR", needs(CR_44=5), buyCoins=1000),
         building(HOUSE, needs(CR_44=5), buyCoins=2000),
+        quest_of("Q_1", ("upgradeBuilding", HOUSE, 1)),
     ]
-    site, _ = play_goal(web, goal, *rows, coins=coins, plots=False)
+    missions = [OPEN] if asked else []
+    site, _ = play_goal(web, goal, *rows, coins=coins, plots=False, missions=missions)
     assert [e["itemId"] for e in site.did("buy") if e["itemId"].startswith("B_")] == bought
+
+
+def story_now(page):
+    return page.evaluate("JSON.parse(localStorage['autozf.goalNow.1.103.777']).story.now")
+
+
+@pytest.mark.parametrize(("crops", "sites"), [(0, 6), (3000, 1)])
+def test_story_runs_as_many_sites_as_beds_can_feed(web, crops, sites):
+    """Ждать подарка можно хоть шести постройкам, а урожай на все сразу поле не вырастит."""
+    names = [f"B_N{n}" for n in range(6)]
+    need = needs(CR_44=5, S_1=crops) if crops else needs(CR_44=5)
+    rows = [building(x, need, buyCoins=100 + n) for n, x in enumerate(names)]
+    _, page = play_goal(web, "story", *rows, objects=[(x, {"level": 0}) for x in names])
+    assert len(story_now(page)) == sites
+
+
+def test_story_is_calm_when_the_next_quest_is_already_done(web):
+    """Дом уже вырос до уровня, которого попросит следующее задание: следующих материалов у него нет."""
+    first = quest_of("Q_1", ("addStorageItems", "PAINT", 9), chapter="@chapter_love", open=["@Q_2"])
+    second = quest_of("Q_2", ("upgradeBuilding", HOUSE, 1), chapter="@chapter_love")
+    crafts = [{"id": "1", "level": 0, "result": "@PAINT", "materials": [{"item": "@S_1", "count": 3}]}]  # fmt: skip
+    rows = [building(LIGHT, crafts=crafts), building(HOUSE, needs(S_1=4)), thing("PAINT"), first, second]  # fmt: skip
+    objects = [(LIGHT, {"level": 0}), (HOUSE, {"level": 1})]
+    site, _ = play_goal(web, "story", *rows, objects=objects, storage={"S_1": 40}, missions=[OPEN])
+    assert site.storage["PAINT"] == 9 and not site.did("upgrade")
+
+
+@pytest.mark.parametrize(("tasks", "stands", "left"), [
+    ([("upgradeBuilding", HOUSE, 1)], False, 40),
+    ([("upgradeBuilding", HOUSE, 1)], True, 40),  # стоит: считаем один раз
+    ([("upgradeBuilding", HOUSE, 1), ("collect", "C_1", 5)], False, 0),  # находки не от нас зависят
+    ([], False, 0),
+])  # fmt: skip
+def test_story_grows_for_the_quest_after_the_open_one(web, tasks, stands, left):
+    """За открытым заданием ждёт другое: его урожай не продаём, хотя просить ещё рано."""
+    crafts = [{"id": "1", "level": 0, "result": "@PAINT", "materials": [{"item": "@S_1", "count": 3}]}]  # fmt: skip
+    first = quest_of("Q_1", ("addStorageItems", "PAINT", 9), chapter="@chapter_love", open=["@Q_2"])
+    rows = [building(LIGHT, crafts=crafts), building(HOUSE, needs(S_1=40, CR_44=5), buyCoins=900000),
+            thing("PAINT"), first, quest_of("Q_2", *tasks, chapter="@chapter_love")]  # fmt: skip
+    objects = [(LIGHT, {"level": 0})] + [(HOUSE, {"level": 0})] * stands
+    site, _ = play_goal(web, "story", *rows, objects=objects, storage={"S_1": 100}, missions=[OPEN])
+    assert site.storage["PAINT"] == 9
+    assert site.storage.get("S_1", 0) == left
+
+
+@pytest.mark.parametrize(("asked", "built"), [(True, 0), (False, 1)])
+def test_story_keeps_coins_for_the_quest_before_other_buildings(web, asked, built):
+    """Задание просит купить дом за 20 000: чужое улучшение за 3000 подождёт."""
+    rows = [building("B_OTHER", needs(COINS=3000)), building(HOUSE, buyCoins=20000),
+            quest_of("Q_1", ("buy", HOUSE, 1), chapter="@chapter_love")]  # fmt: skip
+    site, _ = play_goal(web, "story", *rows, objects=[("B_OTHER", {"level": 0})], coins=21000,
+                        missions=[OPEN] if asked else [])  # fmt: skip
+    assert len(site.did("upgrade")) == built
 
 
 @pytest.mark.parametrize(("stock", "built"), [(3, 0), (5, 1)])
@@ -2580,6 +2635,28 @@ def test_story_frees_a_wish_made_for_a_dish_it_cannot_cook(web):
     launch(page)
     wait_state(page, "s.cycles === 1 && s.nextAt && !s.problem")
     assert [(e["itemId"], e["index"]) for e in site.did("add") if e["type"] == "wishlist"] == [(PEACE, 0)]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("goal", "slots", "mine", "asked"),
+    [
+        ("none", ["@OLD"], ["OLD"], [(PEACE, 0)]),  # ставили сами, постройки в плане уже нет
+        ("none", ["@OLD"], [], []),  # поставил игрок: не трогаем
+        ("story", ["@OLD"], [], [(PEACE, 0)]),  # подарку для стройки встать некуда
+        ("story", ["@OLD", None], [], [(PEACE, 1)]),  # есть пустое место
+        ("story", ["@OLD", "@OLD_2"], ["OLD_2"], [(PEACE, 1)]),  # сначала уступает своё
+    ],
+)
+def test_an_old_wish_does_not_hold_the_slot_forever(web, goal, slots, mine, asked):
+    olds = [thing("OLD", gift=True), thing("OLD_2", gift=True)]
+    browser = web(with_items(building(HOUSE, needs(**{PEACE: 5})), *olds))
+    site = browser.site
+    site.objects.append(site.obj(60, HOUSE, 60, 60, level=0))
+    site.extra = {"wishlist": slots}
+    page = browser.open(**{"autozf.settings": {"goal": goal}, "autozf.wishes.1.103.777": mine, "autozf.guests.1.103.777": busy_day()})  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt && !s.problem")
+    assert [(e["itemId"], e["index"]) for e in site.did("add") if e["type"] == "wishlist"] == asked
 
 
 @pytest.mark.parametrize("goal", ["story", "none"])
