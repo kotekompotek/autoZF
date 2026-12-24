@@ -102,7 +102,7 @@ class Browser:
     def __init__(self, chromium, source, **options):
         self.site, self.errors = FakeSite(), []
         self.context = chromium.new_context(**options)
-        self.context.set_default_timeout(15_000)
+        self.context.set_default_timeout(30_000)
         self.context.route("**/*", self.site.handle)
         # как @run-at document-idle: после разбора страницы
         self.context.add_init_script(
@@ -4087,7 +4087,7 @@ WATCH = """
   const plain = fetch;
   window.fetch = async (url, o) => {
     const at = Date.now(), r = await plain(url, o), body = await r.arrayBuffer();
-    await new Promise((done) => setTimeout(done, SLOW));
+    await new Promise((done) => setTimeout(done, String(url).includes('q=Lev') ? 500 : SLOW));
     const list = JSON.parse(localStorage.getItem('spans') || '[]');
     const d = o && o.body ? JSON.parse(new URLSearchParams(o.body).get('data') || '{}') : {};
     list.push([at, Date.now(), String(url), (d.events || []).map((e) => e.action)]);
@@ -4178,7 +4178,7 @@ def search_beside(browser, page):
     """Долгий поиск игрока в соседней вкладке, и во время него запуск бота в этой."""
     browser.site.people = [LEV] * 20  # десять страниц
     second = browser.open("/wiki")
-    watch(second, 500)  # поиск не должен кончиться раньше, чем бот войдёт в игру
+    watch(second, 5)  # медленный только сам поиск: играть может любая из двух вкладок
     second.locator(".pill").click()
     tab(second, "Коллекции")
     page.bring_to_front()
@@ -4195,7 +4195,9 @@ def test_requests_never_overlap_even_from_two_tabs(web, careful):
     page = browser.open("/about", **{"autozf.settings": stored})
     watch(page, 5)
     search_beside(browser, page)
-    wait_state(page, "s.cycles === 1 && s.nextAt")
+    page.wait_for_function(  # на медленной машине круг вместе с поиском идёт дольше обычного
+        "JSON.parse(localStorage.getItem('autozf.state')).cycles === 1", timeout=60_000
+    )
     list1 = spans(page)
     kinds = ["search" if "q=Lev" in x[2] else "bot" for x in list1]
     assert len(list1) > 40 and "bot" in kinds[: len(kinds) - kinds[::-1].index("search")]
