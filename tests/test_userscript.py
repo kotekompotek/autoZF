@@ -77,10 +77,14 @@ def test_script_loads_nothing_from_elsewhere():
     assert code.count("GM_xmlhttpRequest(") == 1 and header("connect") == ["textdb.dev"]
 
 
-def test_dig_spots_match_the_python_bot():
-    spots = json.loads(re.search(r"const DIG_SPOTS = (\{.*?\});\n", SOURCE).group(1))
-    data = json.loads((ROOT / "autozf/data/dig_spots.json").read_text(encoding="utf-8"))
-    assert spots == {name: places for name, places in data.items() if name != "_about"}
+def test_dig_odds_match_the_data_file():
+    odds = json.loads(re.search(r"const DIG_ODDS = (\{.*?\});\n", SOURCE).group(1))
+    data = json.loads((ROOT / "autozf/data/dig_odds.json").read_text(encoding="utf-8"))
+    assert odds == data
+    places = {o: row for row, objects in data["places"].items() for o in objects.split()}
+    assert places["B_SKLEP"] == "C_1:6 C_10:6"  # как на странице Склепа в справочнике
+    for row in data["places"]:  # под объектом из таблицы вещь выпадает примерно в трети копок
+        assert 0.1 < sum(1 / int(x.split(":")[1]) for x in row.split()) < 0.5
 
 
 @pytest.fixture(scope="module")
@@ -106,7 +110,9 @@ class Browser:
         )
 
     def open(self, path="/", allowed=True, **stored):
-        """Открыть вкладку. allowed: человек уже подтвердил, что поддержка ему разрешила."""
+        """Открыть вкладку. allowed: человек пользовался скриптом до 1.23.0 и подтвердил, что поддержка ему разрешила."""
+        if allowed and not self.context.pages:
+            stored = {"autozf.schema": 1, **stored}
         if allowed:
             stored = {"autozf.allowed": True, **stored}
         page = self.context.new_page()
@@ -223,6 +229,227 @@ def test_all_digs_go_to_the_twenty_best_farms(web):
     launch(page)
     wait_state(page, "s.cycles === 1")
     assert len(site.dug) == 100 and set(site.dug) == site.rich
+
+
+def digging(web, objects, *rows, missions=()):
+    """Один друг, у которого стоит только заданное; соседи-боты сегодня уже пройдены."""
+    browser = web(with_items(*rows))
+    site = browser.site
+    site.friends, site.bare = [20], {"1.103.20"}
+    site.fest["1.103.20"] = [site.obj(n, i, n, 30) for n, i in objects.items()]
+    site.missions = list(missions)
+    return browser, {"day": busy_day()["day"], "users": [f"1.103.b{n}" for n in range(1, 11)], "digs": 0}  # fmt: skip
+
+
+def dug_at(site):
+    return [e["objId"] for e in site.did("remoteDig")]
+
+
+def test_digs_follow_the_odds_for_the_wanted_collection(web):
+    things = [f"T_{n}" for n in range(1, 6)]
+    rows = [{"id": "C_1", "type": "collection", "name": "Звёздная", "items": things, "prizes": []},
+            {"id": "B_SKLEP", "type": "building", "name": "Склеп", "objAnim": ["small"]},
+            {"id": "SC_STONE_GRAVE", "type": "stoneGrave", "name": "Камнетёс", "objAnim": ["small"]},
+            {"id": "ROCK", "type": "stone", "name": "Камень", "objAnim": ["small"]},
+            {"id": "Q_1", "type": "gameMission", "name": "Сбор", "tasks": [
+                {"id": "T1", "type": "collect", "item": ["@C_1"], "count": 1}]}]  # fmt: skip
+    objects = {51: "ROCK", 52: "SC_STONE_GRAVE", 53: "ROCK", 54: "B_SKLEP", 55: "ROCK", 56: "ROCK"}
+    quest = {"item": "@Q_1", "type": "gameMission", "finished": False, "tasks": {}}
+    browser, day = digging(web, objects, *rows, missions=[quest])
+    page = browser.open(**{"autozf.guests.1.103.777": day | {"digs": 98}})  # осталось две копки
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert set(dug_at(browser.site)) == {54, 52}  # Склеп: 1 из 6, Камнетёс: 1 из 9, камни: 1 из 368
+
+
+FULL = {f"{c}_{n}": 1 for c in ("C_1", "C_9") for n in range(1, 6)}
+ONLY = {c: {k: 1 for k in FULL if k.startswith(c)} for c in ("C_1", "C_9")}
+
+
+@pytest.mark.parametrize(
+    ("have", "first"),
+    [
+        ({}, 52),
+        (ONLY["C_1"], 52),
+        (ONLY["C_9"], 54),
+        (FULL | {"C_1_2": 0}, 54),
+        (ONLY["C_1"] | {"C_1_2": 0}, 52),
+    ],
+)
+def test_digs_go_only_for_items_still_missing(web, have, first):
+    """Склеп: C_1 в 1/6. Камнетёс: C_1 и C_9 по 1/9. Собранный набор больше не ищем."""
+    sets = [{"id": c, "type": "collection", "name": c, "items": [f"{c}_{n}" for n in range(1, 6)], "prizes": []}
+            for c in ("C_1", "C_9")]  # fmt: skip
+    rows = [*sets, {"id": "B_SKLEP", "type": "building", "name": "Склеп", "objAnim": ["small"]},
+            {"id": "SC_STONE_GRAVE", "type": "stoneGrave", "name": "Камнетёс", "objAnim": ["small"]},
+            {"id": "Q_1", "type": "gameMission", "name": "Сбор", "tasks": [
+                {"id": f"T{n}", "type": "collect", "item": ["@" + c["id"]], "count": 1} for n, c in enumerate(sets)]}]  # fmt: skip
+    quest = {"item": "@Q_1", "type": "gameMission", "finished": False, "tasks": {}}
+    browser, day = digging(web, {52: "SC_STONE_GRAVE", 54: "B_SKLEP"}, *rows, missions=[quest])
+    treasure = [{"user": f"1.103.{n}", "count": 0} for n in range(500, 519)]  # 95 копок
+    treasure.append({"user": "1.103.600", "count": 1})  # и ещё 4: осталась одна
+    browser.site.extra = {"collectionItems": have, "remoteTreasure": treasure}
+    page = browser.open(**{"autozf.guests.1.103.777": day | {"digs": 100}})  # свой счётчик врёт
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert dug_at(browser.site) == [first]
+
+
+def test_no_free_digs_left_by_the_server_count(web):
+    browser, day = digging(web, FENCES)
+    browser.site.extra = {"remoteTreasure": [{"user": f"1.103.{n}", "count": 0} for n in range(500, 520)]}  # fmt: skip
+    browser.site.storage = {"SHOVEL_EXTRA": 3}  # под забором ничего нужного: лопаты бережём
+    page = browser.open(**{"autozf.guests.1.103.777": day})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert dug_at(browser.site) == []
+
+
+@pytest.mark.parametrize(
+    ("cook", "stops"),
+    [
+        ({"currentRecipe": "@RECIPE_1", "jobEndTime": -1}, True),
+        ({"currentRecipe": "@RECIPE_1", "jobEndTime": -1, "pendingRecipes": ["@RECIPE_1"]}, False),
+        ({"currentRecipe": None, "materials": []}, False),
+    ],
+)
+def test_long_walk_is_cut_short_for_an_idle_cook(web, cook, stops):
+    """Очередь повара кончилась: домой. Ещё варит или варить не из чего: обходим дальше."""
+    source = with_items(*kitchen())
+    assert source.count("const ROUNDS = 15 * 60e3") == 1
+    browser = web(source.replace("const ROUNDS = 15 * 60e3", "const ROUNDS = -1"))
+    site = browser.site
+    site.objects = [o for o in site.objects if o["item"] not in ("@P_1", "@GROUND", "@SLAG")]
+    site.objects.append(site.obj(60, "COOK", 60, 60, isUp=True, **cook))
+    site.storage, site.coins = {"S_1": 0}, 0
+    page = browser.open(**{"autozf.settings": {"crops": False, "plots": False}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    away = {
+        e["user"] for e in site.did("gameState") if ".b" in str(e["user"])
+    }  # соседи: их обходит только обход
+    assert (len(away) == 0) == stops
+
+
+@pytest.mark.parametrize(("hired", "bought"), [(0, 0), (1, 1)])
+def test_quest_building_is_bought_after_the_rest_of_the_quest(web, hired, bought):
+    """«Шопинг»: повара и Купидон. Поваров бот сам не купит, поэтому и на Купидона пока не тратит."""
+    rows = [{"id": "CUPID", "type": "building", "name": "Купидон", "buyCoins": 500, "objAnim": ["small"]},
+            {"id": "COOKS", "type": "cookGrave", "name": "Повара", "buyCoins": 900, "objAnim": ["small"]},
+            {"id": "Q_1", "type": "gameMission", "name": "Шопинг", "tasks": [
+                {"id": "T1", "type": "buy", "item": ["@COOKS"], "count": 1},
+                {"id": "T2", "type": "buy", "item": ["@CUPID"], "count": 1}]}]  # fmt: skip
+    browser = web(with_items(*rows))
+    site = browser.site
+    site.coins = 5000
+    tasks = {"T1": {"count": hired, "finished": bool(hired)}}
+    site.missions = [{"item": "@Q_1", "type": "gameMission", "finished": False, "tasks": tasks}]
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert len([e for e in site.did("buy") if e["itemId"] == "CUPID"]) == bought
+
+
+FENCES = {n: "FENCE" for n in range(51, 57)}
+
+
+def test_secret_treasure_is_dug_in_one_place(web):
+    browser, day = digging(web, FENCES)
+    site = browser.site
+    site.klads["1.103.20"] = (2, 0)
+    page = browser.open(**{"autozf.guests.1.103.777": day})
+    site.klads = {"1.103.20": (51, 3)}
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    dug = dug_at(site)
+    at = dug.index(51)
+    assert len(dug) == 5 and dug[at : at + 4] == [51] * min(4, 5 - at)
+    log = str(state(page)["log"])
+    assert "нашёл секретный клад" in log and "сервер отказал" not in log
+
+
+@pytest.mark.parametrize("spades", [0, 5])
+def test_unfinished_treasure_takes_spades_or_waits_for_tomorrow(web, spades):
+    browser, day = digging(web, FENCES)
+    site = browser.site
+    site.klads, site.storage = {"1.103.20": (53, 6)}, {"SHOVEL_EXTRA": spades}
+    known = {"1.103.20": {"id": 53, "item": "FENCE", "n": 0, "at": 0}}
+    page = browser.open(**{"autozf.guests.1.103.777": day})
+    page.evaluate("k => { for (const u in k) k[u].at = Date.now(); localStorage['autozf.klads.1.103.777'] = JSON.stringify(k); }", known)  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    dug = dug_at(site)
+    saved = page.evaluate("JSON.parse(localStorage['autozf.klads.1.103.777'])")
+    if spades:  # пять бесплатных и две супер-лопаты: на седьмой клад кончился
+        assert dug == [53] * 7 and saved == {}
+    else:
+        assert dug == [53] * 5 and saved["1.103.20"]["n"] == 5
+        assert "вернусь завтра" in str(state(page)["log"])
+
+
+@pytest.mark.parametrize(("brains", "sent"), [(1, 0), (2, 0), (3, 1), (4, 2)])
+def test_worker_waits_at_home_for_a_free_brain(web, brains, sent):
+    """Мозг держат повар за работой (два), остальное делят дровосеки."""
+    browser = web(with_items(*kitchen(), {"id": "COOK2", "type": "cookGrave", "name": "Повара", "brainsCount": 2, "objAnim": ["small"]}))  # fmt: skip
+    site = browser.site
+    site.objects += [site.obj(70 + n, "TREE", 70 + n * 3, 70, materialCount=5) for n in range(3)]
+    site.objects += [site.obj(61, "WG", 60, 66), site.obj(60, "COOK2", 60, 60, isUp=True, currentRecipe="@RECIPE_1")]  # fmt: skip
+    site.brains, site.extra = brains, {"playerStatus": {"id": "PS", "useBrain": False}}
+    page = browser.open(
+        **{"autozf.settings": {"hire": False}, "autozf.guests.1.103.777": busy_day()}
+    )
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert len(site.did("gain")) == sent
+    log = str(state(page)["log"])
+    assert "SERVER_NO_BRAINS" not in log and ("ждут свободного мозга" in log) == (sent < 2)
+
+
+def own_island(web, travel=None, stored=None):
+    """Свой остров с грядками и дровосеком, на него ведёт пристань."""
+    pier = {"id": "PIER", "type": "pier", "name": "Пристань", "objAnim": ["small"],
+            "travels": [{"location": "isle_x", "level": 2, "dontOpenLocation": False} | (travel or {})]}  # fmt: skip
+    browser = web(with_items(pier, {"id": "isle_x", "type": "location", "name": "Песочный"}))
+    site = browser.site
+    site.objects.append(site.obj(90, "PIER", 90, 90, level=2))
+    site.islands = [{"locationId": "isle_x", "maxGameObjectId": 205, "occupiedBrainsCount": 1}]
+    site.isles = {"isle_x": [
+        site.obj(200, "P_1", 0, 0, jobFinishTime=-1), site.obj(201, "GROUND", 4, 0),
+        site.obj(202, "TREE", 30, 30, materialCount=9), site.obj(203, "WG", 32, 30)]}  # fmt: skip
+    page = browser.open(
+        **{"autozf.settings": {"islands": True} | (stored or {}), "autozf.guests.1.103.777": busy_day()}
+    )  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    return site, str(state(page)["log"])
+
+
+def test_own_island_is_harvested_and_planted(web):
+    site, log = own_island(web)
+    trip = next(e for e in site.did("gameState") if e["locationId"] == "isle_x")
+    assert (trip["user"], trip["objId"], trip["travelId"]) == (None, 90, 0)
+    assert [e["objId"] for e in site.did("pick") if e.get("objId") == 200] == [200]
+    assert {e["objId"] for e in site.did("buy") if e["itemId"] == "P_1"} >= {200, 201}
+    assert (203, 202) in [(e["objId"], e.get("extraId")) for e in site.did("gain")]
+    bought = {e["itemId"] for e in site.abroad if e["action"] == "buy"}
+    assert bought == {"P_1"}  # на острове покупаются только семена
+    assert "остров «Песочный»: собрано грядок 1, посажено 2, рабочих отправлено 1" in log
+    assert site.isle == "main"
+
+
+@pytest.mark.parametrize("travel", [
+    {"level": 3}, {"materials": [{"item": "@COINS", "count": 5}]}, {"requirements": [{"x": 1}]},
+    {"actions": [{"type": "replaceObjects"}]}, {"dontOpenLocation": True}, {"probability": True},
+])  # fmt: skip
+def test_costly_or_risky_crossings_are_left_alone(web, travel):
+    site, _ = own_island(web, travel)
+    assert all(e["locationId"] == "main" for e in site.did("gameState"))
+
+
+@pytest.mark.parametrize("stored", [{"islands": False}, {"goal": "clear"}])
+def test_islands_are_visited_only_when_asked(web, stored):
+    site, _ = own_island(web, stored=stored)
+    assert all(e["locationId"] == "main" for e in site.did("gameState"))
 
 
 def test_nothing_starts_until_support_permission_is_confirmed(web):
@@ -1235,6 +1462,167 @@ def test_free_cooks_make_the_dish_that_pays_best(web, sale):
     assert ("S_9" in [e.get("itemId") for e in site.did("sell")]) == sale
 
 
+@pytest.mark.parametrize(
+    ("stock", "quest", "clover"),
+    [
+        (0, False, 10),
+        (20, False, 10),  # запас на складе грядок не отменяет: иначе через час-другой повар встанет
+        (90, False, 0),  # хватит, пока растёт подсолнух и сам клевер
+        (10, True, 5),  # подсолнух просит задание: ему половина поля
+        (20, "далеко", 10),  # этот урожай пока не посадить, место под него не держим
+    ],
+)
+def test_cooks_have_beds_of_their_own(web, stock, quest, clover):
+    """Повар съедает 24 клевера в час, на десяти грядках столько не вырастить: клевер занимает всё, что можно."""
+    sun = {"id": "SUN", "type": "seed", "name": "Подсолнух", "buyCoins": 10, "xp": 0, "level": 1,
+           "harvestTime": 14400, "storageItem": "@S_SUN", "objAnim": ["ground"]}  # fmt: skip
+    rare = sun | {"id": "RARE", "name": "Роза", "level": 90, "storageItem": "@S_RARE"}
+    want = "@S_RARE" if quest == "далеко" else "@S_SUN"
+    rows = [sun, rare, {"id": "S_SUN", "type": "storage", "name": "Семечки", "sellCoins": 130},
+            {"id": "S_RARE", "type": "storage", "name": "Розы", "sellCoins": 900},
+            {"id": "Q_1", "type": "gameMission", "name": "Букет", "tasks": [
+                {"id": "T1", "type": "pick", "item": [want], "count": 50}]}]  # fmt: skip
+    browser = web(with_items(*kitchen(), *rows))
+    site = browser.site
+    site.objects = [site.obj(n, "GROUND", 4 * n, 0) for n in range(1, 11)]
+    busy = {"isUp": True, "currentRecipe": "@RECIPE_1", "jobEndTime": 9_000_000}
+    waits = ["@RECIPE_1", "@RECIPE_1"]
+    site.objects.append(site.obj(60, "COOK", 60, 60, pendingRecipes=waits, **busy))
+    site.storage, site.coins, site.prices = {"S_1": stock}, 5_000_000, {"S_1": 22}
+    if quest:
+        site.missions = [{"item": "@Q_1", "type": "gameMission", "finished": False, "tasks": {}}]
+    stored = {"autozf.settings": {"plots": False}, "autozf.guests.1.103.777": busy_day()}
+    page = browser.open(**stored)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    sown = [e["itemId"] for e in site.did("buy")]
+    assert (sown.count("P_1"), sown.count("SUN")) == (clover, 10 - clover)
+    assert sold(site).get("S_1", 0) == max(0, stock - 40)  # запас повара не продаём, только лишнее
+
+
+def paint_shop(web, level=3, coins=3000, **settings):
+    """Повара, Маяк и три готовых супа: суп стоит 300, краска из него и 1000 монет — 1800."""
+    craft = {"id": "7", "level": 3, "name": "Краска", "result": "@PAINT", "resultCount": 1,
+             "materials": [{"item": "@S_9", "count": 1}, {"item": "@COINS", "count": 1000}]}  # fmt: skip
+    rows = [{"id": "LIGHT", "type": "building", "name": "Маяк", "objAnim": ["small"], "crafts": [craft]},
+            {"id": "PAINT", "type": "storage", "name": "Краска", "sellCoins": 1800}]  # fmt: skip
+    browser = web(with_items(*kitchen(), *rows))
+    site = browser.site
+    site.objects += [site.obj(60, "COOK", 60, 60), site.obj(61, "LIGHT", 70, 70, level=level)]
+    site.storage, site.coins = {"S_1": 0, "S_9": 3}, coins
+    site.prices = {"S_9": 300, "PAINT": 1800, "S_1": 22}
+    site.crafts = {"7": ({"S_9": 1}, 1000, "PAINT", 1)}
+    stored = {"autozf.settings": settings, "autozf.guests.1.103.777": busy_day()}
+    return browser, browser.open(**stored)
+
+
+def sold(site):
+    out = {}
+    for e in site.did("sell"):
+        out[e["itemId"]] = out.get(e["itemId"], 0) + e["count"]
+    return out
+
+
+def test_dish_is_turned_into_paint_and_sold(web):
+    browser, page = paint_shop(web)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    site = browser.site
+    assert len(site.did("craft")) == 3 and sold(site)["PAINT"] == 3 and "S_9" not in sold(site)
+    order = [e["action"] for e in site.events if e["action"] in ("craft", "sell") and e.get("itemId") != "S_1"]  # fmt: skip
+    assert order == ["craft", "sell", "craft", "craft", "sell"]  # первую пробуем одну
+    assert "изготовил и продал: Краска (3)" in str(state(page)["log"])
+
+
+@pytest.mark.parametrize(
+    "case", [{"level": 2}, {"coins": 900}, {"craftSell": False}, {"reserve": 2500}]
+)
+def test_dish_is_sold_as_is_when_paint_is_out_of_reach(web, case):
+    browser, page = paint_shop(web, **case)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert not browser.site.did("craft") and sold(browser.site)["S_9"] == 3
+
+
+@pytest.mark.parametrize(("glue", "mode", "kept"), [(3, "parts", True), (4, "parts", False), (3, "coins", False)])  # fmt: skip
+def test_dishes_wait_for_an_almost_ready_workshop(web, glue, mode, kept):
+    """Маяк 2-го уровня: до 3-го не хватает деталей. Если их не больше трёх, супы копим на краску."""
+    craft = {"id": "7", "level": 3, "name": "Краска", "result": "@PAINT", "materials": [
+        {"item": "@S_9", "count": 1}, {"item": "@COINS", "count": 1000}]}  # fmt: skip
+    rows = [{"id": "LIGHT", "type": "building", "name": "Маяк", "objAnim": ["small"], "crafts": [craft],
+             "upgrades": [{}, {}, {"materials": [{"item": "@GLUE", "count": glue}]}]},
+            {"id": "PAINT", "type": "storage", "name": "Краска", "sellCoins": 1800},
+            {"id": "GLUE", "type": "storage", "name": "Клей"}]  # fmt: skip
+    browser = web(with_items(*kitchen(), *rows))
+    site = browser.site
+    site.objects += [site.obj(60, "COOK", 60, 60), site.obj(61, "LIGHT", 70, 70, level=2)]
+    site.storage, site.coins = {"S_1": 0, "S_9": 3}, 3000
+    page = browser.open(
+        **{"autozf.settings": {"mode": mode}, "autozf.guests.1.103.777": busy_day()}
+    )
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert ("S_9" not in sold(site)) == kept and not site.did("craft")
+    assert ("коплю блюдо" in str(state(page)["log"])) == kept
+
+
+def test_refused_craft_costs_one_try_only(web):
+    browser, page = paint_shop(web)
+    browser.site.stubborn = {"craft"}
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert len(browser.site.did("craft")) == 1 and "PAINT" not in sold(browser.site)
+    assert "не вышло" in str(state(page)["log"])
+    browser.site.storage["S_9"] = 3  # снова есть из чего делать, но отказ помним 6 часов
+    tab(page, "Действия")
+    page.get_by_role("button", name="Один круг").click()  # после него сразу идёт обычный круг
+    wait_state(page, "s.cycles === 3 && s.nextAt")
+    assert len(browser.site.did("craft")) == 1
+
+
+def test_paint_needed_for_an_upgrade_is_kept(web):
+    source = with_items(*kitchen(), {"id": "PAINT", "type": "storage", "name": "Краска", "sellCoins": 1800},
+        {"id": "LIGHT", "type": "building", "name": "Маяк", "objAnim": ["small"],
+         "upgrades": [{}, {}, {}, {"materials": [{"item": "@PAINT", "count": 2}, {"item": "@RARE", "count": 1}]}],
+         "crafts": [{"id": "7", "level": 3, "name": "Краска", "result": "@PAINT", "materials": [
+             {"item": "@S_9", "count": 1}, {"item": "@COINS", "count": 1000}]}]})  # fmt: skip
+    browser = web(source)
+    site = browser.site
+    site.objects += [site.obj(60, "COOK", 60, 60), site.obj(61, "LIGHT", 70, 70, level=3)]
+    site.storage, site.coins = {"S_1": 0, "S_9": 3}, 5000
+    site.prices, site.crafts = {"S_9": 300, "PAINT": 1800, "S_1": 22}, {"7": ({"S_9": 1}, 1000, "PAINT", 1)}  # fmt: skip
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert len(site.did("craft")) == 3 and site.storage["PAINT"] == 2 and sold(site)["PAINT"] == 1
+
+
+def crop_lot(web, price, **settings):
+    """Бизнес-центр берёт три клевера разом. Поодиночке клевер стоит 22, семя 10."""
+    shop = {"id": "SHOP", "type": "building", "name": "Бизнес-центр", "objAnim": ["small"], "crafts": [
+        {"id": "3", "level": 5, "name": "Партия", "result": "@COINS", "resultCount": price,
+         "materials": [{"item": "@S_1", "count": 3}]}]}  # fmt: skip
+    browser = web(with_items(shop))
+    site = browser.site
+    site.objects.append(site.obj(61, "SHOP", 70, 70, level=5))
+    site.storage, site.prices, site.crafts = {"S_1": 5}, {"S_1": 22}, {"3": ({"S_1": 3}, 0, "COINS", price)}  # fmt: skip
+    page = browser.open(**{"autozf.settings": settings, "autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    return site
+
+
+def test_crops_go_to_the_shop_in_lots(web):
+    site = crop_lot(web, 300)  # пять на складе и две с грядок: две партии, седьмой ждёт следующую
+    assert len(site.did("craft")) == 2 and not sold(site) and site.storage["S_1"] == 1
+
+
+@pytest.mark.parametrize("case", [{"price": 40}, {"price": 300, "craftSell": False}])
+def test_crops_are_sold_one_by_one_when_the_lot_pays_less(web, case):
+    site = crop_lot(web, **case)
+    assert not site.did("craft") and sold(site) == {"S_1": 7}
+
+
 def test_server_refusals_are_written_to_the_journal(web):
     browser = web()
     browser.site.bury_slots = [{"enabled": True, "user": None} for _ in range(3)]
@@ -1794,6 +2182,321 @@ def test_goal_is_set_up_on_the_home_tab(web):
     plan = page.evaluate("JSON.parse(localStorage.getItem('autozf.plan.1.103.777'))")
     assert plan == {"mode": "count", "list": [{"id": "P_1", "n": 7}], "then": "P_1"}
     assert not panel.get_by_label("Что сажать").is_visible()
+
+
+LIGHT, HOUSE, PEACE = (
+    "B_LIGHTHOUSE",
+    "B_HUT",
+    "CR_44",
+)  # узловая постройка, обычная, бесплатный подарок
+
+
+def needs(**materials):
+    return {"materials": [{"item": f"@{i}", "count": n} for i, n in materials.items()]}
+
+
+def building(name, *upgrades, **extra):
+    return {"id": name, "type": "building", "name": name, "objAnim": ["small"], "level": 1,
+            "upgrades": list(upgrades), **extra}  # fmt: skip
+
+
+def thing(name, **extra):
+    return {"id": name, "type": "storage", "name": name, **extra}
+
+
+def play_goal(
+    web, goal, *rows, objects=(), storage=None, coins=1000, missions=(), brains=0, **settings
+):
+    """Один круг с выбранной целью; у друзей в этот день всё уже сделано."""
+    browser = web(with_items(*rows))
+    site = browser.site
+    site.prices, site.extra = {"S_1": 22}, {"wishlist": [None] * 5}
+    site.crafts = {"1": ({"S_1": 3}, 0, "PAINT", 1), "2": ({"PAINT": 2}, 0, "WIRE", 1)}
+    site.objects += [
+        site.obj(60 + n, item, 60 + 3 * n, 60, **more) for n, (item, more) in enumerate(objects)
+    ]
+    site.storage |= storage or {}
+    site.coins, site.missions, site.brains = coins, list(missions), brains
+    page = browser.open(
+        **{"autozf.settings": {"goal": goal, **settings}, "autozf.guests.1.103.777": busy_day()}
+    )
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt && !s.problem")
+    return site, page
+
+
+def test_new_player_starts_with_the_helper(web):
+    """Свежая установка: собирает и сажает, но к друзьям не ходит и ничего не дарит."""
+    browser = web()
+    page, site = browser.open(allowed=False), browser.site
+    launch(page)
+    assert page.locator(".panel .goal select").first.input_value() == "helper"
+    page.get_by_role("button", name="Разрешение есть, риск беру на себя").click()
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert site.did("pick") and site.did("buy")
+    assert {e["itemId"] for e in site.did("buy")} == {"P_1"}
+    assert not site.did("sendFreeGifts") and not site.did("sendGift") and not site.posts
+    assert {e["objId"] for e in site.did("trick")} <= {7}  # подарки гостей в своём дворце
+    assert {e["user"] for e in site.did("gameState")} <= {
+        None,
+        "",
+        "1.103.777",
+    }  # к друзьям не ходит
+    page.reload()
+    wait_state(page, "s.cycles === 2 && s.nextAt")
+    assert (
+        page.locator(".panel .goal select").first.input_value() == "helper"
+    )  # новичок им и остаётся
+
+
+@pytest.mark.parametrize("saved", [{}, {"turbo": True}, {"goal": "clear"}])
+def test_goal_of_an_old_player_is_kept(web, saved):
+    page = web().open(**{"autozf.settings": saved, "autozf.schema": 1})
+    kept = page.evaluate("JSON.parse(localStorage['autozf.settings'])")
+    assert kept == {"goal": "none"} | saved
+    page.reload()
+    page.locator(".pill").click()
+    assert page.locator(".panel .goal select").first.input_value() == kept["goal"]
+
+
+def test_goal_helper_only_harvests_and_sows(web):
+    quest = {"item": "@Q_1", "type": "gameMission", "finished": False, "tasks": {}}
+    rows = [building(HOUSE, needs(CR_44=1), buyCoins=100), {"id": "Q_1", "type": "gameMission", "name": "Дом",
+            "tasks": [{"id": "T1", "type": "buy", "item": [f"@{HOUSE}"], "count": 1}]}]  # fmt: skip
+    site, page = play_goal(web, "helper", *rows, objects=[(HOUSE, {"level": 0})], storage={PEACE: 9},
+                           coins=90000, missions=[quest], build=True, plots=True)  # fmt: skip
+    assert {e["objId"] for e in site.did("pick")} >= {1, 2}
+    assert {e["itemId"] for e in site.did("buy")} == {"P_1"}
+    assert not site.did("upgrade") and not site.posts
+    assert {e["user"] for e in site.did("gameState")} <= {None, ""}  # к друзьям не ходит
+    assert {e["objId"] for e in site.did("trick")} <= {7}  # только подарки гостей в своём дворце
+    assert page.locator(".panel").get_by_label("Что сажать").is_visible()
+
+
+@pytest.mark.parametrize("goal", ["story", "none"])
+def test_story_finishes_the_key_building_before_the_others(web, goal):
+    rows = [building(HOUSE, needs(CR_44=5)), building(LIGHT, needs(CR_44=5))]
+    site, _ = play_goal(web, goal, *rows, objects=[(HOUSE, {"level": 0}), (LIGHT, {"level": 0})],
+                        storage={PEACE: 5})  # fmt: skip
+    assert [e["objId"] for e in site.did("upgrade")] == [61 if goal == "story" else 60]
+
+
+def test_story_goes_on_while_a_rare_part_is_asked_from_friends(web):
+    rows = [
+        building(HOUSE, needs(CR_44=5)),
+        building(LIGHT, needs(GLUE=1)),
+        thing("GLUE", gift=True),
+    ]
+    site, page = play_goal(web, "story", *rows, objects=[(HOUSE, {"level": 0}), (LIGHT, {"level": 0})],
+                           storage={PEACE: 5})  # fmt: skip
+    assert [e["objId"] for e in site.did("upgrade")] == [60]
+    assert "GLUE" in [e["itemId"] for e in site.did("add")]
+    shown = page.locator(".panel").inner_text()
+    assert "B_LIGHTHOUSE: GLUE 1" in shown and "B_LIGHTHOUSE до" not in shown
+
+
+def seated(web, coins, seats):
+    """Одна растущая грядка слева, место под постройку 8×8 отведено справа, хотя ближе есть другое."""
+    house = building(HOUSE, needs(S_1=500), buyCoins=2000) | {"objAnim": ["single"]}
+    field = {10: ("P_1", 0, 0, {"jobFinishTime": 9_000_000})}
+    browser, site = clear_farm(
+        web, field, {}, brains=0, size=(16, 8), source=with_items(*crew_items(), house)
+    )
+    site.coins, site.prices = coins, {"S_1": 22}
+    kept = {"goal": "story", "list": [{"id": HOUSE, "x": 8, "y": 0}] if seats else []}
+    page = browser.open(
+        **{
+            "autozf.settings": {"goal": "story"},
+            "autozf.guests.1.103.777": busy_day(),
+            "autozf.seats.1.103.777": kept | {"at": int(time.time() * 1000)},
+        }
+    )
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    return [(e["itemId"], e["x"], e["y"]) for e in site.did("buy") if "x" in e]
+
+
+def test_reserved_place_goes_to_its_building(web):
+    assert (HOUSE, 8, 0) in seated(web, 20000, True)
+
+
+@pytest.mark.parametrize("seats", [True, False])
+def test_beds_do_not_take_a_reserved_place(web, seats):
+    beds = [x for item, x, _ in seated(web, 1500, seats) if item == "GROUND"]
+    assert beds and (max(beds) < 8) == seats
+
+
+def crowded_story(web, row, leave=4, coins=20000, goal="story", allowed=True, broken=("", "")):
+    """Ферма сплошь в грядках 4×4, постройка 8×8 встанет только на место четырёх."""
+    house = building(HOUSE, needs(S_1=500), buyCoins=2000) | {"objAnim": ["single"]}
+    source = with_items(*crew_items(), house)
+    for old, new in (("leave: 100", f"leave: {leave}"), broken):
+        assert not old or source.count(old) == 1, old
+        source = source.replace(old, new) if old else source
+    browser, site = clear_farm(web, bed_row(row), {}, brains=0, size=(16, 8), source=source)
+    site.coins, site.prices = coins, {"S_1": 22}
+    page = browser.open(
+        **{
+            "autozf.settings": {"goal": goal, "storyPlots": allowed},
+            "autozf.guests.1.103.777": busy_day(),
+        }
+    )
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    sold = sorted(e["objId"] for e in site.did("sell") if e.get("objId"))
+    return site, page, sold
+
+
+@pytest.mark.parametrize("row", ["GGPP", "SRPP"])
+def test_story_clears_empty_beds_for_a_building(web, row):
+    site, page, sold = crowded_story(web, row)
+    assert sold == [10, 11, 12, 13]
+    assert [(e["x"], e["y"]) for e in site.did("buy") if e["itemId"] == HOUSE] == [(0, 0)]
+    assert sorted(o["id"] for o in site.objects if o["id"] < 100 and o["item"] == "@P_1") == [
+        14,
+        15,
+        16,
+        17,
+    ]
+    assert "место для «B_HUT»" in str(state(page)["log"])
+
+
+@pytest.mark.parametrize("change", [
+    {"allowed": False}, {"leave": 100}, {"leave": 5}, {"coins": 6000}, {"goal": "money"}, {"goal": "none"},
+])  # fmt: skip
+def test_story_leaves_beds_alone_otherwise(web, change):
+    _, _, sold = crowded_story(web, "GGPP", **change)
+    assert not sold
+
+
+def test_story_waits_until_the_beds_are_empty(web):
+    """На выбранном месте новое не сажает, растения не трогает."""
+    site, page, sold = crowded_story(web, "GPPP")
+    assert not sold and not [e for e in site.did("buy") if e.get("objId") in (10, 11)]
+    assert "освобождаю место под «B_HUT»: грядок 4" in str(state(page)["log"])
+
+
+def test_story_keeps_beds_when_a_place_appears(web):
+    """Место нашлось само, пока ждали урожай: расчистка отменяется, новые грядки его не занимают."""
+    soon = (
+        "shared.nextAt = Date.now() + delay;",
+        "delay = 4000; shared.nextAt = Date.now() + delay;",
+    )
+    site, page, sold = crowded_story(web, "GPPP", broken=soon)
+    assert not sold
+    site.objects = [o for o in site.objects if o["id"] not in (14, 15, 16, 17)]
+    for o in site.objects:
+        if o["id"] in (12, 13):
+            o.update(jobFinishTime=-1)
+    wait_state(page, "s.cycles >= 3")
+    assert HOUSE in [e["itemId"] for e in site.did("buy")]
+    assert not [e for e in site.did("sell") if e.get("objId")]
+
+
+def test_story_can_never_sell_a_growing_bed(web):
+    wait = ("if (beds.some((o) => T(o) !== 'ground')) return ''; // ещё растёт", "")
+    _, _, sold = crowded_story(web, "GPPP", broken=wait)
+    assert 12 not in sold and 13 not in sold  # последняя проверка перед отправкой
+
+
+def quest_of(name, *tasks, **extra):
+    return {"id": name, "type": "gameMission", "name": name, **extra, "tasks": [
+        {"id": f"T{n}", "type": kind, "item": [f"@{thing}"], "count": count}
+        for n, (kind, thing, count) in enumerate(tasks)]}  # fmt: skip
+
+
+OPEN = {"item": "@Q_1", "type": "gameMission", "finished": False, "tasks": {}}
+
+
+def test_story_parts_are_not_spent_on_quest_crafts(web):
+    """Вёдра для задания съедали металл, и проволоки для Ёлки не было четыре дня."""
+    crafts = [
+        {"id": "3", "level": 0, "result": "@BUCKET", "materials": [{"item": "@CR_44", "count": 1}]}
+    ]
+    rows = [building(LIGHT, needs(CR_44=2, S_1=500), crafts=crafts), thing("BUCKET"),
+            quest_of("Q_1", ("craftItem", "BUCKET", 9))]  # fmt: skip
+    site, _ = play_goal(web, "story", *rows, objects=[(LIGHT, {"level": 0})], storage={PEACE: 2},
+                        missions=[OPEN])  # fmt: skip
+    assert not site.did("craft")
+
+
+def test_story_does_not_wait_for_quests_that_are_not_open_yet(web):
+    rows = [building(HOUSE, needs(CR_44=5)), quest_of("Q_2", ("giveItems", PEACE, 5)),
+            quest_of("Q_1", ("craftItem", "BUCKET", 1), open=["@Q_2"])]  # fmt: skip
+    site, _ = play_goal(web, "story", *rows, objects=[(HOUSE, {"level": 0})], storage={PEACE: 5},
+                        missions=[OPEN])  # fmt: skip
+    assert len(site.did("upgrade")) == 1
+
+
+@pytest.mark.parametrize(
+    ("goal", "cooks", "hired"), [("story", True, 1), ("story", False, 0), ("none", True, 0)]
+)
+def test_story_hires_workers_a_quest_asks_for(web, goal, cooks, hired):
+    """Мозгов свободных нет, но «Шопинг» без пяти дровосеков не закрыть; без поваров он не закроется всё равно."""
+    rows = [quest_of("Q_1", ("buy", "WG", 5), ("buy", "SC_COOK_GRAVE", 3))]
+    site, _ = play_goal(web, goal, *rows, coins=9000, missions=[OPEN], brains=1, moreCooks=cooks)
+    assert len([e for e in site.did("buy") if e["itemId"] == "WG"]) == hired
+
+
+def test_story_makes_parts_of_parts(web):
+    crafts = [{"id": "2", "level": 0, "result": "@WIRE", "materials": [{"item": "@PAINT", "count": 2}]},
+              {"id": "1", "level": 0, "result": "@PAINT", "materials": [{"item": "@S_1", "count": 3}]}]  # fmt: skip
+    rows = [building(LIGHT, needs(WIRE=1), crafts=crafts), thing("PAINT"), thing("WIRE")]
+    site, _ = play_goal(web, "story", *rows, objects=[(LIGHT, {"level": 0})], storage={"S_1": 6})
+    assert [e["itemId"] for e in site.did("craft")] == ["1", "1", "2"]
+    assert site.storage["WIRE"] == 1
+
+
+@pytest.mark.parametrize(("goal", "coins", "bought"), [
+    ("story", 20000, ["B_HUT"]), ("story", 5500, []), ("money", 20000, []), ("none", 20000, []),
+])  # fmt: skip
+def test_story_buys_buildings_cheapest_first_and_keeps_some_coins(web, goal, coins, bought):
+    rows = [
+        building("B_DEAR", needs(CR_44=5), buyCoins=9000),
+        building(HOUSE, needs(CR_44=5), buyCoins=2000),
+    ]
+    site, _ = play_goal(web, goal, *rows, coins=coins, plots=False)
+    assert [e["itemId"] for e in site.did("buy") if e["itemId"].startswith("B_")] == bought
+
+
+@pytest.mark.parametrize(("stock", "built"), [(3, 0), (5, 1)])
+def test_story_saves_what_makes_a_human(web, stock, built):
+    """Гипносон растёт только с 50-го уровня: три штуки ждут Зомбиума."""
+    rows = [building(HOUSE, needs(R_11=2)), thing("R_11")]
+    site, _ = play_goal(
+        web, "story", *rows, objects=[(HOUSE, {"level": 0})], storage={"R_11": stock}
+    )
+    assert len(site.did("upgrade")) == built
+
+
+@pytest.mark.parametrize(("goal", "allowed", "brains", "coins", "bought"), [
+    ("money", True, 3, 90000, 1), ("money", False, 3, 90000, 0), ("money", True, 2, 90000, 0),
+    ("money", True, 3, 9000, 0), ("helper", True, 3, 90000, 0),
+])  # fmt: skip
+def test_cooks_are_bought_only_with_permission_and_free_brains(
+    web, goal, allowed, brains, coins, bought
+):
+    cook = {"id": "SC_COOK_GRAVE", "type": "cookGrave", "name": "Повара", "brainsCount": 2,
+            "buyCoins": 50000, "level": 1, "objAnim": ["small"]}  # fmt: skip
+    site, _ = play_goal(web, goal, cook, coins=coins, brains=brains, moreCooks=allowed)
+    assert len([e for e in site.did("buy") if e["itemId"] == cook["id"]]) == bought
+
+
+@pytest.mark.parametrize("goal", ["story", "none"])
+def test_story_opens_an_island_as_soon_as_its_pier_is_ready(web, goal):
+    pier = {"id": "PIER", "type": "pier", "name": "Пристань", "objAnim": ["small"],
+            "travels": [{"id": 0, "location": "isle_x", "level": 2}]}  # fmt: skip
+    browser = web(with_items(pier, {"id": "isle_x", "type": "location", "name": "Песочный"}))
+    site = browser.site
+    site.objects.append(site.obj(90, "PIER", 90, 90, level=2))
+    site.isles = {"isle_x": [site.obj(200, "P_1", 0, 0, jobFinishTime=-1)]}
+    page = browser.open(**{"autozf.settings": {"goal": goal, "islands": True},
+                           "autozf.guests.1.103.777": busy_day()})  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    seen = [e["locationId"] for e in site.did("gameState") if e["locationId"] != "main"]
+    assert seen[:1] == (["isle_x"] if goal == "story" else [])
+    assert ("открыт новый остров: Песочный" in str(state(page)["log"])) == (goal == "story")
 
 
 def festive():
@@ -2371,6 +3074,7 @@ def test_old_browser_loop_records_are_adopted(web):
     page = browser.open(zfBook=book, zfGuests=busy_day())
     page.evaluate("localStorage.setItem('zfGiftMsg', 'привет')")
     page.evaluate("localStorage.removeItem('autozf.schema')")
+    page.evaluate("localStorage.removeItem('autozf.settings')")
     page.reload()
     launch(page)
     wait_state(page, "s.cycles === 1")

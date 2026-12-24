@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.22.0
+// @version      1.23.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.22.0';
+  const VERSION = '1.23.0';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -48,9 +48,10 @@
       ['speed', 'Скорость', 'Реалистичная: после каждого действия пауза на столько, сколько оно занимает в самой игре: дойти до места, поработать, открыть окно. «х2» вдвое быстрее. Скорость «Турбо» лежит в разделе «Опасное».', 'real', { options: { real: 'Реалистичная', x2: 'х2' } }],
     ]],
     ['Цель', [
-      ['goal', 'Цель', '', 'none', { hidden: true, options: { none: '', clear: '', crops: '', guests: '' } }],
+      ['goal', 'Цель', '', 'helper', { hidden: true, options: { helper: '', none: '', story: '', money: '', clear: '', crops: '', guests: '' } }],
       ['clearFirst', 'Что вырубать сначала', '', 'both', { hidden: true, options: { both: '', wood: '', stone: '' } }],
       ['clearPlots', 'Разрешить удаление грядок, в том числе с растениями', '', false, { hidden: true }],
+      ['storyPlots', 'Разрешить убирать пустые грядки под постройки', '', false, { hidden: true }],
     ]],
     ['Грядки и урожай', [
       ['crops', 'Собирать урожай и сажать', 'Сначала то, что просят задания, потом самое прибыльное.', true],
@@ -64,6 +65,8 @@
     ['Работники', [
       ['workers', 'Отправлять за брёвнами и камнями', '', true],
       ['hire', 'Нанимать новых', 'За монеты, пока хватает мозгов.', true],
+      ['islands', 'Заходить на другие свои острова', 'Только туда, где вы уже были и куда проезд бесплатный: собрать урожай, посадить заново на готовых грядках, отправить рабочих. Ничего не строит и не покупает, кроме семян. Новое: вживую ещё не проверено.', false],
+      ['moreCooks', 'Покупать поваров', '50 000 монет каждый, всего до четырёх, если на них хватает мозгов. Повар окупается меньше чем за сутки, но его два мозга заберёт у рабочих. Трёх поваров просит задание «Шопинг».', false],
       ['bury', 'Закапывать соседей-ботов', 'Каждый даёт мозг для работника. Живых игроков скрипт не трогает.', true],
     ]],
     ['Постройки', [
@@ -77,6 +80,7 @@
     ['Задания и коллекции', [
       ['cook', 'Варить блюда', 'Для заданий и улучшений.', true],
       ['cookSell', 'Варить блюда на продажу', 'Когда повара свободны. Само растит продукты и продаёт блюда, если это выгоднее урожая.', true],
+      ['craftSell', 'Изготавливать на продажу', 'Когда вещь дороже того, из чего она сделана: красная краска из Клеверхелла в Маяке, партии урожая в Бизнес-центре. Монеты на изготовление возвращаются при продаже сразу же.', true],
       ['craft', 'Изготавливать предметы', 'Для заданий и улучшений.', true],
       ['questGifts', 'Дарить со склада, когда просит задание', 'Сначала друзьям, у которых эта вещь в желаниях, иначе соседу-боту.', true],
       ['trades', 'Искать полезные обмены', 'На странице «Торговля»: что нужно вашим заданиям и постройкам и что можно отдать без ущерба. Соглашаетесь вы сами, нужен Торговец.', true],
@@ -125,7 +129,7 @@
   const PRESETS = {
     all: ['Всё рекомендуемое', 'Ферма, задания, друзья и подарки.', null],
     knock: ['Только ходить и стучать', 'Принимать подарки, отвечать на стуки и приглашения, обходить друзей по уровню и стучать бесплатными подарками.', ['takeGifts', 'host', 'answer', 'visits', 'treats', 'festive', 'besedka'], { order: 'level' }],
-    farm: ['Только своя ферма', 'Урожай, работники, постройки и задания. К друзьям не ходит.', ['crops', 'sellCrops', 'plots', 'pack', 'workers', 'hire', 'bury', 'upgrade', 'build', 'games', 'cook', 'cookSell', 'craft', 'questGifts', 'collections', 'wishlist', 'takeGifts', 'bonus', 'host', 'palace']],
+    farm: ['Только своя ферма', 'Урожай, работники, постройки и задания. К друзьям не ходит.', ['crops', 'sellCrops', 'plots', 'pack', 'workers', 'hire', 'bury', 'upgrade', 'build', 'games', 'cook', 'cookSell', 'craftSell', 'craft', 'questGifts', 'collections', 'wishlist', 'takeGifts', 'bonus', 'host', 'palace']],
     loot: ['Только клады и сундуки', 'Обходить друзей ради добычи.', ['visits', 'boxes', 'digs', 'shovels', 'takeGifts', 'bonus']],
     thrift: ['Не тратить монеты', 'Всё рекомендуемое, кроме покупок. Семена сажать продолжит.', ['crops', 'sellCrops', 'workers', 'bury', 'games', 'cook', 'cookSell', 'questGifts', 'collections', 'trades', 'wishlist', 'takeGifts', 'bonus', 'freeGifts', 'promo', 'visits', 'boxes', 'digs', 'shovels', 'treats', 'festive', 'besedka', 'fertilize', 'host', 'answer', 'palace', 'accept']],
   };
@@ -141,10 +145,13 @@
     const n = Math.round(Number(value));
     return Number.isFinite(n) && value !== '' ? Math.min(max, Math.max(min, n)) : usual;
   }
-  const SCHEMA = 1;
+  const SCHEMA = 2;
   if (store.get('schema', 0) < SCHEMA) {
     const msg = oldKey('zfGiftMsg'); // от tools/browser-loop.js; его остальные ключи переносит openBooks
     if (msg && !store.get('settings')) store.set('settings', { giftMsg: msg });
+    // С 1.23.0 новичок начинает с «Помощника». Кто играл раньше и цель не менял, остаётся на «Обычной игре»: в settings лежат только отличия.
+    const own = store.get('settings', {}) || {};
+    if (store.get('allowed', false) === true && !('goal' in own)) store.set('settings', { ...own, goal: 'none' });
     store.set('schema', SCHEMA);
   }
   let settings;
@@ -161,14 +168,21 @@
   const share = () => (settings.turbo ? 0 : SPEED[settings.speed]);
   let mask = null; // отдельное действие с кнопки разрешает только своё
   // Цель, которую игрок выбрал на главной вкладке. must работает всегда, may — если включено в настройках, остальное ждёт.
+  // usual: true — обычная игра по настройкам, но must включено всегда, а off выключено.
   const GOALS = {
+    helper: { title: 'Помощник', hint: 'Только помогает на вашей ферме: собирает урожай, сажает новый, забирает подарки, отправляет рабочих, которые у вас уже есть. Ничего не строит, не варит, не покупает, кроме семян, и к друзьям не ходит. С него начинают все новые игроки: чтобы скрипт делал больше, выберите другую цель.', must: ['crops'], may: ['sellCrops', 'workers', 'takeGifts', 'bonus', 'host'] },
     none: { title: 'Обычная игра', hint: 'Всё, что включено на вкладке «Что делать».' },
+    story: { title: 'Сюжет', usual: true, hint: 'Идёт вперёд: выполняет задания, строит и улучшает все постройки за монеты, открывает новые острова, готовит всё, чтобы стать человеком. Начинает с построек, которые делают детали для остальных. Попутно зарабатывает как обычно. Монеты тратит, зомбаксы нет.', must: ['crops', 'plots', 'workers', 'cook', 'craft', 'upgrade', 'build', 'collections', 'questGifts', 'wishlist', 'takeGifts', 'islands'], off: [] },
+    money: { title: 'Больше монет', usual: true, hint: 'Растит, варит и изготавливает то, что выгоднее продать. Из построек улучшает только Маяк: в нём Клеверхелл становится краской, а она дороже. Задания выполняет, только если они закрываются сами.', must: ['crops', 'sellCrops', 'plots', 'cook', 'cookSell', 'craft', 'craftSell', 'upgrade', 'takeGifts', 'wishlist'], off: ['build', 'questGifts'] },
     clear: { title: 'Очистка острова', hint: 'Ставит со склада рабочих под выбранный режим, сначала пары, а ненужных отправляет домой, собирает их продукцию и убирает на склад. Собирает материалы и сразу открывает сундуки. Ничего не покупает.', must: ['workers', 'place'], may: ['bury', 'games', 'takeGifts', 'bonus'] },
     crops: { title: 'Растить урожай', hint: 'Собирает и сажает то, что вы выбрали. Урожай остаётся на складе. Подходит для «Супер-урожая»: включаете его вы сами, скрипт бонусы не тратит.', must: ['crops'], may: ['games', 'takeGifts', 'bonus'] },
     guests: { title: 'Ходить в гости', hint: 'Один раз обходит всех друзей от старшего уровня к младшему: оставляет бесплатные подарки в ивентовых постройках и собирает шишки с Чудо-ели. Обычные ёлки, которые стоят круглый год, не трогает. Записывает, кто стучал к вам, но в ответ не ходит. Больше ничего не делает.', must: ['host', 'treats', 'visits'], may: [] },
   };
   const goal = () => settings.goal;
-  const on = (name) => (mask ? mask(name) : goal() === 'none' ? settings[name] : GOALS[goal()].must.includes(name) || (GOALS[goal()].may.includes(name) && settings[name]));
+  const ordinary = () => goal() === 'none' || !!GOALS[goal()].usual; // ферма живёт по обычным правилам
+  const story = () => goal() === 'story' || goal() === 'money'; // постройки идут по плану storyPlan()
+  const sowWish = () => (['none', 'helper'].includes(goal()) ? settings.sow : 'auto'); // в остальных целях выбор за скриптом
+  const on = (name) => { if (mask) return mask(name); const g = GOALS[goal()]; return goal() === 'none' ? settings[name] : g.must.includes(name) || (g.usual ? !g.off.includes(name) : g.may.includes(name)) && settings[name]; };
   const touring = () => goal() === 'guests' && !mask; // идёт сценарий «Ходить в гости», а не отдельная кнопка
   const order = () => (goal() === 'guests' ? 'level' : settings.order);
 
@@ -274,7 +288,7 @@
   const salt = (s) => s.length + md5(s + 'stufff...');
   const now = () => Math.round(performance.now());
 
-  let FV, user = '', key = null, reqId = 1, evId = 5000, items, IT, SOC = {}, MAP = [], S, G, home = true, filesAt = 0;
+  let FV, user = '', key = null, reqId = 1, evId = 5000, items, IT, SOC = {}, MAP = [], S, G, home = true, place = 'main', filesAt = 0; // place: на каком острове герой
   const sent = new Map(); // копки: номер события → событие, чтобы понять, что где выпало
   let fired = 0; // когда ушёл последний запрос игры
   async function go(o) {
@@ -305,7 +319,7 @@
     if (e.action === 'remoteExchange') return e.type === 'trader' && e.give.length > 0 && e.give.every((x) => spare(bare(x.item)) >= x.count);
     if (e.type === 'game') return freeGames(G.find((o) => o.id === e.objId)).some((g) => g.id === e.extraId);
     if (['stop', 'cancel', 'moveToStorage'].includes(e.action)) { const o = scene.get(e.objId); return e.type === 'item' && clearing() && homeward.has(e.objId) && (e.action === 'moveToStorage' ? canStore(o) : movable(o)); }
-    if (e.action === 'sell' && e.objId !== undefined && clearing()) return mayDestroy(e.objId); // в «Очистке» с поля уходят только грядки
+    if (e.action === 'sell' && e.objId !== undefined && (clearing() || goal() === 'story' && !isJunk(e.objId))) return mayDestroy(e.objId); // в «Очистке» и «Сюжете» с поля уходят только грядки
     if (e.action === 'sendFreeGifts') return ((IT.FREE_GIFTS || {}).freeGifts || []).some((g) => bare(g.item) === e.itemId);
     return true;
   }
@@ -388,7 +402,7 @@
   }
   async function send(events) {
     const r = await go({ type: 'EVT', events: events.map((e) => { if (e.action === 'remoteDig') sent.set(evId + 1, e); if (e.type === 'game') playedGame(e); return { ...e, id: ++evId }; }), time: now() });
-    for (const e of r.events || []) if (e && e.type === 'alert' && /^SERVER_[A-Z_]+$/.test(e.msg) && !/_(OK|BEGIN|SUCCESFULL)$/.test(e.msg)) { // только код: текста игроков в нём нет
+    for (const e of r.events || []) if (e && e.type === 'alert' && /^SERVER_[A-Z_]+$/.test(e.msg) && !/_(OK|BEGIN|SUCCESFULL|TREASURE_FOUND)$/.test(e.msg)) { // только код: текста игроков в нём нет
       refusals[e.msg] = (refusals[e.msg] || 0) + 1;
       const key = e.msg + ' ← ' + [...new Set(events.map(deedName))].slice(0, 6).join(', ');
       if (!denied[key]) trace('отказ сервера: ' + key, !/STOLEN|GUARDED|NO_TRIES|TREASURE|_PIT_/.test(e.msg)); // чужой сундук и дневной предел — обычное дело, не новость
@@ -408,12 +422,12 @@
   }
   const goTo = (u) => act([{ type: 'gameState', action: 'gameState', locationId: 'main', user: u, objId: null, travelId: null }]);
   let cashKey = null; // в какой сессии последний раз считали зомбаксы
-  async function restart() {
+  async function restart(stay = false) { // stay: остаться на острове, где мы сейчас
     const start = async () => {
       const r = await go({ type: 'START', clientTime: now(), serverTime: Date.now(), lang: 'ru' });
       if (!r.state) throw new Trouble('server', 'Сервер не прислал состояние игры.');
       S = { storageItems: [], collectionItems: {}, allMissions: [], ...r.state }; G = r.params.event.gameObjects;
-      home = ((r.params.event.location || {}).id || 'main') === 'main';
+      place = (r.params.event.location || {}).id || 'main'; home = place === 'main';
       readAreas(r.params.event.location); look(G);
     };
     const was = S ? knockCount() : {};
@@ -424,7 +438,7 @@
       say('Зомбаксов стало меньше: было ' + cash + ', стало ' + S.cashMoney + '. Останавливаюсь, такого быть не должно. Напишите автору.', true);
     }
     cashKey = key;
-    if (!home) { await goTo(user); await start(); } // игру закрыли на другом острове
+    if (!home && !stay) { await goTo(user); await start(); } // игру закрыли на другом острове
     const me = { level: S.level, xp: S.experience, coins: S.gameMoney };
     if (!shared.base || shared.base.user !== user) shared.base = { ...me, user, at: Date.now() };
     shared.me = me; shared.trouble = shared.problem = '';
@@ -435,7 +449,7 @@
   // ---------------------------------------------------------------- сводка за день и задания
 
   // Прирост считаем по шагам круга: состояние до шага и после. Что человек наиграл сам, сюда не попадает.
-  const STEPS = { crops: 'Урожай', works: 'Работники, кухня, бонусы', spend: 'Посадка и постройки', guests: 'Гости', gifts: 'Подарки друзьям', knocks: 'Стук и просьбы друзей', visits: 'Обход друзей', digs: 'Клады' };
+  const STEPS = { crops: 'Урожай', works: 'Работники, кухня, бонусы', islands: 'Другие острова', spend: 'Посадка и постройки', guests: 'Гости', gifts: 'Подарки друзьям', knocks: 'Стук и просьбы друзей', visits: 'Обход друзей', digs: 'Клады' };
   let before = null, step = ''; // шаг, который ещё не записан: после сбоя связи его допишет open()
   function dayRow(change) { // строка сегодняшних игровых суток; храним две недели
     const list = store.get('days.' + user, []), day = mskDay();
@@ -470,11 +484,12 @@
     const p = replies.filter((e) => e.type === 'pickup' && e.action === 'add' && !taken.has(e)).flatMap((e) => e.pickups);
     if (p.length) await act([{ type: 'pickup', action: 'pick', pickups: p }]);
   }
-  const T = (o) => (IT[o.item.slice(1)] || {}).type;
+  let types = { of: null, map: new Map() }; // вид предмета спрашивают десятки тысяч раз за круг
+  const T = (o) => { if (types.of !== IT) types = { of: IT, map: new Map() }; let t = types.map.get(o.item); if (t === undefined) { t = (IT[o.item.slice(1)] || {}).type; types.map.set(o.item, t); } return t; };
   const item = (action, f) => ({ type: 'item', action, ...f });
   // Что пригодится в заданиях (то же, что autozf/needs.py): «купить» считает покупки, а не предмет
   // на поле; все остальные задания считают действие, только пока открыты.
-  const bare = (id) => String(id).replace(/^@/, '');
+  const bare = (id) => { const s = String(id); return s.charCodeAt(0) === 64 ? s.slice(1) : s; }; // без «@» в начале
   const INPUT_KEYS = new Set(['materials', 'ingridients', 'buyItem', 'playCost', 'required', 'requirements', 'source']);
   const refs = (v, out) => { if (typeof v === 'string') { if (v[0] === '@') out.add(v.slice(1)); } else if (Array.isArray(v)) v.forEach((x) => refs(x, out)); else if (v && typeof v === 'object') Object.values(v).forEach((x) => refs(x, out)); return out; };
   const inputs = (v, out) => { if (Array.isArray(v)) v.forEach((x) => inputs(x, out)); else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) (INPUT_KEYS.has(k) ? refs : inputs)(x, out); return out; };
@@ -496,13 +511,27 @@
     for (const [id, set] of Object.entries(n.byMission)) if (!done.has(id)) for (const x of set) out.add(x);
     return out;
   }
-  // где копать нужные коллекции: таблица игроков, копия autozf/data/dig_spots.json
-  const DIG_SPOTS = {"звездная": ["Склеп", "Камнетёс", "Пара камнетёсов", "Дровосек", "Пара дровосеков", "Сторож", "Фонарь", "Пирс"], "луксорская": ["Пирамида", "Мельница", "Маяк", "Флаг БАТЭ", "Флаг ЦСКА"], "люксорская": ["Пирамида", "Мельница", "Маяк", "Флаг БАТЭ", "Флаг ЦСКА"], "байкерская": ["Машина", "Песок", "Бизнес-центр", "Бассейн", "Нефтяная вышка", "Цветик", "Кладоискатель", "Идол", "Глаз-алмаз", "Особняк", "Валентинка", "Вождь", "Столб-символ", "грядки"], "знаков": ["Песок", "Галька", "Мостовая", "Машина", "Бригада", "Глаз-алмаз", "Особняк", "Валентинка", "Нефтяная вышка", "Вождь", "Бассейн", "Кладоискатель", "деревья", "камни", "грядки"], "ручная": ["Кладоискатель", "Рука терминатора", "Бассейн", "Бригада Элвиса", "Пирс", "Забор", "Столб-символ", "деревья", "камни", "грядки"], "обувная": ["Чучело Санты", "Кладоискатель", "Беседка", "Забор", "Мост", "деревья", "камни", "грядки"], "очень страшная": ["Пирамида", "Мельница", "Маяк", "Медвезомби", "Медвежонок", "Медвед", "Клоун", "Ожившая рука", "Айти", "Замок", "Бригада Элвиса", "Часовня", "Рука терминатора"], "строительная": ["Башня", "Маяк", "Айти", "Дровосек", "деревья", "камни"], "столовая": ["Пара дровосеков", "Часовня", "Башня", "Вождь", "Камнетёс"], "редкая": ["Склеп", "Камнетёс", "Дровосек", "Фонарь", "Сторож", "Пирс", "Ваза", "Волшебный кролик", "Лилии"], "автомобильная": ["Песок", "Галька", "Машина", "Нефтяная вышка", "Глаз-алмаз", "Цветик", "Валентинка", "Вождь", "Особняк", "Бизнес-центр", "Мостовая"], "туристическая": ["Лилии", "Зомбоящик", "Идол", "Университет", "Волшебный кролик"], "домашняя": ["Клоун", "Университет", "Медвезомби", "Медвежонок", "Медвед", "Ожившая рука", "Замок", "Бригада Элвиса", "Идол", "Зомбоящик", "Шалаш"], "игрушек": ["Клоун", "Медвезомби", "Медвежонок", "Медвед", "Ожившая рука", "Лилии", "Замок", "Бригада Элвиса", "Горгулья"], "елочная": ["Ёлка", "Пирамида Майя", "Снеговик", "Бригада", "Фонтан", "Часовня", "Рука терминатора"], "белого кролика": ["Ёлка", "Снеговик", "Бригада", "Чучело Санты", "Дерево и филин"], "цветов": ["Папоротник", "Повара", "Куст", "Лилии", "Фиалки", "Волшебный кролик", "Пальма", "Японский храм", "Башня", "Ваза", "Ограда", "Скамейка", "Беседка"], "деда мороза": ["Бригада", "Зимний папоротник", "Снежный забор", "Чучело Санты", "Дерево и филин"], "анти-зомби": ["Валентинка", "Вождь", "Сторож", "Особняк", "Букет", "Часовня", "Рука терминатора", "Японский храм", "Ограда", "Кактус", "Снежный куст", "Карусель", "Бассейн", "Пирамида", "Столб", "Фонтан", "Забор", "Лилии"], "брендов": ["Бизнес-центр", "Белый дом", "Фиалки", "Бассейн", "Кладоискатель"], "весенняя": ["Валентинка", "Особняк", "Вождь", "Сторож", "Букет", "Фонтан", "Кладоискатель"], "тинейджерская": ["Японский храм", "Ёлка", "Дуб", "Пальма", "камни"], "компа": ["камни"], "морская": ["Ракета", "Буква Ю", "Буква Р", "Буква А", "камни", "деревья"], "пляжная": ["Ракета", "Буква Ю", "Буква Р", "Буква А", "Ёлка", "Папоротник", "Ограда", "камни", "деревья"], "майя": ["Каменное сердце", "Слоник", "Японский храм", "На остров Майя"], "секретная": ["Каменное сердце", "Мрамор"], "гипер": ["Каменное сердце", "Пальма", "Секвойя", "Японский храм", "Плюшевое сердце", "Мрамор", "На остров Майя"], "президентская": ["Зимний папоротник", "Ледяной забор", "Снежный забор", "Снежное дерево", "Хижина", "Мобильный телефон", "Лавочка в снегу", "Костёр"], "зимняя": ["Ограда", "Снежная башня", "Снежный куст", "Кактус", "Карусель"], "школьная": ["Буква М", "Буква Н", "Буква Р", "Буква Я", "Буква Ш", "Кактус", "Марафонец", "Флаг марафонца"], "японская": ["Буква Е"], "военная": ["Танк", "Рука терминатора", "Марафонец", "Флаг марафонца"], "футбольная": ["Флаг Милана"], "изумрудная": ["Бамбук"]};
+  // Что и с каким шансом копается у друзей: справочник сайта, раздел «Где копать у друзей». Копия autozf/data/dig_odds.json, собирает tools/update_dig_odds.py.
+  // places: { 'коллекция:в скольких случаях один …': 'объекты' }; usual: то же под любым объектом вне таблицы.
+  const DIG_ODDS = {"usual":"C_1:368 C_10:368 C_11:368 C_12:368 C_13:368 C_14:368 C_15:368 C_16:368 C_17:368 C_18:368 C_2:368 C_20:368 C_21:368 C_22:368 C_24:368 C_25:368 C_3:368 C_31:368 C_4:368 C_5:368 C_6:368 C_7:368 C_8:368 C_9:368 C_19:735","places":{"C_10:12 C_12:12 C_13:12 C_17:12":"D_VASE D_VASE01 D_VASE02","C_10:12 C_17:12 C_8:12 C_9:12":"B_TELESCOPE","C_10:6 C_12:6":"B_BIATHLON_FINISH B_POLYGON_FINISH_BRONZE B_POLYGON_FINISH_GOLD B_POLYGON_FINISH_SILVER B_RIO_FINISH D_OLYMP_SIGN_15 D_OLYMP_SIGN_25 D_OLYMP_SIGN_35 D_OLYMP_SIGN_40 D_OLYMP_SIGN_5 D_OLYMP_SIGN_FINISH D_POLYGON_FINISH D_POLYGON_START D_RIO_START D_ROAD_SIGN_FINISH D_ROAD_SIGN_START D_STARTLINE","C_10:6 C_9:6":"B_MOONWALKER B_SLOT_APPLE B_SLOT_CHERRY B_SLOT_LEMON B_SLOT_MANDARIN","C_10:9 C_12:9 C_17:9":"B_RABBIT D_OLYMP_SIGN_START D_POST1 D_POST2 D_RABBIT","C_11:15 C_19:15 C_21:15 C_3:15 C_4:15":"B_HEART B_VILLA D_VILLA","C_11:15 C_3:15 C_4:15 C_5:15 C_6:15":"B_FLAG_EMERALD B_FLAG_RU B_FLAG_UKR D_FENCE1 D_FENCE1A D_FENCE1A_TR D_FENCE1_TR D_FENCE3 D_FENCE3A D_FENCE4 D_FENCE4A D_FENCE5 D_FENCE5A D_FENCE_POLYGON_1 D_FENCE_POLYGON_2 D_TRACK_1_1 D_TRACK_1_2 D_TRACK_1_2F D_TRACK_1_3 D_TRACK_1_4 D_TRACK_1_5 D_TRACK_1_6 D_TRACK_2_1 D_TRACK_2_10 D_TRACK_2_11 D_TRACK_2_2 D_TRACK_2_3 D_TRACK_2_4 D_TRACK_2_5 D_TRACK_2_6 D_TRACK_2_7 D_TRACK_2_8 D_TRACK_2_9 D_TRACK_3_1 D_TRACK_4_1 D_TRACK_4_10 D_TRACK_4_11 D_TRACK_4_2 D_TRACK_4_3 D_TRACK_4_4 D_TRACK_4_5 D_TRACK_4_6 D_TRACK_4_7 D_TRACK_4_8 D_TRACK_4_9 D_TRACK_PIRATE_1 D_TRACK_PIRATE_2 D_TRACK_SNOW_ACROSS D_TRACK_SNOW_CROSS D_TRACK_SNOW_FORWARD D_TRACK_SNOW_TURN1 D_TRACK_SNOW_TURN2 D_TRACK_SNOW_TURN3 D_TRACK_SNOW_TURN4 D_TRACK_WW_01","C_11:18 C_17:18 C_3:18 C_4:18 C_5:18 C_6:18":"D_FENCE_BIG_B","C_11:18 C_19:18 C_21:18 C_3:18 C_4:18 C_9:18":"B_LEADER D_LEADER","C_11:3":"D_WINNER_MM D_WINNER_OK","C_11:6 C_43:6":"SCASTLE_BRANCH1 SCASTLE_CUBE SCASTLE_STONE1 SCASTLE_STRAW1","C_11:6 C_4:6":"B_SCHOOL D_SCHOOL","C_11:9 C_20:9 C_3:9":"B_BUSINESS D_BUSINESS","C_11:9 C_3:9 C_4:9":"B_EYE B_FLOWER B_LIBERTY_CASH B_OIL B_OSTANKINO B_OSTANKINO_CASH B_SLEEPZOMB B_THEATER B_WELL D_BEE_01 D_BEE_01_BIG D_BEE_02 D_BEE_02_BIG D_BEE_03 D_CAR D_EYE D_FENCE_BIG_A D_FLAG_EMERALD D_FLOWER D_LIBERTY_CASH D_OIL","C_12:12 C_13:12 C_14:12 C_7:12":"B_CASTLE B_CASTLE_TR D_BEAR D_BEAR1 D_BEAR3 D_CASTLE D_DETIDAY D_GARGOY D_GARGOYA D_HAND2 D_ZOMB_HAND","C_12:12 C_13:12 C_20:12 C_3:12":"D_IDOL2","C_12:15 C_13:15 C_14:15 C_22:15 C_7:15":"D_CLOWN","C_12:15 C_13:15 C_19:15 C_2:15 C_7:15":"B_PYRAMID D_PYRAMID","C_12:24 C_13:24 C_14:24 C_15:24 C_16:24 C_22:24 C_5:24 C_7:24":"SC_TEAM_GRAVE_WITH_BRAINS","C_12:6 C_13:6":"B_TVSET B_UNIVERCITY D_ELK_RIGHT_TR D_IDOL1 D_IDOL3 D_IDOL3A D_TVSET D_UNIVERCITY D_UNIVERCITY2","C_13:3":"CUPID_TREE D_BER_IDOL3 D_BER_IDOL3A D_GHOST_PINK D_VALENTINES_SHEEP D_WHIRLIGIG","C_13:6 C_14:6":"B_DOVE B_ONLINE_SANI B_SANI_SNOW D_BONE_HEADS D_NY_SLEDGE D_PIGEONS D_STORM D_VANILLA_PIGEONS","C_13:6 C_7:6":"D_CHEBURASHKA D_HEDGEHOG","C_13:9 C_14:9 C_7:9":"BQ_TENT B_BIG_CIRCUS B_CINEMA B_COLLIDER B_OBSERVATORY B_TREE_PEACE D_BIG_CIRCUS D_CINEMA D_COLLIDER D_CUP_BRONZE D_CUP_BRONZE_PRIZE D_CUP_GOLD D_CUP_GOLD_PRIZE D_CUP_SILVER D_CUP_SILVER_PRIZE D_EASTER_RABBIT D_HAND3 D_HEADSTONE3 D_INDIAN_ELEPHANT D_NY2016_DEAR D_NY_DEAR D_NY_DEAR_F D_OBSERVATORY D_SNOWMONSTR D_TENT D_TREE_PEACE SC_AIRPLANE","C_13:9 C_17:9 C_19:9":"D_PLATFORM D_PLATFORM_2","C_14:3":"D_BONE_HANDS SC_AIRPLANE_CASH","C_15:12 C_16:12 C_17:12 C_25:12":"B_NYTREE D_NYTREE","C_15:12 C_16:12 C_18:12 C_4:12":"SC_TEAM_GRAVE SC_TEAM_GRAVE2","C_15:12 C_16:12 C_19:12 C_21:12":"D_FOUNTAIN D_POOL D_VANILLA_POOL","C_15:15 C_16:15 C_19:15 C_5:15 C_7:15":"D_CLOCKTOWER","C_15:18 C_16:18 C_19:18 C_40:18 C_5:18 C_7:18":"D_HAND1","C_15:9 C_16:9 C_18:9":"B_SNOWMAN D_SNOWMAN","C_15:9 C_16:9 C_26:9":"B_MAYA","C_16:15 C_3:15 C_4:15 C_5:15 C_6:15":"B_FLAG_SPAIN","C_16:18 C_18:18 C_3:18 C_4:18 C_5:18 C_6:18":"B_FLAG_BRAZIL B_FLAG_BRAZIL_RIO B_FLAG_ENGLAND B_FLAG_FRANCE B_FLAG_GERMANY B_FLAG_ITALY B_FLAG_KAZAKSTAN B_FLAG_UZBEKISTAN D_NY_SANTACROW D_SANTACROW","C_16:9 C_18:9 C_3:9":"D_BENCH","C_16:9 C_18:9 C_4:9":"D_OWL","C_17:12 C_19:12 C_22:12 C_37:12":"D_BALLOON_BLUE1 D_BALLOON_BLUE2 D_BALLOON_RED1 D_BALLOON_RED2 D_UMBRELLA2_1 D_UMBRELLA2_2","C_17:12 C_19:12 C_25:12 C_31:12":"D_BUSH2_BLUE_POL D_BUSH2_WHITE_POL","C_17:15 C_3:15 C_4:15 C_5:15 C_6:15":"D_BESEDKA D_BESEDKA_F D_VANILLA_BESEDKA","C_17:18 C_19:18 C_3:18 C_4:18 C_5:18 C_6:18":"D_FENCE2A","C_17:21 C_19:21 C_22:21 C_3:21 C_4:21 C_5:21 C_6:21":"B_FLAG_BARSA B_FLAG_BR B_FLAG_CHELSYA B_FLAG_DINAMOKIEV B_FLAG_DNEPRO B_FLAG_MANCHESTERUN B_FLAG_METALLIST B_FLAG_REALMADRID B_FLAG_RUBIN B_FLAG_SHAHTER B_FLAG_USSR B_FLAG_VIZOR_B_2016_REAL","C_17:3":"B_23FEB D_BUSH1_DARKGREEN D_BUSH1_GREEN D_BUSH1_RED D_BUSH1_YELLOW D_BUSH3 D_BUSH4_BLUE D_BUSH4_RED D_BUSH4_WHITE D_BUSH5_BLUE D_BUSH5_RED D_BUSH5_VIOLET D_BUSH5_WHITE D_BUSH5_YELLOW D_BUSH_BLACK D_BUSH_NY_01 D_BUSH_NY_02 D_BUSH_NY_03 SC_COOK_GRAVE_BRAINER SC_OAK8","C_17:3 C_26:9":"SC_PALM1 SC_PALM2","C_17:6 C_22:6":"SC_COOK_GRAVE","C_17:6 C_24:6":"CH_BUSH2_BLUE CH_BUSH2_ORANGE CH_BUSH2_RED CH_BUSH2_VIOLET CH_BUSH2_WHITE CH_PALMBUSH_01 CH_PALMBUSH_02","C_17:6 C_25:6":"D_FERN","C_17:6 C_4:6":"D_BUSHBIG D_BUSHSMALL","C_17:9 C_19:9 C_22:9":"B_GAME_STAR B_JAPAN B_SKLAD_CASH B_SKLAD_COINS B_TREE_HOUSE B_UN_SKLAD_CASH D_BALLOONS D_BALLOONS_F","C_17:9 C_25:9 C_31:9":"D_BUSH2_DARKGREEN D_BUSH2_GREEN D_BUSH2_GREEN_POL D_BUSH2_RED D_BUSH2_RED_POL D_BUSH2_YELLOW","C_17:9 C_3:9 C_4:9":"D_BUSHBIG3 D_BUSHMEDIUM3 D_BUSHSMALL3","C_17:9 C_8:9 C_9:9":"B_PISA B_TOWER_SNOW D_FIREWORKS_BOX4 D_PART_CHANNEL_CHANNTOWER_W D_PISA D_PLUSH_STAR_LARGE_1 D_PLUSH_STAR_LARGE_2 PATH_CHANNEL_START PATH_SNOW_START","C_18:15 C_3:15 C_4:15 C_5:15 C_6:15":"B_CATAPULT","C_18:3":"D_PLUSH_STAR_SMALL_1 D_PLUSH_STAR_SMALL_2","C_18:6 C_30:6":"B_BONFIRE B_BONFIRE_2 B_ELEFANT_HOUSE B_FURNANCE B_PHONE B_SIGNAL_BONFIRE D_ARC_1 D_ARC_2 D_KRATER_1 D_KRATER_2 D_MAGIC_SNOWBUSH_2 D_NY_WREATH_1 D_NY_WREATH_2 D_SNOWBUSH2 D_SNOWFENCE D_SNOWFENCE_A D_SNOWFLAKE D_SNOWFLAKE2 D_SNOWLIGHT_BALL_A D_SNOWLIGHT_BALL_B D_SNOW_BALL_BIG D_SNOW_BALL_SMALL D_STALOGMIT_MEDIUM D_STALOGMIT_SMALL D_WALL_BALL_1 D_WALL_BALL_2 D_WREATH_1 D_WREATH_2 SC_SPACE_CRATER1 SC_SPACE_CRATER2 SC_SPACE_CRATER3 SC_SPACE_CRATER4 SC_SPACE_CRATER5 SC_SPACE_CRATER6","C_18:9 C_30:9 C_31:9":"SC_WISTERIA1 SC_WISTERIA2 SC_WISTERIA_HAPPY5","C_18:9 C_30:9 C_4:9":"D_STALOGMIT_LARGE","C_19:15 C_20:15 C_3:15 C_4:15 C_5:15":"B_POOL D_POOL2","C_19:15 C_3:15 C_4:15 C_5:15 C_6:15":"DS_SYMBOL_S DS_SYMBOL_V D_COLUMN1 D_COLUMN2 D_SYMBOL_S D_SYMBOL_V","C_19:18 C_3:18 C_36:18 C_4:18 C_5:18 C_6:18":"DS_SYMBOL_E","C_19:21 C_24:21 C_25:21 C_3:21 C_4:21 C_5:21 C_6:21":"DS_SYMBOL_A","C_19:3":"DS_SYMBOL_N D_BUSH2_BLUE D_BUSH2_WHITE D_SYMBOL_N G_FENCE5 G_FENCE5A RUS_SNOW_S RUS_SNOW_V","C_19:6 C_21:6":"B_BAVARIA B_GLOBE B_GUILDHALL B_LIBRARY B_MANSION D_GLOBE D_GUILDHALL SC_GUARD_GRAVE_WITH_BRAINS SC_HERMIT_GRAVE SC_HERMIT_GRAVE_WITH_BRAINS","C_19:6 C_22:6":"D_BALLOON_YELLOW1 D_BALLOON_YELLOW2 D_EURO_BALL D_EURO_FLOWERBED D_EURO_GATE_1 D_EURO_GATE_2 D_SUNUMBRELLA D_TRIBUNE_BLUE_1 D_TRIBUNE_BLUE_2 D_TRIBUNE_B_BLUE_1 D_TRIBUNE_B_BLUE_2 D_TRIBUNE_B_RED_1 D_TRIBUNE_B_RED_2 D_TRIBUNE_RED_1 D_TRIBUNE_RED_2 TRACK_EURO_CROSS_1","C_19:6 C_31:6":"B_BUS B_COLIZEUM D_COLIZEUM D_ELEPHANT D_KING D_LIGHT_SPHERE_BIG D_LIGHT_SPHERE_SMALL D_MAGIC_SNOWBUSH_1 D_NY_ELEPHANT D_SNOWBUSH1 D_SNOWBUSH1F D_SNOWTOWER D_SNOWWALL_A D_SNOWWALL_B D_SNOW_CACTUS D_SNOW_CACTUS_DARK D_TOOTH_1 D_TOOTH_1B D_TOOTH_2 D_TOOTH_2B D_TOOTH_3 D_TOOTH_3B D_WW_SNOW_CACTUS","C_19:6 C_37:6":"D_UMBRELLA1_1 D_UMBRELLA1_2","C_19:9 C_2:9 C_7:9":"CAPTURE_PYRAMIDE","C_19:9 C_30:9 C_31:9":"B_WHEEL D_NY_SNOWBENCH_A2 D_NY_SNOWBENCH_B2 D_SNOWBENCH_A D_SNOWBENCH_A2 D_SNOWBENCH_B D_SNOWBENCH_B2 D_SNOWBENCH_F1 D_SNOWBENCH_F2","C_19:9 C_3:9 C_4:9":"D_FENCE2","C_1:117 C_10:117 C_11:117 C_12:117 C_13:117 C_14:117 C_15:117 C_16:117 C_17:117 C_18:117 C_19:117 C_2:117 C_20:117 C_21:117 C_22:117 C_23:117 C_24:117 C_25:117 C_26:117 C_27:117 C_28:117 C_3:117 C_30:117 C_31:117 C_32:117 C_34:117 C_35:117 C_36:117 C_37:117 C_38:117 C_39:117 C_4:117 C_40:117 C_41:117 C_5:117 C_6:117 C_7:117 C_8:117 C_9:117":"B_FLAG_OLIMPIADA D_FLAG_OLIMPIADA D_OLYMPIAD_STATUE","C_1:12 C_10:12":"SC_MW1","C_1:12 C_10:12 C_15:12 C_5:12":"D_LIGHT","C_1:12 C_10:12 C_19:12 C_21:12":"SC_GUARD_GRAVE","C_1:12 C_10:12 C_26:9":"SC_MW2 SC_MW3","C_1:15 C_10:15 C_12:15 C_17:15 C_21:15":"D_FLOWER3_RED D_FLOWER3_SKYBLUE D_FLOWER3_VIOLET D_FLOWER3_WHITE D_FLOWER3_YELLOW D_FLOWER4_BLUE D_FLOWER4_ORANGE D_FLOWER4_RED D_FLOWER4_SKYBLUE D_FLOWER4_VIOLET","C_1:15 C_10:15 C_15:15 C_19:15 C_5:15":"D_LANTERN_BIG_A","C_1:15 C_10:15 C_16:15 C_3:15 C_4:15":"D_LIGHTA","C_1:18 C_10:18 C_12:18 C_17:18 C_19:18 C_21:18":"D_FLOWER1","C_1:18 C_10:18 C_12:18 C_17:18 C_20:18 C_21:18":"D_FLOWER4_WHITE D_FLOWER4_YELLOW","C_1:18 C_10:18 C_16:18 C_18:18 C_3:18 C_4:18":"D_LANTERN_BIG_C","C_1:18 C_26:9 C_27:18 C_28:18 C_32:18 C_34:18 C_35:18":"SC_MG1 SC_MG3","C_1:18 C_27:18 C_28:18 C_32:18 C_34:18 C_35:18":"SC_MB1 SC_MG2","C_1:21 C_10:21 C_12:21 C_14:21 C_17:21 C_19:21 C_21:21":"D_FLOWER2_RED D_FLOWER2_SKYBLUE D_FLOWER2_VIOLET D_FLOWER2_WHITE D_FLOWER2_YELLOW","C_1:21 C_10:21 C_27:21 C_28:21 C_32:21 C_34:21 C_35:21":"SC_MB2 SC_MB3","C_1:3":"SC_STONE_GRAVE2_WITH_BRAINS SC_WOOD_GRAVE2_WITH_BRAINS","C_1:6 C_10:6":"B_DUMMY_RED B_EGG_4 B_EGG_5 B_PEAR B_SKLEP B_SLOT_A B_SLOT_B B_TAVERNA D_PEAR D_SKLEP SC_STONE_GRAVE_WITH_BRAINS SC_WOOD_GRAVE_WITH_BRAINS UN_CRYPT UN_CRYPTA","C_1:6 C_10:6 C_26:9":"SC_STONEL1 SC_STONEL2","C_1:9 C_10:9 C_8:9":"SC_WOOD_GRAVE","C_1:9 C_10:9 C_9:9":"SC_STONE_GRAVE SC_STONE_GRAVE2 SC_WOOD_GRAVE2","C_1:9 C_26:9 C_28:9":"D_L_LANTERN2 D_NECRO_LATERN1 D_NECRO_LATERN2 D_SLANTERN_5","C_20:15 C_3:15 C_4:15 C_5:15 C_6:15":"DS_SYMBOL_I_BEL DS_SYMBOL_U_NESKL D_SYMBOL_I_BEL D_SYMBOL_U_NESKL","C_20:3":"B_VAN_ICE_CREAM_CASH D_GOTHIC_CRYPT","C_20:6 C_3:6":"B_CLOCKTOWER B_CRYPT B_CUPOLA B_CUPOLA_CASH B_HYPER_SHERE_REAL B_PEARL_TOWER B_PEARL_TOWER_CASH B_SHIP B_VAN_ICE_CREAM B_WHITEHOUSE D_SHIP D_WHITEHOUSE","C_20:6 C_43:6":"B_HUT_CH_LEGS B_RUSALKA B_YACHT B_ZAPOROZHETS B_ZAPOROZHETS_OLD SCASTLE_TOWER","C_21:15 C_23:15 C_26:15 C_28:15 C_35:15":"B_ELEPHANT_CASH D_ELEPHANT_GOLD D_MONEYBOX_ELEPHANT","C_21:15 C_3:15 C_4:15 C_5:15 C_6:15":"SC_DIGGER_GRAVE SC_DIGGER_GRAVE2","C_21:6 C_23:6":"D_BER_IDOL_M","C_21:9 C_23:9 C_35:9":"D_BER_IDOL D_BER_IDOL_SM D_CLOUDS D_CLOUDS1 D_CLOUDS2 D_IDOL D_IDOL_M D_IDOL_SM","C_22:3":"D_TRIBUNE_RED_B_POL D_TRIBUNE_RED_POL M_VANILLA_BALLOONS TRACK_EURO_CROSS_2 TRACK_EURO_CROSS_3 TRACK_EURO_CROSS_4 TRACK_EURO_LARGE TRACK_EURO_TURN_1 TRACK_EURO_TURN_2 TRACK_EURO_TURN_3 TRACK_EURO_TURN_4","C_23:21 C_3:21 C_32:21 C_37:21 C_4:21 C_5:21 C_6:21":"B_ELEPHANT_GIRL_GOLD","C_23:6 C_35:6":"B_RAKETA_BLU B_UFO","C_24:18 C_25:18 C_3:18 C_4:18 C_5:18 C_6:18":"DS_SYMBOL_JU DS_SYMBOL_R D_SYMBOL_A D_SYMBOL_JU D_SYMBOL_R","C_24:6 C_25:6":"B_ROCKET D_RAINBOW_A D_RAINBOW_B D_ROCKET RUS_SNOW_A RUS_SNOW_R RUS_SNOW_YU","C_25:3":"CH_FERN_01 CH_FERN_02 CH_FERN_POL02","C_26:3":"CH_PALM_03 CH_SIMPLESTONE_01 D_CAMERA_GOLD D_CAMERA_PLATIN","C_26:6 C_28:6":"B_ELEPHANT B_PEAR1 D_LIGHTA_TR D_L_LANTERN2_A D_PINKHEART1 D_PINKHEART2 D_STONEHEART1 D_STONEHEART2 D_TURKEY_1 SC_OAK7 SC_PALM3 SC_STONEL3","C_26:9":"SC_STONE11","C_26:9 C_27:6 C_28:6":"SC_OAK6","C_26:9 C_4:3":"SC_STONE23 SC_STONE31 SC_STONE33","C_27:18 C_28:18 C_3:18 C_4:18 C_5:18 C_6:18":"D_TRACK_5","C_27:6 C_28:6":"D_BONE_RIBS SC_OAK5 SC_SEQ1 SC_SEQ1_A SC_SEQ1_B SC_SEQ2","C_28:3":"CH_BONES1 CH_BONES2 CH_BONES3 CH_BONES4 CH_SPIRATE_BONES1 CH_SPIRATE_BONES2 CH_SPIRATE_BONES3","C_2:18 C_3:18 C_4:18 C_5:18 C_6:18 C_7:18":"B_FLAG_BATE B_FLAG_CSKA B_FLAG_SPARTAK","C_2:21 C_21:21 C_3:21 C_4:21 C_5:21 C_6:21 C_7:21":"B_FLAG_ZENIT","C_2:3":"B_CRYPT_TR B_MILL_A B_MILL_EMERALD B_MILL_EMERALD2 B_MILL_TR D_VALLEFT","C_2:6 C_7:6":"B_MILL B_VALTOWER D_VALBEAR D_VALENTINES_FENCE1 D_VALENTINES_FENCE1A D_VALENTINES_HEART D_VALTOWER","C_2:9 C_7:9 C_8:9":"B_LIGHTHOUSE D_LIGHTHOUSE","C_30:3":"CH_NY_SNOWBUSH2 D_HAND FLAG_SILVER_1 FLAG_SILVER_2 FLAG_SILVER_3","C_30:6 C_31:6":"B_CARPET B_FROG_HUE B_GNOME_3 B_GNOME_HOUSE_R B_GNOME_SUMMER B_GNOME_SUMMER_R D_BASKET_RABBIT_B D_BASKET_RABBIT_W D_DIEGO_BEAR D_DIEGO_CANNON D_DRAGON D_DRAGON_GREEN D_FROG_GREEN D_GNOM_HOUSE D_PENGUIN D_SLED D_SNOWHEAD2 D_SNOWLEGS D_SNOWTRAIN D_WHITE_BEAR1 D_WHITE_BEAR2 D_WW_SNOWZOMB","C_30:9 C_31:9 C_4:9":"B_DISCOVERY B_FURNANCE2 B_GNOME_HOUSE B_LOUVRE D_SNOWTREE","C_31:3":"CH_CACTUS_01 CH_CACTUS_02 CH_CACTUS_03 CH_CACTUS_04 CH_NY_SNOWBUSH1","C_32:15 C_37:15 C_4:15 C_5:15 C_6:15":"D_GOLD_BILLION","C_32:6 C_37:6":"D_BALLOON_HEART D_BALLOON_HEART_2 RUS_SNOW_M RUS_SNOW_SH RUS_SNOW_YA","C_32:9 C_34:9 C_35:9":"D_CHERY_SNOW_1 D_CHERY_SNOW_2 D_CHERY_SNOW_3 SC_MB_UN1 SC_MB_UN2 SC_MB_UN3 SC_MG_UN1 SC_MG_UN2 SC_MG_UN3 SC_MW_UN1 SC_MW_UN2 SC_MW_UN3","C_36:3":"D_ARBOR D_JAPAN_ARBOR D_SAKURA_SWING_A D_SAKURA_SWING_B","C_37:3":"EN_SNOW_D EN_SNOW_N EN_SNOW_U RUS_SNOW_N","C_3:12 C_30:12 C_31:12 C_4:12":"B_HUT D_HUT D_HUT2 D_ICEMAN D_IGLOO D_SNOWZOMB","C_3:12 C_32:12 C_37:12 C_6:12":"RUS_SNOW_O","C_3:12 C_4:12 C_5:12 C_6:12":"B_FAVOURITES B_FAVOURITES_REAL B_FLAG_AJAX B_FLAG_ARGENTINA B_FLAG_AUSTRALIA B_FLAG_BAYERN B_FLAG_BUHARA B_FLAG_CANADA B_FLAG_EURO B_FLAG_GREENPEACE B_FLAG_KOREA B_FLAG_KRASNODAR B_FLAG_MEXICO B_FLAG_NETHERLANDS B_FLAG_OLYMPICMARSELL B_FLAG_PACIFIC B_FLAG_PERM B_FLAG_PIRATES B_FLAG_POLAND B_FLAG_USA B_FLAG_VIZOR_B_2016 B_FLAG_VIZOR_W_2016 B_FLAG_VIZOR_W_2016_REAL B_JOKER B_POSEIDON B_STONE_GARDEN B_TOWER B_TREE_STORK B_WALL_F DS_SYMBOL_B DS_SYMBOL_C DS_SYMBOL_CH DS_SYMBOL_D DS_SYMBOL_E_1 DS_SYMBOL_E_2 DS_SYMBOL_F DS_SYMBOL_G_1 DS_SYMBOL_G_2 DS_SYMBOL_H DS_SYMBOL_I DS_SYMBOL_I_UKR DS_SYMBOL_J DS_SYMBOL_JA DS_SYMBOL_JO DS_SYMBOL_K DS_SYMBOL_L DS_SYMBOL_M DS_SYMBOL_M_ZNAK DS_SYMBOL_P DS_SYMBOL_SCH DS_SYMBOL_SH DS_SYMBOL_T DS_SYMBOL_TV_ZNAK DS_SYMBOL_U DS_SYMBOL_Y DS_SYMBOL_Z DS_SYMBOL_ZH D_FENCE1_A D_FENCE_1 D_FENCE_PIRATE_1_1 D_FENCE_PIRATE_1_2 D_FENCE_PIRATE_2_1 D_FENCE_PIRATE_2_2 D_FENCE_ROSES_1 D_FENCE_ROSES_2 D_FENCE_SNOW_1 D_FENCE_SNOW_1F D_FENCE_SNOW_2 D_FENCE_SNOW_2F D_FENCE_SNOW_3 D_FENCE_SNOW_3F D_FENCE_SNOW_4 D_FENCE_SNOW_4F D_LAMP D_STONE_GARDEN D_SYMBOL_B D_SYMBOL_C D_SYMBOL_CH D_SYMBOL_D D_SYMBOL_E_1 D_SYMBOL_E_2 D_SYMBOL_F D_SYMBOL_G_1 D_SYMBOL_G_2 D_SYMBOL_H D_SYMBOL_I D_SYMBOL_I_UKR D_SYMBOL_J D_SYMBOL_JA D_SYMBOL_JO D_SYMBOL_K D_SYMBOL_L D_SYMBOL_M D_SYMBOL_M_ZNAK D_SYMBOL_P D_SYMBOL_SCH D_SYMBOL_SH D_SYMBOL_T D_SYMBOL_TV_ZNAK D_SYMBOL_U D_SYMBOL_Y D_SYMBOL_Z D_SYMBOL_ZH D_TRACK_3_1F D_TRACK_3_2 D_TRACK_3_2F D_TRACK_BAMBOO_1 D_TRACK_BAMBOO_2 D_TRACK_PIRATE_1F D_TRACK_PIRATE_2F D_TRACK_VANILLA_01 D_TRACK_VANILLA_02 D_TRACK_WW_02 D_TRACK_WW_03 D_TRACK_WW_TURN1 D_TRACK_WW_TURN2 D_TRACK_WW_TURN3 D_TRACK_WW_TURN4 D_TREE_STORK SC_DIGGER_GRAVE_BRAINER SC_FISHER_GRAVE SC_FISHER_GRAVE_BRAINER SC_FISHER_GRAVE_CASH","C_3:15 C_36:15 C_4:15 C_5:15 C_6:15":"D_SYMBOL_E","C_3:15 C_4:15 C_41:15 C_5:15 C_6:15":"B_FLAG_MILAN","C_3:18 C_32:18 C_37:18 C_4:18 C_5:18 C_6:18":"DS_SYMBOL_O D_SYMBOL_O","C_3:6 C_4:6":"B_THEMIS_DAY D_STONEBIG D_STONESMALL SC_OAK1","C_3:9 C_5:9 C_6:9":"B_WALL","C_40:3":"B_BIKER B_SOLDIER D_BIKER D_BONE_SKELETON D_SOLDIER D_TANK","C_41:3":"D_BOOT_SEREBRO","C_43:3":"B_BUCKET B_CHICKEN_COURT_END B_HELLGATE B_SANDBOX B_TEMPLE CH_BOX D_BER_TEMPLE D_DUCK_PINK D_EGG_10 D_EGG_11 D_EGG_12 D_EGG_13 D_EGG_14 D_EGG_7 D_EGG_8 D_EGG_9 D_LILAC1 D_LILAC2 D_RAIL_1 D_RAIL_2 D_RAIL_3 D_RAIL_4 D_RAIL_5 D_RAIL_6 D_SEMAPHORE D_SEMAPHORE_2 D_SNOWMAN3 D_SNOWMAN4 D_TEMPLE D_TIN_BOX_1 D_TIN_BOX_2 D_TIN_SOLDIER1 D_TIN_SOLDIER2 D_TRAIN_1 D_TRAIN_1_2 D_TRAIN_2 D_TRAIN_2_2 D_TRAIN_3 D_TRAIN_3_2 D_TRAIN_4 D_TRAIN_4_2 D_TRAIN_5 D_TRAIN_5_2 PIRATE_CAPTURE_TINBOX SCASTLE_BLACKBOX SCASTLE_BRANCH2 SCASTLE_BRANCH4 SCASTLE_BRANCH6 SCASTLE_BRANCH_F1 SCASTLE_BRANCH_F2 SCASTLE_BRANCH_F3 SCASTLE_BRANCH_F4 SCASTLE_BRANCH_F5 SCASTLE_BRANCH_F6 SCASTLE_BRANCH_F7 SCASTLE_BRANCH_R SCASTLE_COL_1 SCASTLE_COL_2 SCASTLE_COL_3 SCASTLE_COL_4 SCASTLE_COL_5 SCASTLE_COL_A2 SCASTLE_COL_B2 SCASTLE_COL_C1 SCASTLE_COL_D2 SCASTLE_CUBE_TOP SCASTLE_CUBE_TOP1 SCASTLE_CUBE_TOP2 SCASTLE_DIAMOND1 SCASTLE_DIAMOND2 SCASTLE_DIAMOND3 SCASTLE_DIAMOND4 SCASTLE_DIAMOND5 SCASTLE_DIAMOND6 SCASTLE_DIAMOND7 SCASTLE_DOOR SCASTLE_DOOR_L SCASTLE_DOOR_R SCASTLE_DOOR_ROOF1 SCASTLE_DOOR_ROOF2 SCASTLE_DOOR_TOP SCASTLE_DOOR_TOP1 SCASTLE_DOOR_TOP2 SCASTLE_DOOR_TOWER SCASTLE_DOOR_TOWER1 SCASTLE_DOOR_TOWER2 SCASTLE_DOOR_WIND_TOP SCASTLE_DOOR_WIND_TOP1 SCASTLE_DOOR_WIND_TOP2 SCASTLE_DOOR_WIND_TOWER SCASTLE_DOOR_WIND_TOWER1 SCASTLE_DOOR_WIND_TOWER2 SCASTLE_DOOR_WIND_W1 SCASTLE_FENCE SCASTLE_GIRL SCASTLE_GRASS SCASTLE_HOUSE1 SCASTLE_PATH1 SCASTLE_PATH3 SCASTLE_POOL SCASTLE_POOL_DUCK SCASTLE_ROAD1 SCASTLE_ROAD3 SCASTLE_ROOF SCASTLE_ROOF_B SCASTLE_ROOF_B_BLUE SCASTLE_ROOF_CL SCASTLE_ROOF_CL_BLUE SCASTLE_ROOF_FR SCASTLE_ROOF_FR_BLUE SCASTLE_ROOF_W SCASTLE_STAIRS SCASTLE_STAIRS03 SCASTLE_STAIRS04 SCASTLE_STAIRS5 SCASTLE_STAIRS6 SCASTLE_STONE2 SCASTLE_STONE4 SCASTLE_STONE6 SCASTLE_STONE_F1 SCASTLE_STONE_F2 SCASTLE_STONE_F3 SCASTLE_STONE_F4 SCASTLE_STONE_F5 SCASTLE_STONE_F6 SCASTLE_STONE_F7 SCASTLE_STONE_R SCASTLE_STRAW2 SCASTLE_STRAW4 SCASTLE_STRAW6 SCASTLE_STRAW_F1 SCASTLE_STRAW_F2 SCASTLE_STRAW_F3 SCASTLE_STRAW_F4 SCASTLE_STRAW_F5 SCASTLE_STRAW_F6 SCASTLE_STRAW_F7 SCASTLE_STRAW_R SCASTLE_TOP SCASTLE_TOWER_BLUE SCASTLE_TOWER_PINK_2 SCASTLE_UMB SCASTLE_UMB_C SCASTLE_WIND SCASTLE_WIND2_ROOF_CL SCASTLE_WIND2_TOP1 SCASTLE_WIND2_TOWER1 SCASTLE_WIND_L SCASTLE_WIND_R SCASTLE_WIND_ROOF1 SCASTLE_WIND_ROOF2 SCASTLE_WIND_ROOF_CL SCASTLE_WIND_ROOF_W1 SCASTLE_WIND_ROOF_W3 SCASTLE_WIND_TOP SCASTLE_WIND_TOP1 SCASTLE_WIND_TOP2 SCASTLE_WIND_TOWER SCASTLE_WIND_TOWER1 SCASTLE_WIND_TOWER2 SCASTLE_WIND_WIND_ROOF1 SCASTLE_WIND_WIND_ROOF2 TO_PAPERMAN UN_BOX_1 UN_GRASS_BLUE","C_43:6 C_6:6":"SCASTLE_BRIDGE_B SCASTLE_BRIDGE_FR","C_4:3":"CH_CRYSTALSTONE_01 CH_CRYSTALSTONE_02 CH_CRYSTALSTONE_03 D_WINNER_VK SC_OAK2 SC_OAK3 SC_OAK4 SC_SPRUCE1 SC_SPRUCE2 SC_SPRUCE3 SC_SPRUCE_SNOW1 SC_SPRUCE_SNOW2 SC_SPRUCE_SNOW3 SC_STONE13 SC_STONE32 SC_STONE_SNOW1 SC_STONE_SNOW2 SC_STONE_SNOW3","C_4:9 C_5:9 C_6:9":"D_LITTLE_SAKURA D_SAKURA","C_52:3":"D_GLOW_TREE","C_6:3":"B_BRIDGE B_SEASTATUE D_BEET_01 D_BEET_02 D_BRIDGE D_CABBAGE_BIG D_CABBAGE_SMALL D_CARROT_01 D_CARROT_02 D_CORN_BIG D_PUMPKIN_BIG_01 D_PUMPKIN_BIG_02","C_7:6 C_8:6":"B_BLACK_HOLD B_BOLD_SKIER B_BUNGALOW B_BUNGALOW2 B_COOL_SWEEPER B_HOTDOG_CART B_LAKE B_NECRO_COACH B_NECRO_COACH2 B_NECRO_EXIT B_NECRO_EXIT2 D_GRAVE"}};
+  let oddsBook = null;
+  function digOdds(id) { // шансы под объектом: { коллекция: доля }
+    if (!oddsBook) {
+      const row = (t) => Object.fromEntries(t.split(' ').filter(Boolean).map((x) => { const [c, n] = x.split(':'); return [c, 1 / n]; }));
+      oddsBook = { places: Object.fromEntries(Object.entries(DIG_ODDS.places).flatMap(([t, list]) => { const r = row(t); return list.split(' ').map((o) => [o, r]); })), usual: row(DIG_ODDS.usual) };
+    }
+    return oddsBook.places[id] || oddsBook.usual;
+  }
   const norm = (t) => String(t).toLowerCase().replace(/ё/g, 'е').replace('коллекция', '').split(/\s+/).filter(Boolean).join(' ');
-  function digTips() {
-    const names = [], kinds = new Set(), generic = { деревья: 'woodTree', камни: 'stone', грядки: 'seed' };
-    for (const c of new Set([...openTasks('collect').flatMap((t) => t.items), ...partChain().collections])) for (const sp of DIG_SPOTS[norm((IT[c] || {}).name || '')] || []) if (generic[sp]) kinds.add(generic[sp]); else names.push(norm(sp));
-    return { names, kinds };
+  function digUrgent() { // коллекция → сколько наборов ждут открытые задания и улучшения
+    const sets = { ...partChain().sets };
+    for (const t of openTasks('collect')) for (const c of t.items) sets[c] = (sets[c] || 0) + t.left;
+    return sets;
+  }
+  function digLater() { // то же для всех незавершённых заданий, и будущих
+    const done = new Set((S.allMissions || []).filter((q) => q.finished).map((q) => bare(q.item))), sets = {};
+    for (const [id, m] of Object.entries(needs().missions)) if (!done.has(id)) for (const t of m.tasks) if (t.type === 'collect') for (const c of t.item || []) sets[bare(c)] = (sets[bare(c)] || 0) + (t.count || 1);
+    return sets;
   }
   function wantedItems() { // предметы коллекций, которые попросят незавершённые задания (wanted_collection_items)
     const done = new Set((S.allMissions || []).filter((q) => q.finished).map((q) => bare(q.item))), out = new Set();
@@ -527,8 +556,8 @@
     for (const c of cols) if (have[c.id] > 0 && !keep.has(c.id) && !(c.items || []).some((x) => keep.has(bare(x)))) plan[c.id] = have[c.id];
     return plan;
   }
-  function reserve() { // сколько чего держать на складе для открытых заданий и тех, что откроются следом
-    const keep = {}, hold = (x, n) => { keep[bare(x)] = Math.max(keep[bare(x)] || 0, n); }, next = new Set();
+  function reserve(plan = true, later = true) { // сколько чего держать на складе для открытых заданий и тех, что откроются следом; plan: и для построек по сюжету; later: и для ещё не открытых заданий
+    const keep = {}, hold = (x, n) => { keep[bare(x)] = Math.max(keep[bare(x)] || 0, n); }, next = new Set(), stuck = later ? new Set() : stuckMissions();
     const scan = (m, prog, open) => { for (const t of m.tasks) {
       const d = prog[t.id] || {}, left = (t.count || 0) - (d.count || 0), list = t.item || [];
       if (d.finished || left <= 0 || !list.length) continue;
@@ -536,12 +565,14 @@
       else if (['giveItems', 'sendGift', 'removeStorageItems'].includes(t.type) && list.length === 1) hold(list[0], left);
       else if (t.type === 'sell' && !open && list.length <= 5) for (const x of list) hold(x, left);
     } };
-    for (const q of activeMissions()) { const m = needs().missions[bare(q.item)]; scan(m, q.tasks || {}, true); for (const id of m.open || []) next.add(id); }
-    for (const id of next) if (needs().missions[id]) scan(needs().missions[id], {}, false);
+    for (const q of activeMissions()) { const m = needs().missions[bare(q.item)]; if (stuck.has(bare(q.item))) continue; scan(m, q.tasks || {}, true); for (const id of m.open || []) next.add(id); }
+    if (later) for (const id of next) if (needs().missions[id]) scan(needs().missions[id], {}, false);
+    if (plan && story()) for (const [id, n] of Object.entries(storyPlan().hold)) keep[id] = (keep[id] || 0) + n;
     return keep;
   }
   const profit = (i) => (((IT[bare(i.storageItem)] || {}).sellCoins || 0) - i.buyCoins) * 3600 / i.harvestTime;
-  const seeds = () => [...new Map(items.filter((i) => i.type === 'seed').map((i) => [i.id, i])).values()];
+  let seedMemo = { of: null, list: [] };
+  const seeds = () => { if (seedMemo.of !== items) seedMemo = { of: items, list: [...new Map(items.filter((i) => i.type === 'seed').map((i) => [i.id, i])).values()] }; return seedMemo.list.slice(); };
   // открытые задания, которые сейчас не закрыть: продукт для блюда ещё не по уровню (stuck_missions)
   function stuckMissions() {
     const out = new Set(), have = stock();
@@ -555,8 +586,9 @@
     }
     return out;
   }
-  function pickTasks() {
+  function questCrops() { // [{ seeds, left }]: какой урожай ещё посадить для заданий
     const out = [], stuck = stuckMissions();
+    if (goal() === 'money') return out; // поле целиком под то, что продаём
     for (const q of activeMissions()) if (!stuck.has(bare(q.item))) for (const t of needs().missions[bare(q.item)].tasks) {
       const d = (q.tasks || {})[t.id] || {}, left = (t.count || 0) - (d.count || 0), want = new Set((t.item || []).map(bare));
       if (t.type !== 'pick' || d.finished || left <= 0) continue;
@@ -578,33 +610,47 @@
       }
       if (ok) out.push(...found);
     }
+    if (story()) for (const [id, n] of Object.entries(storyPlan().crops)) { // продукты для деталей к постройкам
+      const ids = new Set(seeds().filter((i) => bare(i.storageItem) === id && canBuy(i, Infinity)).map((i) => i.id)), left = n - G.filter((o) => ids.has(bare(o.item))).length;
+      if (ids.size && left > 0) out.push({ seeds: ids, left });
+    }
+    return out;
+  }
+  function pickTasks() {
+    const out = questCrops(), have = stock();
     const dish = saleDish(), need = pantry(dish), hold = dish ? reserve() : {};
-    if (dish) for (const x of dish.parts) { // продукты для блюда на продажу: после заданий
+    if (dish) for (const x of dish.parts) { // продукты для блюда на продажу: их доля поля, остальное заданиям
       const ids = new Set(seeds().filter((i) => bare(i.storageItem) === x.id).map((i) => i.id));
-      const left = need[x.id] + (hold[x.id] || 0) - (have[x.id] || 0) - G.filter((o) => ids.has(bare(o.item))).length;
-      if (left > 0) out.push({ seeds: new Set([x.seed.id]), left, of: need[x.id], food: true });
+      const { beds, keep } = need[x.id], left = (have[x.id] || 0) - (hold[x.id] || 0) >= keep ? 0 : beds - G.filter((o) => ids.has(bare(o.item))).length;
+      if (left > 0) out.push({ seeds: new Set([x.seed.id]), left, of: beds, food: true });
+    }
+    const lot = saleLot(), spare = lot && !dish ? reserve() : hold;
+    if (lot) for (const x of lot.parts) {
+      const left = x.count + (spare[x.id] || 0) + (need[x.id] || { keep: 0 }).keep - (have[x.id] || 0) - G.filter((o) => (IT[bare(o.item)] || {}).type === 'seed' && bare(IT[bare(o.item)].storageItem) === x.id).length;
+      if (left > 0) out.push({ seeds: new Set([x.seed.id]), left, of: x.count, lot: true });
     }
     return out;
   }
   function chooseSeed(budget, tasks) {
     if (goal() === 'crops') return plannedSeed(budget);
-    if (settings.sow === 'wait') return null; // игрок хочет выбрать сам
+    if (sowWish() === 'wait') return null; // игрок хочет выбрать сам
     const ok = seeds().filter((i) => canBuy(i, budget) && i.harvestTime > 0);
-    if (settings.sow !== 'auto') return ok.find((i) => i.id === settings.sow) || null; // выбранное игроком и ничего другого
-    const wanted = new Set(tasks.filter((t) => t.left > 0 && !t.food).flatMap((t) => [...t.seeds]));
+    if (sowWish() !== 'auto') return ok.find((i) => i.id === settings.sow) || null; // выбранное игроком и ничего другого
+    const wanted = new Set(tasks.filter((t) => t.left > 0 && !t.food && !t.lot).flatMap((t) => [...t.seeds]));
     const best = (list, key) => list.reduce((a, b) => { if (!a) return b; const x = key(b), y = key(a); return x[0] > y[0] || (x[0] === y[0] && x[1] > y[1]) ? b : a; }, null);
     const quest = ok.filter((i) => wanted.has(i.id));
     // сначала задание, которому осталось меньше всего: короткие закрываются и открывают следующие
-    const left = (i) => Math.min(...tasks.filter((t) => t.left > 0 && !t.food && t.seeds.has(i.id)).map((t) => t.left));
-    const food = tasks.filter((t) => t.food && t.left > 0).sort((a, b) => b.left / b.of - a.left / a.of).map((t) => ok.find((i) => t.seeds.has(i.id))).find(Boolean); // чего не хватает сильнее
-    if (!quest.length && food) return food;
+    const left = (i) => Math.min(...tasks.filter((t) => t.left > 0 && !t.food && !t.lot && t.seeds.has(i.id)).map((t) => t.left));
+    const lacking = (kind) => tasks.filter((t) => t[kind] && t.left > 0).sort((a, b) => b.left / b.of - a.left / a.of).map((t) => ok.find((i) => t.seeds.has(i.id))).find(Boolean); // чего не хватает сильнее
+    const food = lacking('food') || (quest.length ? null : lacking('lot'));
+    if (food) return food;
     if (quest.length) return best(quest, (i) => [-left(i), profit(i)]);
     return best(ok.filter((i) => profit(i) > 0), (i) => [profit(i), profit(i) / i.buyCoins]); // заданиям ничего не нужно: самое прибыльное в час
   }
   // витрина магазина: чего в ней нет, сервер не продаёт (Catalog.sold); грядки продаются и без неё
   let onSale = null;
   const sold = (id) => { if (!onSale) onSale = new Set(Object.values(IT.shop || {}).filter(Array.isArray).flat().filter((x) => typeof x === 'string').map(bare)); return !onSale.size || onSale.has(id); };
-  const canBuy = (i, budget) => i && sold(i.id) && !i.buyCash && !i.buyReal && i.buyCoins > 0 && i.buyCoins <= budget && (i.level || 0) <= S.level && !i.startSellingDate && !i.endSellingDate && (!i.locations || i.locations.includes('main'));
+  const canBuy = (i, budget) => i && sold(i.id) && !i.buyCash && !i.buyReal && i.buyCoins > 0 && i.buyCoins <= budget && (i.level || 0) <= S.level && !i.startSellingDate && !i.endSellingDate && (!i.locations || i.locations.includes(place));
   const rectOf = (o) => { const it = IT[o.item.slice(1)], c = it && it.objAnim && SOC[it.objAnim[o.rotate || 0] || it.objAnim[0]]; return c && c[2] > 0 ? [o.x + c[0], o.y + c[1], c[2], c[3]] : null; };
   // Участок карты под точкой: 1 открыт с начала, остальные нужно купить. На закрытом игра не даёт ни строить, ни рубить, и бот туда не ходит.
   let openCells = new Set([1]);
@@ -614,9 +660,9 @@
   }
   const cellAt = (x, y) => (MAP[y >> 1] || [])[x >> 1];
   const isOpen = (x, y) => openCells.has(cellAt(x, y)) && [1, 2, 4].includes(cellAt(x, y)); // строят только на суше: 3 и 8 — берег, 5 и 7 — вода
-  const reachable = (o) => { const [x, y] = rectOf(o) || [o.x, o.y]; return openCells.has(cellAt(x, y)); }; // как в игре: клетка под левым верхним углом
+  const reachable = (o) => { if (!home) return true; const [x, y] = rectOf(o) || [o.x, o.y]; return openCells.has(cellAt(x, y)); }; // как в игре: клетка под левым верхним углом
   // Другие острова игрока: мозги на всех общие, а номера новых объектов должны быть больше всех имеющихся.
-  const otherIslands = () => (S.locationInfos || []).filter((l) => l && l.locationId !== 'main');
+  const otherIslands = () => (S.locationInfos || []).filter((l) => l && l.locationId !== place);
   const topId = () => Math.max(0, ...G.map((o) => o.id), ...otherIslands().map((l) => l.maxGameObjectId || 0));
   function farSpot() { // свободная клетка 1×1 на основном участке, самая дальняя от грядок
     if (!home || G.some((o) => !rectOf(o))) return null;
@@ -632,11 +678,20 @@
     return best;
   }
 
+  // Места, которые перестановка фермы отвела под будущие постройки и работников. Без этого мелкая постройка занимала место крупной. Держим сутки.
+  const seats = () => { const s = store.get('seats.' + user, null); return s && Date.now() - s.at < 24 * 36e5 && s.goal === goal() ? s.list : []; };
   function nearSpot(itemId, ax, ay, placed = [], step = 1) { // ближайшее к точке место, куда предмет встаёт целиком
     const c = SOC[((IT[itemId] || {}).objAnim || [])[0]];
     if (!home || !c || !(c[2] > 0) || G.some((o) => !rectOf(o))) return null;
     const occ = new Set();
     for (const o of [...G, ...placed]) { const r = rectOf(o); for (let x = r[0]; x < r[0] + r[2]; x++) for (let y = r[1]; y < r[1] + r[3]; y++) occ.add(x + ',' + y); }
+    const whole = (r) => { for (let x = r[0]; x < r[0] + r[2]; x++) for (let y = r[1]; y < r[1] + r[3]; y++) if (!isOpen(x, y) || occ.has(x + ',' + y)) return false; return true; };
+    for (const s of seats()) { // место, отведённое при перестановке: своё занимаем, чужое обходим
+      const r = rectOf({ item: '@' + s.id, x: s.x, y: s.y });
+      if (!r || !whole(r)) continue;
+      if (s.id === itemId) return [s.x, s.y, Math.abs(s.x - ax) + Math.abs(s.y - ay)];
+      for (let x = r[0]; x < r[0] + r[2]; x++) for (let y = r[1]; y < r[1] + r[3]; y++) occ.add(x + ',' + y);
+    }
     let best = null;
     for (let x = ((ax % step) + step) % step; x < 128; x += step) for (let y = ((ay % step) + step) % step; y < 128; y += step) {
       const d = Math.abs(x - ax) + Math.abs(y - ay);
@@ -651,8 +706,33 @@
   // have: постоянные мозги (свои и закопанные соседи); temporary: купленные на время, под наём не считаются
   const selfBrain = () => (S.playerStatus && S.playerStatus.useBrain === true ? 1 : 0); // персонаж-зомби и сам занимает мозг, человек нет
   const brains = () => ({ have: (S.brainsCount || 0) + (S.burySlots || []).filter((b) => b.user).length, temporary: (S.buyedBrains || []).filter((b) => b.endTime > now()).reduce((a, b) => a + (b.count || 1), 0), used: G.reduce((a, o) => a + brainCost(o), 0) + otherIslands().reduce((a, l) => a + (l.occupiedBrainsCount || 0), 0) + selfBrain() });
+  // Кому сейчас хватит мозга. Держит его только тот, кто не дома, поэтому считаем занятые прямо сейчас, а не всех, кто стоит на поле.
+  function brainDesk() {
+    const b = brains(), total = b.have + b.temporary, known = S.brainsCount != null && total > 0;
+    const held = (o) => (/^cook/.test(T(o)) && !o.isUp ? 0 : holds(o)); // повар с заказами, которого сервер остановил, мозга не держит
+    let busy = G.reduce((a, o) => a + held(o), 0) + otherIslands().reduce((a, l) => a + (l.occupiedBrainsCount || 0), 0) + selfBrain(), waiting = 0;
+    return {
+      take(o) { const after = busy - held(o) + brainCost(o); if (known && after > busy && after > total) { waiting++; return false; } busy = after; return true; },
+      get waiting() { return waiting; },
+    };
+  }
+  // «Шопинг» просит купить пять дровосеков, даже если мозги заняты: лишние подождут дома. Покупаем, только если и остальное в задании нам по силам.
+  function questWorker(budget) {
+    if (goal() !== 'story' || !on('hire')) return '';
+    for (const q of activeMissions()) {
+      const open = needs().missions[bare(q.item)].tasks.filter((t) => t.type === 'buy' && !((q.tasks || {})[t.id] || {}).finished).map((t) => (t.item || []).map(bare));
+      if (open.some((ids) => ids.includes('SC_COOK_GRAVE')) && !on('moreCooks')) continue;
+      for (const ids of open) { const id = ids.find((x) => /^(wood|stone)Grave$/.test((IT[x] || {}).type || '') && canBuy(IT[x], budget)); if (id) return id; }
+    }
+    return '';
+  }
   function hirePlan(budget, placed = [], objId = topId() + 1) { // один работник за цикл: свободный мозг, монеты и цель без работника
     const b = brains(), taken = new Set(G.map((o) => o.target && o.target.id).filter(Boolean)), options = [];
+    const asked = questWorker(budget);
+    if (asked) {
+      const plot = G.find(isPlot), spot = plot && nearSpot(asked, plot.x, plot.y, placed);
+      if (spot) return item('buy', { objId, itemId: asked, x: spot[0], y: spot[1] });
+    }
     if (b.have - b.used < 1) return null;
     for (const [w, k] of [['woodGrave', 'woodTree'], ['stoneGrave', 'stone']]) {
       const offer = items.filter((i) => i.type === w && !i.buyCash && !i.buyReal && i.buyCoins > 0 && (i.level || 0) <= S.level).sort((x, y) => x.buyCoins - y.buyCoins)[0];
@@ -663,6 +743,23 @@
       const spot = budget >= offer.buyCoins && nearSpot(offer.id, target.x, target.y, placed);
       if (spot) return item('buy', { objId, itemId: offer.id, x: spot[0], y: spot[1] });
     }
+    return null;
+  }
+
+  const TILL = 5000; // на семена и заготовки: краска требует по тысяче монет вперёд
+  function wantsCook(budget) { // повара за монеты: только с разрешения игрока
+    const offer = IT.SC_COOK_GRAVE;
+    if (!on('moreCooks') || !offer || !canBuy(offer, budget) || G.filter(isCook).length >= 4) return false;
+    const asked = openTasks('buy').some((t) => t.items.includes(offer.id) && t.left > 0), team = G.filter(isCook).reduce((a, o) => a + brainCost(o), 0) + brainCost({ item: '@' + offer.id });
+    // повар зарабатывает за час больше, чем все рабочие, поэтому мозг достаётся ему, а рабочим остаётся один; в «Сюжете» три: ему нужны брёвна и камни
+    return brains().have - selfBrain() - (goal() === 'story' ? 3 : 1) >= team || asked;
+  }
+  function cookPlan(budget, placed, objId) {
+    const id = 'SC_COOK_GRAVE', plot = G.find(isPlot);
+    if (!plot || !wantsCook(budget)) return null;
+    const spot = nearSpot(id, plot.x, plot.y, placed);
+    if (spot) return item('buy', { objId, itemId: id, x: spot[0], y: spot[1] });
+    if (allowedNow('room' + id)) { banned.set('room' + id, Date.now() + 6 * 36e5); say('на повара монет хватает, но для него нет места на ферме', true); }
     return null;
   }
 
@@ -703,7 +800,54 @@
     return !!it && ['ground', 'slag', 'seed'].includes(it.type) && it.sellCoins > 0 && Number.isInteger(o.id) && G.filter((x) => x.id === o.id).length === 1 && !!rectOf(o);
   }
   let doomed = new Map(); // грядки, которые решено удалить: номер → какой она была при решении
-  const mayDestroy = (id) => { const o = scene.get(id), was = doomed.get(id); return settings.clearPlots === true && isBed(o) && !!was && was.item === o.item && was.x === o.x && was.y === o.y; };
+  const mayDestroy = (id) => { const o = scene.get(id), was = doomed.get(id); return (clearing() ? settings.clearPlots === true : yardAllowed() && T(o) === 'ground') && isBed(o) && !!was && was.item === o.item && was.x === o.x && was.y === o.y; };
+  const isJunk = (id) => on('sellJunk') && T(scene.get(id) || { item: '' }) === 'decoration'; // украшения продаёт своя настройка
+  // «Сюжет»: место под постройку из плана. Выбираем участок, где грядок меньше и урожай ближе, новое там не сажаем,
+  // а когда все его грядки опустеют, убираем их. Растения не трогаем никогда.
+  const YARD = { most: 12, leave: 100 }; // грядок под одну постройку; сколько грядок останется на ферме в любом случае
+  const yardAllowed = () => goal() === 'story' && !mask && settings.storyPlots === true && allowedNow('beds');
+  let yard = null; // { id, beds: номер → где стояла, done: место уже свободно и ждёт покупки }
+  function findYard(id) {
+    const c = SOC[((IT[id] || {}).objAnim || [])[0]], N = 128, beds = G.filter(isBed);
+    if (!home || !c || !(c[2] > 0) || G.some((o) => !rectOf(o))) return null;
+    const cells = new Array(N * N).fill(null), of = new Set(beds), wait = new Map(beds.map((o) => [o, T(o) === 'seed' ? Math.max(0, o.jobFinishTime - now()) / 36e5 : 0]));
+    for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) if (!isOpen(i, j)) cells[i * N + j] = 'wall';
+    for (const o of G) { const [x, y, w, h] = rectOf(o); for (let i = Math.max(0, x); i < Math.min(N, x + w); i++) for (let j = Math.max(0, y); j < Math.min(N, y + h); j++) cells[i * N + j] = of.has(o) && !cells[i * N + j] ? o : 'wall'; }
+    let best = null;
+    for (let x = 0; x < N; x++) for (let y = 0; y < N; y++) {
+      const inWay = new Set();
+      let ok = x + c[0] >= 0 && y + c[1] >= 0 && x + c[0] + c[2] <= N && y + c[1] + c[3] <= N;
+      for (let i = x + c[0]; ok && i < x + c[0] + c[2]; i++) for (let j = y + c[1]; ok && j < y + c[1] + c[3]; j++) { const cell = cells[i * N + j]; if (cell === 'wall') ok = false; else if (cell) inWay.add(cell); }
+      if (!ok || !inWay.size || inWay.size > YARD.most || beds.length - inWay.size < YARD.leave) continue;
+      const price = inWay.size * 4 + Math.max(...[...inWay].map((o) => wait.get(o))); // лишняя грядка дороже четырёх часов ожидания
+      if (!best || price < best.price) best = { id, price, beds: new Map([...inWay].map((o) => [o.id, o.x + ':' + o.y])) };
+    }
+    return best;
+  }
+  async function makeYard() { // раз за круг, перед посадкой; возвращает постройку, под которую место держим
+    const money = S.gameMoney - settings.reserve - TILL;
+    if (!yardAllowed() || !on('build') || !home) { yard = null; return ''; }
+    const list = [...storyPlan().tight, ...storyPlan().buy], at = G.find(isPlot);
+    if (!at) return '';
+    if (yard && (!list.includes(yard.id) || yard.done && !nearSpot(yard.id, at.x, at.y))) yard = null;
+    if (yard && yard.done) return yard.id;
+    if (yard && nearSpot(yard.id, at.x, at.y)) { banned.delete('room' + yard.id); storyMemo = null; yard = null; return ''; } // место нашлось и без этого: дерево срубили или ферму переставили
+    if (yard && (!canBuy(IT[yard.id], money) || [...yard.beds].some(([id, was]) => { const o = G.find((x) => x.id === id); return !isBed(o) || o.x + ':' + o.y !== was; }))) yard = null; // постройка больше не нужна, денег не хватает или ферму переставили
+    if (!yard) {
+      const id = list.find((x) => canBuy(IT[x], money) && allowedNow('yard' + x) && !nearSpot(x, at.x, at.y));
+      if (!id) return '';
+      yard = findYard(id);
+      if (!yard) { banned.set('yard' + id, Date.now() + 6 * 36e5); return ''; }
+      say('освобождаю место под «' + nm(id) + '»: грядок ' + yard.beds.size + ', уберу их, когда опустеют');
+    }
+    const beds = G.filter((o) => yard.beds.has(o.id));
+    if (beds.some((o) => T(o) !== 'ground')) return ''; // ещё растёт
+    const id = yard.id;
+    if (!(await removeBeds(beds, id))) { yard = null; return ''; }
+    banned.delete('room' + id); storyMemo = null;
+    yard = { id, beds: new Map(), done: true };
+    return id;
+  }
   // Место под предмет: где меньше всего придётся убрать. Сначала свободное, потом из-под других рабочих (сначала отдыхающих), потом грядки: пустые, созревшие, растущие.
   // Если и этого мало, пара встаёт на место одиночных своего вида, но только если работает быстрее, чем они вместе.
   const speed = (id) => 1 / ((IT[id] || {}).gainTime || Infinity);
@@ -843,7 +987,7 @@
   async function removeBeds(list, forWhom) { // единственное место, где скрипт удаляет грядки
     await restart(); readSettings(); // состояние и настройка могли измениться, пока решали
     const now1 = list.map((o) => G.find((x) => x.id === o.id));
-    if (!mayDig() || !clearing() || now1.some((o, i) => !isBed(o) || o.item !== list[i].item || o.x !== list[i].x || o.y !== list[i].y)) { say('грядки не трогаю: ферма или настройка изменились'); return false; }
+    if (!(clearing() ? mayDig() : yardAllowed()) || now1.some((o, i) => !isBed(o) || o.item !== list[i].item || o.x !== list[i].x || o.y !== list[i].y)) { say('грядки не трогаю: ферма или настройка изменились'); return false; }
     doomed = new Map(now1.map((o) => [o.id, { item: o.item, x: o.x, y: o.y }]));
     const ripe1 = (o) => T(o) === 'seed' && o.jobFinishTime <= now(), full1 = now1.filter((o) => T(o) === 'seed');
     try { await take(await act(now1.flatMap((o) => [...(ripe1(o) ? [item('pick', { objId: o.id })] : []), item('sell', { objId: o.id })]))); } finally { doomed = new Map(); }
@@ -920,6 +1064,7 @@
       event: (S.remoteTrickTreating || []).length + (S.remoteThanksgiving || []).length + Object.entries(spent).reduce((a, [k, n]) => a + (k === 'tree' ? 0 : n), 0), kinds: goal() === 'guests' ? [...eventKinds().map((k) => [nm(k), givenOf(k) + (spent[k] || 0), LIMIT.kind]), ['сборы с Чудо-ели', cones().length, FEST.trees]] : [] };
     const was = store.get('goalNow.' + user, {}), done = (x, k) => (k === 'both' ? !x.wood && !x.stone : !x[k]), mode = settings.clearFirst;
     if (goal() === 'clear' && done(out, mode) && was.goal === 'clear' && !done(was, mode)) say(mode === 'both' ? 'остров очищен: на открытой земле не осталось ни деревьев, ни камней' : 'режим «' + CUTS[mode] + '» закончен: на открытой земле не осталось ' + (mode === 'wood' ? 'деревьев' : 'камней'));
+    if (story()) out.story = storyNote();
     keep('goalNow', out);
   }
 
@@ -992,25 +1137,195 @@
 
   const openTasks = (type) => activeMissions().flatMap((q) => needs().missions[bare(q.item)].tasks.filter((t) => t.type === type).map((t) => { const d = (q.tasks || {})[t.id] || {}; return { items: (t.item || []).map(bare), left: d.finished ? 0 : (t.count || 0) - (d.count || 0) }; })).filter((t) => t.left > 0);
   const stock = () => Object.fromEntries(S.storageItems.map((x) => [bare(x.item), x.count]));
-  function missingParts() { // чего не хватает на следующие улучшения (missing_parts)
-    const need = {}, st = stock();
+  function partsWanted() { // сколько чего просят следующие улучшения
+    const need = {};
+    if (story()) return storyPlan().parts;
     for (const o of G) for (const m of (((IT[bare(o.item)] || {}).upgrades || [])[o.level || 0] || {}).materials || []) if (m.item !== '@COINS' && m.item !== '@CASH') need[bare(m.item)] = (need[bare(m.item)] || 0) + m.count;
-    return Object.fromEntries(Object.entries(need).map(([i, n]) => [i, n - (st[i] || 0)]).filter(([, n]) => n > 0));
+    return need;
+  }
+  function missingParts() { // чего на них не хватает (missing_parts)
+    const st = stock();
+    if (story()) return storyPlan().lack;
+    return Object.fromEntries(Object.entries(partsWanted()).map(([i, n]) => [i, n - (st[i] || 0)]).filter(([, n]) => n > 0));
   }
   function partChain() { // деталь → блюдо → редкие продукты → коллекции, которые их дают (part_chain)
-    const st = stock(), lack = missingParts(), seen = new Set(Object.keys(lack)), queue = Object.entries(lack), dishes = {};
+    if (story()) return storyPlan();
+    const st = stock(), lack = missingParts(), seen = new Set(Object.keys(lack)), queue = Object.entries(lack), dishes = {}, short = { ...lack };
     while (queue.length) {
       const [it, n] = queue.pop(), r = needs().recipe[it], from = r ? r.ingridients.map((x) => [x.item, x.count || 1]) : [];
       if (r) dishes[it] = n;
       for (const o of G) for (const c of (IT[bare(o.item)] || {}).crafts || []) if (bare(c.result) === it && (o.level || 0) >= (c.level || 0) && !c.delayTime) from.push(...(c.materials || []).map((m) => [m.item, m.count]));
-      for (const [p, each] of from) { const id = bare(p), left = each * n - (st[id] || 0); if (left > 0 && !seen.has(id) && id !== 'COINS' && id !== 'CASH') { seen.add(id); queue.push([id, left]); } }
+      for (const [p, each] of from) { const id = bare(p), left = each * n - (st[id] || 0); if (left > 0 && !seen.has(id) && id !== 'COINS' && id !== 'CASH') { seen.add(id); short[id] = left; queue.push([id, left]); } }
     }
-    return { dishes, collections: items.filter((i) => i.type === 'collection' && (i.prizes || []).some((p) => seen.has(bare(p.item || '')))).map((i) => i.id) };
+    const sets = {}; // коллекция → сколько раз её надо обменять, чтобы хватило деталей
+    for (const i of items) if (i.type === 'collection') for (const p of i.prizes || []) { const id = bare(p.item || ''); if (short[id]) sets[i.id] = Math.max(sets[i.id] || 0, Math.ceil(short[id] / (p.count || 1))); }
+    return { dishes, sets, collections: Object.keys(sets) };
+  }
+  // Цель «Сюжет». Порядок найден на модели всего прохождения: сначала Маяк, Ёлка и Пирамида (они делают проволоку,
+  // супер-клей, скотч и гвозди для остальных), потом то, что ждут задания, и прочее от дешёвого к дорогому, до четырёх строек сразу.
+  // Если детали самим не добыть, постройку пропускаем и просим деталь у друзей.
+  const HUBS = [['B_LIGHTHOUSE', 3], ['B_NYTREE', 3], ['B_PYRAMID', 3]], SITES = 4;
+  // Зомбиум варят из Сонхелла, а Гипносон для него растёт только с 50-го уровня. Задания дают их раньше: «Фанат» 5 Гипносонов, «Агроном» Сонхелл. Их бережём.
+  const HUMAN = 'R_20', HUMAN_KEEP = { R_11: 3, R_16: 3, R_17: 3, R_20: 1 };
+  const isHuman = () => !!S.playerStatus && S.playerStatus.id === 'PS_HUMAN';
+  function ways() { // откуда вещь берётся сейчас: { id → { kind, from, n } }. Из чего сделана, всегда известно раньше неё самой, поэтому кругов не бывает
+    const w = new Map(), add = (id, way) => { if (!w.has(id)) w.set(id, way); }, recipes = Object.values(needs().recipe).filter((r) => r.cookingTime > 0 && !(r.requirements || []).length);
+    w.set('COINS', { kind: 'coins' });
+    for (const g of (IT.FREE_GIFTS || {}).freeGifts || []) if (!g.startDate && !g.endDate && !g.limit && !g.mission) add(bare(g.item), { kind: 'gift' });
+    const crew = { woodTree: G.some((x) => T(x).startsWith('woodGrave')), stone: G.some((x) => T(x).startsWith('stoneGrave')) };
+    for (const o of G) if (crew[T(o)] === true && (IT[bare(o.item)] || {}).material) add(bare(IT[bare(o.item)].material), { kind: 'work' });
+    for (const i of seeds()) if (canBuy(i, Infinity) && i.harvestTime > 0 && i.storageItem) add(bare(i.storageItem), { kind: 'crop' });
+    const benches = G.flatMap((o) => ((IT[bare(o.item)] || {}).crafts || []).filter((c) => (o.level || 0) >= (c.level || 0) && !c.delayTime && !c.mission && !c.playerStatus && !(c.actions || []).length && c.result).map((c) => ({ id: bare(c.result), way: { kind: 'craft', o, c, n: c.resultCount || 1, from: inputsOf(c.materials) } }))).sort((a, b) => a.way.n - b.way.n);
+    const dishes = G.some(isCook) ? recipes.map((r) => ({ id: bare(r.result), way: { kind: 'dish', r, n: 1, from: inputsOf(r.ingridients) } })) : [];
+    const grow = () => { for (let more = true; more;) { more = false; for (const { id, way } of [...benches, ...dishes]) if (!w.has(id) && !('CASH' in way.from) && Object.keys(way.from).every((x) => w.has(x))) { w.set(id, way); more = true; } } };
+    grow();
+    const dug = new Set((DIG_ODDS.usual.match(/C_\d+/g) || []));
+    for (const c of items) if (c.type === 'collection' && dug.has(c.id)) for (const p of c.prizes || []) if (!['CASH', 'COINS'].includes(bare(p.item || ''))) add(bare(p.item || ''), { kind: 'set', c });
+    grow();
+    w.shut = new Map(dishes.filter(({ id }) => !w.has(id)).map(({ id, way }) => [id, way.from])); // рецепт есть, продуктов взять негде
+    return w;
+  }
+  const inputsOf = (list) => (list || []).reduce((a, m) => { a[bare(m.item)] = (a[bare(m.item)] || 0) + (m.count || 1); return a; }, {});
+  function unfold(need, st, w) { // разобрать до того, что можно вырастить, сварить, изготовить или получить; st уменьшается на занятое
+    const out = { lack: {}, crops: {}, dishes: {}, crafts: [], sets: {}, hard: {}, hold: {} }, plus = (o, id, n) => { o[id] = (o[id] || 0) + n; };
+    const pull = (id, n, seen = []) => {
+      if (id === 'COINS' || id === 'CASH') return;
+      const had = Math.min(n, Math.max(0, st[id] || 0));
+      if (had) { st[id] -= had; plus(out.hold, id, had); }
+      n -= had;
+      if (n <= 0) return;
+      plus(out.lack, id, n);
+      const way = w.get(id);
+      const shut = !way && !seen.includes(id) && w.shut.get(id); // называем сам недостающий продукт, а не блюдо из него
+      if (shut) { for (const [x, k] of Object.entries(shut)) pull(x, k * n, [...seen, id]); return; }
+      if (!way) return plus(out.hard, id, n);
+      if (way.kind === 'crop') plus(out.crops, id, n);
+      if (way.kind === 'dish') plus(out.dishes, id, n);
+      if (way.kind === 'set') { const p = way.c.prizes.find((x) => bare(x.item || '') === id); plus(out.sets, way.c.id, Math.ceil(n / (p.count || 1))); }
+      if (way.from) for (const [x, k] of Object.entries(way.from)) pull(x, k * Math.ceil(n / way.n), seen);
+      if (way.kind === 'craft') out.crafts.push({ id, n, way }); // после составных частей
+    };
+    for (const [id, n] of Object.entries(need)) pull(id, n);
+    return out;
+  }
+  let storyMemo = null; // план считаем один раз на каждое состояние фермы
+  function storyPlan() {
+    if (storyMemo && storyMemo.S === S && storyMemo.goal === goal()) return storyMemo.plan;
+    const w = ways(), plan = { focus: [], stuck: [], buy: [], parts: {}, lack: {}, crops: {}, dishes: {}, crafts: [], sets: {}, hard: {}, hold: {}, tight: [], human: '' };
+    storyMemo = { S, goal: goal(), plan };
+    const best = {}; // лучшая из одинаковых построек
+    for (const o of G) { const id = bare(o.item); if (((IT[id] || {}).upgrades || []).length && (!best[id] || (o.level || 0) > (best[id].level || 0))) best[id] = o; }
+    const top = (id) => ((IT[id] || {}).upgrades || []).length, paid = (id, from, to) => ((IT[id] || {}).upgrades || []).slice(from, to).some((u) => (u.materials || []).some((m) => m.item === '@CASH'));
+    const open = (id, to) => (best[id] ? (best[id].level || 0) < Math.min(to, top(id)) && !paid(id, best[id].level || 0, to) : canBuy(IT[id], Infinity) && !paid(id, 0));
+    const hubs = HUBS.filter(([id, to]) => IT[id] && (goal() === 'story' || id === 'B_LIGHTHOUSE') && open(id, to)), asked = [], rest = [];
+    if (goal() === 'story') {
+      for (const q of activeMissions()) for (const t of needs().missions[bare(q.item)].tasks) if (t.type === 'upgradeBuilding' && !((q.tasks || {})[t.id] || {}).finished) { const id = (t.item || []).map(bare).find((x) => open(x, t.level || 1)); if (id) asked.push([id, t.level || 1]); }
+      rest.push(...items.filter((i) => ['building', 'pier', 'bridge'].includes(i.type) && (best[i.id] || (i.type === 'building' && i.buyCoins > 0 && !i.buyCash)) && open(i.id, best[i.id] ? top(i.id) : 1)).sort((a, b) => a.buyCoins - b.buyCoins).map((i) => [i.id, top(i.id)]));
+    }
+    const st = stock(), zombie = goal() === 'story' && !isHuman();
+    for (const [id, n] of Object.entries(reserve(false, false))) if (st[id]) st[id] = Math.max(0, st[id] - n); // это ждут задания
+    if (zombie) for (const [id, n] of Object.entries(HUMAN_KEEP)) { const k = Math.min(n, st[id] || 0); if (k) { st[id] -= k; plan.hold[id] = k; } } // на Зомбиум
+    const seen = new Set(), merge = (u) => { for (const k of ['lack', 'crops', 'dishes', 'sets', 'hold']) for (const [id, n] of Object.entries(u[k])) plan[k][id] = (plan[k][id] || 0) + n; plan.crafts.push(...u.crafts); };
+    let first = '';
+    const consider = (list) => { // взять в работу, пока строек меньше SITES; те, которым не хватает недобываемого, отложить
+      for (const [id, to] of list) {
+        if (plan.focus.length >= SITES) break;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const o = best[id];
+        if (!o && first) continue; // последнее место бережём для узловой постройки, которой его не хватило
+        if (!o && !allowedNow('room' + id)) { plan.tight.push(id); if (list === hubs && yardAllowed() && allowedNow('yard' + id)) first = id; continue; } // не поместилась
+        if (!o) { plan.focus.push({ id, to, level: 0, buy: IT[id].buyCoins }); plan.buy.push(id); continue; }
+        const need = inputsOf(IT[id].upgrades[o.level || 0].materials), left = { ...st }, u = unfold(need, left, w), row = { id, o, to, level: (o.level || 0) + 1, need, hard: u.hard, lack: u.lack };
+        if (Object.keys(u.hard).length) { plan.stuck.push(row); continue; }
+        Object.assign(st, left); merge(u); plan.focus.push(row);
+        for (const [x, n] of Object.entries(need)) if (x !== 'COINS') plan.parts[x] = (plan.parts[x] || 0) + n;
+      }
+    };
+    consider(hubs); consider(asked); consider(rest);
+    if (zombie && IT[HUMAN]) {
+      const left = { ...st };
+      for (const id of Object.keys(HUMAN_KEEP)) left[id] = (left[id] || 0) + (plan.hold[id] || 0);
+      const u = unfold({ [HUMAN]: 1 }, left, w), lacks = Object.keys(u.hard);
+      plan.human = !Object.keys(u.lack).length ? 'Зомбиум готов' : lacks.includes(HUMAN) ? 'для Зомбиума нужен повар' : lacks.length ? 'для Зомбиума пока не добыть: ' + lacks.map((i) => { const s = items.find((x) => x.type === 'seed' && bare(x.storageItem || '') === i && x.level > S.level); return nm(i) + (s ? ' (с ' + s.level + '-го уровня)' : ''); }).join(', ') : 'готовлю Зомбиум';
+      if (!lacks.length && Object.keys(u.lack).length) merge(u);
+    }
+    // отложенным помогают только друзья: просим то, чего меньше всего не хватает ближайшей постройке
+    for (const row of plan.stuck.slice(0, 6)) for (const [id, n] of Object.entries(row.hard)) if (!plan.hard[id]) { plan.hard[id] = n; plan.lack[id] = Math.max(plan.lack[id] || 0, n); }
+    plan.collections = Object.keys(plan.sets);
+    const all = goal() === 'story' ? items.filter((i) => i.type === 'building' && i.buyCoins > 0 && !i.buyCash && sold(i.id)) : [];
+    plan.count = [all.filter((i) => best[i.id] && (best[i.id].level || 0) >= top(i.id) || !top(i.id) && G.some((o) => bare(o.item) === i.id)).length, all.length];
+    return plan;
+  }
+  function storyNote() { // для панели: только названия из справочника игры
+    const p = storyPlan(), how = { gift: 'подарят друзья', work: 'добудут рабочие', crop: 'выращу', dish: 'сварю', craft: 'изготовлю', set: 'обменяю коллекцию' }, w = ways();
+    const list = (o) => Object.entries(o).filter(([id]) => id !== 'COINS').map(([id, n]) => nm(id) + ' ' + n).join(', ');
+    return { now: p.focus.map((x) => (x.o ? nm(x.id) + ' до ' + x.level + '-го уровня' : 'купить: ' + nm(x.id) + ' за ' + x.buy.toLocaleString('ru') + ' монет') + (x.o && Object.keys(x.lack).length ? '. Не хватает: ' + Object.entries(x.lack).filter(([id]) => x.need[id]).map(([id, n]) => nm(id) + ' ' + n + (how[(w.get(id) || {}).kind] ? ' (' + how[w.get(id).kind] + ')' : '')).join(', ') : '')),
+      tight: p.tight.slice(0, 5).map(nm), wait: p.stuck.slice(0, 3).map((x) => nm(x.id) + ': ' + list(x.hard)), built: p.count, human: p.human, left: p.stuck.length, done: (S.allMissions || []).filter((q) => q.type === 'gameMission' && q.finished).length, open: activeMissions().length };
   }
   // Готовка на продажу. Узкое место — время поваров, поэтому сравниваем прибыль за час их работы, вычитая то,
   // что те же грядки дали бы без кухни. На 14-м уровне выходит Клеверхелл: 60 монет семян, 5 минут, продажа за 210.
   const isCook = (o) => ['cookGrave', 'cookGraveWithBrains'].includes(T(o)) && !(IT[bare(o.item)] || {}).recipesGroup; // кузнец варит не еду
-  function saleDish() { // { r, parts: [{ id, seed, count }], gain } или null
+  // Что умеют мастерские, которые уже стоят и доросли: без пауз и зомбаксов. from: { предмет: штук }, coins: сколько монет стоит сама работа.
+  // Постройка почти готова к следующему уровню: не хватает не больше трёх деталей.
+  function almostUp(o) {
+    const st = stock(), up = ((IT[bare(o.item)] || {}).upgrades || [])[o.level || 0], list = (up && up.materials) || [];
+    return list.length > 0 && !list.some((m) => m.item === '@CASH') && list.filter((m) => m.item !== '@COINS').reduce((a, m) => a + Math.max(0, (m.count || 1) - (st[bare(m.item)] || 0)), 0) <= 3;
+  }
+  function workshops(next = false) { // next: и то, что откроет ближайшее улучшение
+    return G.flatMap((o) => ((IT[bare(o.item)] || {}).crafts || []).filter((c) => (o.level || 0) + (next && almostUp(o) ? 1 : 0) >= (c.level || 0) && !c.delayTime && !c.mission && !c.playerStatus && !(c.actions || []).length && c.result && (c.materials || []).length && allowedNow('craft' + o.id + c.id)).map((c) => {
+      const from = Object.fromEntries(c.materials.map((m) => [bare(m.item), m.count || 1])), coins = from.COINS || 0, id = bare(c.result), n = c.resultCount || 1;
+      delete from.COINS;
+      return { o, c, from, coins, id, n, pays: id === 'COINS' ? n : (IT[id] || {}).type === 'storage' ? n * (IT[id].sellCoins || 0) : 0 };
+    })).filter((w) => !w.from.CASH && w.id !== 'CASH' && w.pays > w.coins);
+  }
+  // Во что переделать блюдо, чтобы продать дороже: краска из Клеверхелла стоит 1800, а он сам 210 и ещё 1000 монет за работу.
+  function resale(id, next = false) {
+    if (!on('craftSell')) return null;
+    const each = (w) => (w.pays - w.coins) / w.from[id];
+    const best = workshops(next).filter((w) => w.id !== 'COINS' && Object.keys(w.from).length === 1 && w.from[id] > 0).sort((a, b) => each(b) - each(a))[0];
+    return best && each(best) > ((IT[id] || {}).sellCoins || 0) ? { ...best, each: each(best) } : null;
+  }
+  // Партия урожая, которую мастерская берёт дороже склада (Бизнес-центр: 150 семечек и 50 гипносолнухов за 100 000). Растим по одной партии за раз.
+  function saleLot() { // { w, parts: [{ id, seed, count }] } или null
+    if (!on('craftSell') || !on('crops') || !on('sellCrops') || !ordinary() || sowWish() !== 'auto') return null;
+    const beds = G.filter(isPlot).length, ready = seeds().filter((i) => canBuy(i, Infinity) && i.harvestTime > 0 && i.storageItem), usual = Math.max(0, ...ready.map(profit));
+    let best = null;
+    for (const w of workshops()) {
+      const parts = Object.entries(w.from).map(([id, count]) => ({ id, count, seed: ready.filter((i) => bare(i.storageItem) === id).sort((a, b) => a.buyCoins - b.buyCoins)[0] }));
+      if (w.id !== 'COINS' || !parts.length || !parts.every((x) => x.seed)) continue;
+      const size = parts.reduce((a, x) => a + x.count, 0), hours = parts.reduce((a, x) => a + x.count * x.seed.harvestTime / 3600, 0);
+      const gain = (w.pays - w.coins - parts.reduce((a, x) => a + x.count * x.seed.buyCoins, 0)) / hours; // монет с грядки в час
+      if (gain > usual && beds * 4 >= size && (!best || gain > best.gain)) best = { w, parts, gain }; // на совсем малой ферме партия росла бы слишком долго
+    }
+    return best;
+  }
+  const SAVE = 300; // сколько блюд копить: столько повара варят за сутки
+  let hoarded = ''; // о каком блюде уже сказали, что копим
+  let craftSure = new Set(); // что уже изготовили и продали: сервер это принимает
+  // Изготовить и сразу продать. Первую вещь каждого вида пробуем одну: если сервер откажет, потеряем не больше одной.
+  async function craftForSale(w, times) {
+    let made = 0, earned = 0;
+    while (times > 0 && alive()) {
+      const purse = Math.max(0, S.gameMoney - settings.reserve), sure = craftSure.has(w.id + w.c.id), n = Math.min(times, sure ? 20 : 1, w.coins ? Math.floor(purse / w.coins) : Infinity);
+      if (n < 1) break;
+      const money = S.gameMoney, had = stock()[w.id] || 0;
+      await act(Array.from({ length: n }, () => item('craft', { objId: w.o.id, itemId: w.c.id }))); await restart();
+      const got = w.id === 'COINS' ? Math.round((S.gameMoney - money) / w.n) : Math.floor(((stock()[w.id] || 0) - had) / w.n);
+      const keepN = w.id === 'COINS' ? 0 : Math.max(0, (reserve()[w.id] || 0) + (partsWanted()[w.id] || 0) - had), extra = w.id === 'COINS' ? 0 : Math.max(0, got * w.n - keepN); // ждут задания и улучшения: оставляем себе
+      if (extra) { await act([item('sell', { itemId: w.id, count: extra })]); await restart(); }
+      made += Math.max(0, got); earned += S.gameMoney - money; times -= n;
+      if (got < n || (S.gameMoney <= money && (extra || w.id === 'COINS'))) {
+        banned.set('craft' + w.o.id + w.c.id, Date.now() + 6 * 36e5);
+        say('изготовить на продажу «' + (w.c.name || nm(w.id)) + '» не вышло: сделано ' + Math.max(0, got) + ' из ' + n + ', монет ' + (S.gameMoney >= money ? '+' : '') + (S.gameMoney - money) + '. 6 часов не пробую', true);
+        break;
+      }
+      if (extra || w.id === 'COINS') craftSure.add(w.id + w.c.id);
+    }
+    if (made) say('изготовил и продал: ' + (w.c.name || nm(w.id)) + ' (' + made + '), прибавилось ' + earned.toLocaleString('ru') + ' монет');
+    return made;
+  }
+  function saleDish() { // { r, parts: [{ id, seed, count }], gain, into } или null; into: во что переделать готовое
     if (!on('cook') || !on('cookSell') || !on('sellCrops') || !G.some(isCook)) return null;
     const grown = {}, price = (i) => i.buyCoins + 12 * i.harvestTime / 3600; // бывают и мгновенные семена за 9 миллионов
     for (const i of seeds()) if (canBuy(i, Infinity) && i.harvestTime > 0 && i.storageItem) { const id = bare(i.storageItem); if (!grown[id] || price(i) < price(grown[id])) grown[id] = i; }
@@ -1019,16 +1334,22 @@
     for (const r of Object.values(needs().recipe)) {
       const out = IT[bare(r.result)] || {}, parts = (r.ingridients || []).map((x) => ({ id: bare(x.item), seed: grown[bare(x.item)], count: x.count || 1 }));
       if (!(r.cookingTime > 0) || (r.requirements || []).length || out.type !== 'storage' || !(out.sellCoins > 0) || !parts.length || !parts.every((x) => x.seed)) continue;
-      const cost = parts.reduce((a, x) => a + x.count * (x.seed.buyCoins + usual * x.seed.harvestTime / 3600), 0), gain = (out.sellCoins - cost) * 3600 / r.cookingTime;
-      if (gain > 0 && (!best || gain > best.gain)) best = { r, parts, gain };
+      const cost = parts.reduce((a, x) => a + x.count * (x.seed.buyCoins + usual * x.seed.harvestTime / 3600), 0), into = resale(out.id), gain = ((into ? into.each : out.sellCoins) - cost) * 3600 / r.cookingTime;
+      if (gain > 0 && (!best || gain > best.gain)) best = { r, parts, gain, into };
     }
     return best;
   }
-  function pantry(dish) { // сколько продуктов держать в росте и на складе: на время созревания и ещё час, но не больше половины грядок
+  // Продукты для блюда: { id: { beds, keep } }. beds: сколько грядок держать под ними постоянно, чтобы урожай поспевал за поварами.
+  // Запас на складе грядок не заменяет: пока его едят, поле займёт долгий урожай, и повара встанут. Поэтому сажать перестаём,
+  // только когда на складе уже keep: этого хватит, пока созреет самое долгое из того, что посадим вместо продуктов, и сами продукты.
+  function pantry(dish) {
     if (!dish) return {};
-    const rate = G.filter(isCook).length * 3600 / dish.r.cookingTime, all = dish.parts.map((x) => [x.id, x.count * rate * (x.seed.harvestTime / 3600 + 1)]);
-    const share = Math.min(1, G.filter(isPlot).length / 2 / all.reduce((a, [, n]) => a + n, 0));
-    return Object.fromEntries(all.map(([id, n]) => [id, Math.ceil(n * share)]));
+    const rate = G.filter(isCook).length * 3600 / dish.r.cookingTime, all = dish.parts.map((x) => ({ id: x.id, eaten: x.count * rate, hours: x.seed.harvestTime / 3600 }));
+    const quests = questCrops().flatMap((t) => [...t.seeds]).map((id) => IT[id]).filter((i) => canBuy(i, Infinity)); // их урожай просят задания: им не меньше половины поля
+    const usual = seeds().filter((i) => canBuy(i, Infinity) && i.harvestTime > 0).reduce((a, i) => (!a || profit(i) > profit(a) ? i : a), null);
+    const longest = Math.max(...[usual, ...quests].filter(Boolean).map((i) => i.harvestTime / 3600));
+    const share = Math.min(1, G.filter(isPlot).length * (quests.length ? 0.5 : 1) / all.reduce((a, x) => a + x.eaten * (x.hours + 0.25), 0));
+    return Object.fromEntries(all.map((x) => [x.id, { beds: Math.ceil(x.eaten * (x.hours + 0.25) * share), keep: Math.ceil(x.eaten * (x.hours + longest) * share) }]));
   }
   function cooks() { // забрать блюда и поставить в очередь те, что просят задания (plan_cooks)
     const ev = [], have = stock(), graves = G.filter(isCook), coming = {};
@@ -1050,17 +1371,31 @@
     return ev;
   }
   function crafts(budget) { // изготовить в своих постройках то, что просят задания (plan_crafts)
-    const ev = [], have = stock();
-    for (const t of openTasks('craftItem')) for (const o of G) for (const c of (IT[bare(o.item)] || {}).crafts || []) {
+    const ev = [], have = stock(), mine = {};
+    if (story()) { // детали по плану раньше заданий: сначала то, из чего делают остальное
+      const held = reserve(false, false);
+      Object.assign(mine, storyPlan().hold);
+      for (const { id, n, way } of storyPlan().crafts) {
+        const need = { ...way.from }, coins = need.COINS || 0;
+        delete need.COINS;
+        for (let left = n; left > 0 && coins <= budget && Object.entries(need).every(([i, k]) => (have[i] || 0) - (held[i] || 0) >= k); left -= way.n) {
+          for (const [i, k] of Object.entries(need)) { have[i] -= k; mine[i] = Math.max(0, (mine[i] || 0) - k); }
+          have[id] = (have[id] || 0) + way.n; mine[id] = (mine[id] || 0) + way.n; budget -= coins;
+          ev.push(item('craft', { objId: way.o.id, itemId: way.c.id }));
+        }
+      }
+    }
+    if (goal() !== 'money') for (const t of openTasks('craftItem')) for (const o of G) for (const c of (IT[bare(o.item)] || {}).crafts || []) {
       if (!t.items.includes(bare(c.result)) || (o.level || 0) < (c.level || 0) || c.delayTime) continue;
       const need = Object.fromEntries((c.materials || []).map((m) => [bare(m.item), m.count])), coins = need.COINS || 0;
       delete need.COINS;
-      while (t.left > 0 && !need.CASH && coins <= budget && Object.entries(need).every(([i, n]) => (have[i] || 0) >= n)) {
+      while (t.left > 0 && !need.CASH && coins <= budget && Object.entries(need).every(([i, n]) => (have[i] || 0) - (mine[i] || 0) >= n)) {
         for (const [i, n] of Object.entries(need)) have[i] -= n;
         budget -= coins; t.left -= c.resultCount || 1;
         ev.push(item('craft', { objId: o.id, itemId: c.id }));
       }
     }
+    if (story()) return [ev, budget];
     // детали для следующих улучшений, только из лишнего (upgrade_parts)
     const keep = reserve(), miss = {};
     for (const o of G) for (const m of (((IT[bare(o.item)] || {}).upgrades || [])[o.level || 0] || {}).materials || []) if (m.item !== '@COINS') miss[bare(m.item)] = (miss[bare(m.item)] || 0) + m.count;
@@ -1083,10 +1418,19 @@
   function buildingPlan(budget, placed, objId, look = false) { // look: только назвать постройку, не покупать
     const house = (x) => (IT[x] || {}).type === 'building';
     const asked = (x) => house(x) || (IT[x] || {}).type === 'decoration' && x !== 'D_FLOWER1'; // «купи Шалаш» тоже задание
-    const quest = openTasks('buy').filter((t) => t.items.length <= 5).flatMap((t) => t.items.filter(asked)), plot = G.find((o) => ['seed', 'slag', 'ground'].includes(T(o))) || { x: 60, y: 60 };
+    // «Купи 5 дровосеков, 3 поваров и Купидона»: постройку берём последней, иначе деньги уйдут, а задание не закончится
+    const waits = new Set(activeMissions().filter((q) => needs().missions[bare(q.item)].tasks.some((t) => t.type === 'buy' && !((q.tasks || {})[t.id] || {}).finished && !(t.item || []).some((x) => asked(bare(x))))).flatMap((q) => needs().missions[bare(q.item)].tasks.filter((t) => t.type === 'buy').flatMap((t) => (t.item || []).map(bare))));
+    const quest = openTasks('buy').filter((t) => t.items.length <= 5 && t.left > 0 && !t.items.some((x) => waits.has(x))).flatMap((t) => t.items.filter(asked)), plot = G.find((o) => ['seed', 'slag', 'ground'].includes(T(o))) || { x: 60, y: 60 };
     quest.sort((a, b) => (IT[a].buyCoins || 0) - (IT[b].buyCoins || 0));
+    const next = story() ? storyPlan().buy : [], first = next[0];
+    if (first) { // копим на постройку по плану: на остальное, пока её нет, не больше десятой доли
+      if (IT[first].buyCoins > budget) quest.splice(0, quest.length, ...quest.filter((x) => IT[x].buyCoins <= budget / 10));
+      quest.unshift(...next.filter((x) => !quest.includes(x)));
+    }
+    if (yard && yard.done && !look) quest.splice(0, quest.length, yard.id);
     for (const id of quest) {
       const spot = canBuy(IT[id], budget) && nearSpot(id, plot.x, plot.y, placed);
+      if (!spot && next.includes(id) && canBuy(IT[id], budget) && allowedNow('room' + id)) { banned.set('room' + id, Date.now() + 6 * 36e5); say('для постройки «' + nm(id) + '» нет места на ферме, 6 часов беру другие', true); }
       if (spot && look) return id;
       if (spot) { say('строю ' + nm(id)); return item('buy', { objId, itemId: id, x: spot[0], y: spot[1] }); }
     }
@@ -1151,11 +1495,11 @@
   }
   // Кладоискатель, Звездочёт, Рыбак: забрать мешки (materials здесь число) и отправить искать, если отдыхает.
   const isDigger = (o) => /^diggerGrave/.test(T(o));
-  function diggers() {
-    const b = brains();
+  let waitingBrains = 0; // скольким не хватило мозга в прошлом круге
+  function diggers(desk) {
     return G.filter(isDigger).flatMap((o) => [
       ...Array.from({ length: Array.isArray(o.materials) ? o.materials.length : o.materials || 0 }, () => item('pick', { objId: o.id })),
-      ...(!o.started && b.used <= b.have + b.temporary ? [item('start', { objId: o.id })] : []),
+      ...(!o.started && desk.take(o) ? [item('start', { objId: o.id })] : []),
     ]);
   }
   // У друзей: деревья Дня влюблённых и похожие, праздничные столы, ловушки и мячи. Условия и пределы как в игре.
@@ -1218,7 +1562,7 @@
     return goals.filter((g) => g.first || g.hours <= 48).sort((a, b) => !!b.first - !!a.first || a.lack - b.lack)[0]; // ради далёкой цели всё остальное не бросаем
   }
   function pickMode() {
-    if (goal() !== 'none') { shared.mode = null; return; }
+    if (!ordinary()) { shared.mode = null; return; }
     if (settings.mode === 'auto' && !['crops', 'plots', 'hire', 'upgrade', 'build', 'trader', 'digger', 'digs'].some((k) => settings[k])) { shared.mode = null; return; } // выбирать не из чего
     let name = settings.mode, why = 'выбран вами';
     if (name === 'auto') {
@@ -1246,6 +1590,9 @@
         if (offer && money >= offer.buyCoins && G.some((o) => T(o) === k && o.materialCount > 0 && reachable(o))) list.push(offer.id);
       }
     }
+    if (wantsCook(money)) list.push('SC_COOK_GRAVE');
+    if (questWorker(money)) list.push(questWorker(money));
+    if (on('build') && story()) list.push(...[...storyPlan().tight.slice(0, 1), ...storyPlan().buy].filter((x) => canBuy(IT[x], money))); // и та, что в прошлый раз не поместилась
     if (on('build')) for (const t of openTasks('buy')) if (t.items.length <= 5) for (const x of t.items) if (['building', 'decoration'].includes((IT[x] || {}).type) && x !== 'D_FLOWER1' && canBuy(IT[x], money)) { list.push(x); break; }
     return list.slice(0, 4);
   }
@@ -1285,7 +1632,8 @@
       const free = land.slice(), own = new Int32Array(N * N), items = things.map((t) => ({ ...t })), byId = new Map(items.map((t) => [t.id, t])), moves = [];
       for (const t of items) { paint(free, t.x, t.y, t.w, t.h, 0); paint(own, t.x, t.y, t.w, t.h, t.id); }
       const lift = (t) => { paint(free, t.x, t.y, t.w, t.h, 1); paint(own, t.x, t.y, t.w, t.h, 0); }, drop = (t) => { paint(free, t.x, t.y, t.w, t.h, 0); paint(own, t.x, t.y, t.w, t.h, t.id); };
-      const go = (t, x, y) => { lift(t); const ok = every(free, x, y, t.w, t.h); if (ok) { t.x = x; t.y = y; moves.push([t.id, x, y]); } drop(t); return ok; };
+      const fitsAt = (t, x, y) => { if (x < 0 || y < 0 || x + t.w > N || y + t.h > N) return false; for (let i = x; i < x + t.w; i++) for (let j = 0, k = i * N + y; j < t.h; j++, k++) if (!free[k] && own[k] !== t.id) return false; return true; }; // свои клетки не мешают
+      const go = (t, x, y) => { if (!fitsAt(t, x, y)) return false; lift(t); t.x = x; t.y = y; moves.push([t.id, x, y]); drop(t); return true; };
       const aim = new Map();
       goal.at.forEach((b) => { if (b.id !== null) aim.set(b.id, [b.x, b.y]); });
       const pairs = [], small = items.filter((t) => t.plot), taken = new Set();
@@ -1317,7 +1665,7 @@
       let holes = 0;
       for (const s of [...goal.spots, ...list(P, Q)]) if (every(free, s[0], s[1], P, Q)) { paint(free, s[0], s[1], P, Q, 0); holes++; }
       const last = new Map(); moves.forEach((m, i) => last.set(m[0], i));
-      return { moves, holes, fits, left: waiting().length, moved: last.size };
+      return { moves, holes, fits, left: waiting().length, moved: last.size, seats: goal.at.filter((b) => b.id === null).map((b) => [b.x, b.y]) };
     };
     let best = null;
     for (const goal of good.reverse().slice(0, 40)) {
@@ -1362,8 +1710,11 @@
     doing('Переставляет ферму');
     await act(moves.map(([objId, x, y, rotate]) => item('move', { objId, x, y, locationId: 'main', rotate })));
     await restart();
-    const goal = new Map(moves.map((m) => [m[0], m])), done = G.filter((o) => goal.has(o.id) && o.x === goal.get(o.id)[1] && o.y === goal.get(o.id)[2]).length;
-    say('расставил ферму плотнее: передвинуто ' + done + ' из ' + goal.size + ', появилось мест под грядки: ' + plan.holes + (ids.length && plan.fits === ids.length ? ', отведено место: ' + ids.map(nm).join(', ') : ''), done < goal.size);
+    const sent1 = new Map(moves.map((m) => [m[0], m])), done = G.filter((o) => sent1.has(o.id) && o.x === sent1.get(o.id)[1] && o.y === sent1.get(o.id)[2]).length;
+    say('расставил ферму плотнее: передвинуто ' + done + ' из ' + sent1.size + ', появилось мест под грядки: ' + plan.holes + (ids.length && plan.fits === ids.length ? ', отведено место: ' + ids.map(nm).join(', ') : ''), done < sent1.size);
+    const named = ids.filter(sizeOf);
+    keep('seats', { at: Date.now(), goal: goal(), list: plan.seats.length === named.length ? named.map((id, i) => ({ id, x: plan.seats[i][0] - sizeOf(id)[0], y: plan.seats[i][1] - sizeOf(id)[1] })) : [] });
+    if (plan.fits === ids.length) for (const id of ids) banned.delete('room' + id);
     return plan.fits === ids.length ? ids : [];
   }
   let idle = 0; // о скольких пустых грядках уже сказали
@@ -1394,6 +1745,54 @@
     const time = (x) => (x < 6e4 ? Math.round(x / 1000) + ' с' : Math.round(x / 6e3) / 10 + ' мин'), list = (o, f) => Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, n]) => k + ' ' + f(n)).join(', ') || 'нет';
     trace('круг ' + shared.cycles + ': ' + time(ms) + '. Действия: ' + list(acts, String) + '. Этапы: ' + list(stages, time) + '. Следующий через ' + time(wait) + '. Скорость ' + (settings.turbo ? 'turbo' : settings.speed) + (document.hidden ? ', вкладка в фоне' : ''));
   }
+  // Другие свои острова: урожай, посадка на готовые грядки, рабочие. Платный проезд, разовые порталы и экспедиции не трогаем: они тратят вещи или ломают переход.
+  function crossing(loc) { // { objId, travelId } или null
+    if ((IT[loc] || {}).type !== 'location' || IT[loc].paid) return null;
+    const none = (x) => !(Array.isArray(x) ? x.length : x);
+    for (const o of G) {
+      const n = ((IT[bare(o.item)] || {}).travels || []).findIndex((t) => t.location === loc && (o.level || 0) >= (t.level || 0) && none(t.materials) && none(t.actions) && none(t.requirements) && !t.probability && !t.dontOpenLocation);
+      if (n >= 0) return { objId: o.id, travelId: n };
+    }
+    return null;
+  }
+  const newIslands = () => [...new Set(G.flatMap((o) => (IT[bare(o.item)] || {}).travels || []).map((x) => x.location))].filter((l) => l && l !== 'main' && l !== place && crossing(l)); // пристань достроена, проезд бесплатный, а там ещё не были
+  const isleDue = new Map(); // остров → когда там будет что делать
+  async function islands() {
+    if (!on('islands') || !ordinary()) return;
+    const known = otherIslands().map((l) => l.locationId).filter(Boolean), fresh = goal() === 'story' ? newIslands().filter((l) => !known.includes(l)) : [];
+    for (const loc of [...known, ...fresh]) {
+      const way = crossing(loc);
+      if (!alive() || !way || !allowedNow('isle' + loc) || (isleDue.get(loc) || 0) > Date.now()) continue;
+      doing('Заходит на остров «' + nm(loc) + '»');
+      await act([{ type: 'gameState', action: 'gameState', locationId: loc, user: null, ...way }]); await restart(true);
+      if (place !== loc) { banned.set('isle' + loc, Date.now() + 6 * 36e5); say('на остров «' + nm(loc) + '» попасть не вышло. 6 часов не пробую', true); await restart(); continue; }
+      const t = now(), reap = [], ev = [], spots = G.length;
+      let picked = 0, planted = 0, sentOut = 0;
+      if (on('crops')) for (const o of route(G.filter((x) => T(x) === 'slag' || (T(x) === 'seed' && x.jobFinishTime <= t)))) { if (T(o) === 'seed') { picked++; reap.push(item('pick', { objId: o.id })); } reap.push(item('dig', { objId: o.id })); }
+      if (on('workers')) {
+        const desk = brainDesk(), busy = new Set(G.map((o) => o.target && o.target.id).filter(Boolean));
+        for (const o of route(G.filter(fromTree))) ev.push(item('pick', { objId: o.id }));
+        for (const g of route(G.filter(isWorker))) {
+          for (const mat of g.materials || []) ev.push(item('pick', { objId: g.id, itemId: bare(mat) }));
+          if (g.jobEndTime > t) continue;
+          const own = g.target && g.target.id, c = G.filter((o) => T(o) === (T(g).startsWith('wood') ? 'woodTree' : 'stone') && o.materialCount > 0 && (o.id === own || !busy.has(o.id))).sort((a, b) => (a.id !== own) - (b.id !== own) || a.materialCount - b.materialCount)[0];
+          if (c && desk.take(g)) { busy.add(c.id); sentOut++; ev.push(item('gain', { objId: g.id, extraId: c.id })); }
+        }
+      }
+      if (reap.length || ev.length) { await take(await act([...reap, ...ev])); await restart(true); }
+      if (on('crops') && alive()) {
+        let budget = S.gameMoney - settings.reserve;
+        const buy = [];
+        for (const o of route(G.filter((x) => x.item === '@GROUND'))) { const seed = chooseSeed(budget, []); if (!seed) break; budget -= seed.buyCoins; planted++; buy.push(item('buy', { itemId: seed.id, objId: o.id, x: o.x, y: o.y })); }
+        if (buy.length) { await act(buy); await restart(true); }
+      }
+      const next = G.map((o) => o.jobFinishTime || o.jobEndTime).filter((x) => x > now()), wait = next.length ? Math.min(...next) - now() : 36e5;
+      isleDue.set(loc, Date.now() + Math.max(wait, 15 * MINUTE));
+      if (fresh.includes(loc)) say('открыт новый остров: ' + nm(loc));
+      say('остров «' + nm(loc) + '»: собрано грядок ' + picked + ', посажено ' + planted + ', рабочих отправлено ' + sentOut + (spots ? '' : ', на нём пусто'));
+      await goTo(user); await restart();
+    }
+  }
   async function field() { // своя ферма: всё, что включено в настройках
     await restart();
     if (on('digger')) await friendIds(); // покупка требует 30 друзей
@@ -1413,6 +1812,7 @@
     const buried = new Set((S.burySlots || []).map((x) => x.user).filter(Boolean)), bots = Array.from({ length: 10 }, (_, i) => FV.channelid + '.' + FV.siteid + '.b' + (i + 1)).filter((u) => !buried.has(u));
     if (on('bury')) (S.burySlots || []).forEach((x, slot) => { if (x.enabled && !x.user && bots.length) ev.push({ type: 'bury', action: 'bury', user: bots.shift(), slot }); });
     await placeWorkers();
+    const desk = brainDesk(), kitchen = on('cook') ? cooks().filter((e) => e.action !== 'start' || desk.take(G.find((o) => o.id === e.objId))) : []; // повару мозг нужнее: он зарабатывает больше
     const busy = new Set(G.map((o) => o.target && o.target.id).filter(Boolean));
     if (on('workers')) for (const g of route(G.filter(isWorker))) {
       for (const mat of g.materials || []) ev.push(item('pick', { objId: g.id, itemId: mat.slice(1) }));
@@ -1420,12 +1820,13 @@
       const kind = T(g).startsWith('wood') ? 'woodTree' : 'stone', own = g.target && g.target.id;
       const c = G.filter((o) => T(o) === kind && o.materialCount > 0 && reachable(o) && (o.id === own || !busy.has(o.id)))
         .sort((a, b) => a.materialCount - b.materialCount || (a.id !== own) - (b.id !== own) || Math.hypot(a.x - g.x, a.y - g.y) - Math.hypot(b.x - g.x, b.y - g.y))[0];
-      if (c) { busy.add(c.id); ev.push(item('gain', { objId: g.id, extraId: c.id })); }
+      if (c && desk.take(g)) { busy.add(c.id); ev.push(item('gain', { objId: g.id, extraId: c.id })); }
     }
-    if (on('workers')) ev.push(...diggers());
+    if (on('workers')) ev.push(...diggers(desk));
+    if (desk.waiting !== waitingBrains) { waitingBrains = desk.waiting; if (waitingBrains) say('ждут свободного мозга: ' + waitingBrains + ' (рабочие и повара остаются дома, пока мозг не освободится)'); }
     const play = games();
     if (play.length) { ev.push(...play); say('играю в бесплатные игры построек: ' + [...new Set(play.map((e) => nm(G.find((o) => o.id === e.objId).item)))].join(', ')); }
-    if (on('cook')) ev.push(...cooks());
+    ev.push(...kitchen);
     if (on('collections')) for (const [id, n] of Object.entries(collectionPlan())) ev.push(item('collect', { itemId: id, count: n }));
     if (on('answer')) invited(S.gifts || []);
     if ((S.gifts || []).length && on('takeGifts')) {
@@ -1443,12 +1844,21 @@
     const crops = new Set(items.filter((i) => ((i.type === 'seed' && (i.level || 0) <= S.level) || (i.type === 'fruitTree' && G.some((o) => bare(o.item) === i.id))) && i.storageItem).map((i) => i.storageItem));
     const hold = reserve(); // запас под задания: продукты для блюд, то, что попросят отдать или продать
     const dish = saleDish();
-    for (const [id, n] of Object.entries(pantry(dish))) hold[id] = (hold[id] || 0) + n;
+    for (const [id, n] of Object.entries(pantry(dish))) hold[id] = (hold[id] || 0) + n.keep;
+    const lot = saleLot();
+    if (lot) {
+      const have = stock(), n = Math.min(...lot.parts.map((x) => Math.floor(((have[x.id] || 0) - (hold[x.id] || 0)) / x.count)));
+      if (n > 0) await craftForSale(lot.w, n);
+      for (const x of lot.parts) hold[x.id] = (hold[x.id] || 0) + x.count; // остальное копим на следующую партию
+    }
     const sell = !on('sellCrops') ? [] : S.storageItems.filter((s) => crops.has(s.item) && s.count > (hold[bare(s.item)] || 0))
       .map((s) => item('sell', { itemId: bare(s.item), count: s.count - (hold[bare(s.item)] || 0) }));
     if (dish) { // блюдо продаём, если его не ждут задания и улучшения
-      const id = bare(dish.r.result), n = (stock()[id] || 0) - Math.max(hold[id] || 0, partChain().dishes[id] || 0);
-      if (n > 0) { sell.push(item('sell', { itemId: id, count: n })); say('продал блюда: ' + nm(id) + ' (' + n + '), на ' + (n * IT[id].sellCoins).toLocaleString('ru') + ' монет'); }
+      const id = bare(dish.r.result), later = !dish.into && (settings.mode === 'auto' ? (shared.mode || {}).name : settings.mode) !== 'coins' && resale(id, true); // мастерская вот-вот дорастёт: сейчас 210, а потом 800
+      const n = (stock()[id] || 0) - Math.max(hold[id] || 0, partChain().dishes[id] || 0) - (later ? SAVE : 0);
+      if (later && hoarded !== id) { hoarded = id; say('коплю блюдо «' + nm(id) + '»: после улучшения «' + nm(later.o.item) + '» из него выйдет «' + nm(later.id) + '», это дороже'); }
+      if (n > 0 && dish.into && S.gameMoney - settings.reserve >= dish.into.coins && Math.floor(n / dish.into.from[id]) > 0) await craftForSale(dish.into, Math.floor(n / dish.into.from[id])); // остаток уйдёт в следующем круге
+      else if (n > 0 && !(dish.into && n < dish.into.from[id])) { sell.push(item('sell', { itemId: id, count: n })); say('продал блюда: ' + nm(id) + ' (' + n + '), на ' + (n * IT[id].sellCoins).toLocaleString('ru') + ' монет'); }
     }
     if (on('sellJunk')) {
       const old = junk();
@@ -1461,13 +1871,14 @@
     if (extra.length) say('продал лишние подарки: ' + extra.map((x) => nm(x.id) + ' (' + x.n + ')').join(', ') + ', на ' + extra.reduce((a, x) => a + x.coins, 0).toLocaleString('ru') + ' монет');
     tally('crops'); step = 'spend';
 
-    const wants = await repack();
+    const packed = await repack(), freed = await makeYard(), next1 = story() && on('build') ? storyPlan().buy.filter((x) => canBuy(IT[x], S.gameMoney - settings.reserve - TILL)).slice(0, 1) : [];
+    const wants = [...new Set([...(freed ? [freed] : []), ...next1, ...packed])]; // ближайшая постройка «Сюжета» тоже: новые грядки не займут её место
     let budget = S.gameMoney - settings.reserve, planted = 0;
     pickMode();
     const saving = !!shared.mode && shared.mode.name === 'coins';
     const tasks = pickTasks(), buy = [], sownNow = {};
     sowing = {};
-    if (on('crops')) for (const o of route(G.filter((x) => x.item === '@GROUND'))) {
+    if (on('crops')) for (const o of route(G.filter((x) => x.item === '@GROUND' && !(yard && yard.beds.has(x.id))))) {
       const seed = chooseSeed(budget, tasks);
       if (!seed) break;
       for (const t of tasks) if (t.seeds.has(seed.id)) t.left--;
@@ -1485,6 +1896,8 @@
     // место под постройки, которых ещё нет: грядки его не занимают
     const held = [];
     for (const id of wants) { const s = plots.length && nearSpot(id, plots[0].x, plots[0].y, held); if (s) held.push({ item: '@' + id, x: s[0], y: s[1] }); } // место только что освободили под них
+    const kept = freed ? held.filter((x) => bare(x.item) === freed) : [];
+    placed.push(...kept); // расчищенное место никому, кроме своей постройки, не отдаём
     // новые грядки на сетке имеющихся, потом в любом свободном месте, ближайшие первыми; не больше 20 за цикл и MAX_PLOTS всего
     if (on('plots') && size) for (let n = Math.min(settings.maxPlots - plots.length, 20); n > 0 && plots.length && !buy.some((e) => e.itemId === 'D_FLOWER1'); n--) {
       const seed = chooseSeed(budget - IT.GROUND.buyCoins, tasks), at = [plots[0].x, plots[0].y, [...held, ...placed]], spot = seed && (nearSpot('GROUND', ...at, size[2]) || nearSpot('GROUND', ...at, 1));
@@ -1511,10 +1924,14 @@
     const hire = !on('hire') || buy.some((e) => e.itemId === 'D_FLOWER1') ? null : hirePlan(purse, placed, nextId);
     if (hire && !saving) budget -= IT[hire.itemId].buyCoins;
     if (hire) buy.push(hire);
+    const chef = saving ? null : cookPlan(budget, hire ? [...placed, { item: '@' + hire.itemId, x: hire.x, y: hire.y }] : placed, nextId + (hire ? 1 : 0));
+    if (chef) { budget -= IT[chef.itemId].buyCoins; buy.push(chef); }
+    const spare = (story() ? TILL : 0) + (!chef && !saving && wantsCook(Infinity) && allowedNow('roomSC_COOK_GRAVE') ? IT.SC_COOK_GRAVE.buyCoins : 0); // повар окупается быстрее постройки: сначала копим на него
     // одно улучшение постройки за цикл, если всё есть на складе и запас под задания цел (plan_upgrade)
-    const have = Object.fromEntries(S.storageItems.map((x) => [bare(x.item), x.count]));
-    if (on('upgrade')) for (const o of G) { // постройки, пристани и мосты
-      const ups = (IT[bare(o.item)] || {}).upgrades || [], next = ups[o.level || 0];
+    const have = Object.fromEntries(S.storageItems.map((x) => [bare(x.item), x.count])), late = hold;
+    const aim = story() ? storyPlan().focus.filter((x) => x.o && !Object.keys(x.lack).length).map((x) => x.o) : [], base = aim.length ? reserve(false, false) : hold; // то, что строим сейчас, берёт детали первым
+    if (on('upgrade')) for (const o of [...aim, ...G.filter((x) => goal() !== 'money' && !aim.includes(x))]) { // постройки, пристани и мосты
+      const hold = aim.includes(o) ? base : late, ups = (IT[bare(o.item)] || {}).upgrades || [], next = ups[o.level || 0];
       if (!next) continue;
       const need = Object.fromEntries((next.materials || []).map((m) => [bare(m.item), m.count])), coins = need.COINS || 0;
       delete need.COINS;
@@ -1526,7 +1943,7 @@
     }
     const [made, left] = on('craft') ? crafts(budget) : [[], budget];
     buy.push(...made); budget = left;
-    const house = !on('build') || buy.some((e) => e.itemId === 'D_FLOWER1') ? null : buildingPlan(budget, hire ? [...placed, { item: '@' + hire.itemId, x: hire.x, y: hire.y }] : placed, hire ? nextId + 1 : nextId);
+    const taken = [hire, chef].filter(Boolean), house = !on('build') || buy.some((e) => e.itemId === 'D_FLOWER1') ? null : buildingPlan(budget - spare, [...placed.filter((x) => !kept.includes(x)), ...taken.map((e) => ({ item: '@' + e.itemId, x: e.x, y: e.y }))], nextId + taken.length);
     if (house) buy.push(house);
     // подарить со склада то, что просят задания; получатель — сосед-бот (plan_quest_gifts)
     const inStock = stock(), given = [];
@@ -1543,7 +1960,7 @@
     if (picked) say('собрано грядок: ' + picked);
     const empty = G.filter((o) => o.item === '@GROUND').length;
     keep('seeds', seeds().filter((i) => canBuy(i, Infinity) && i.harvestTime > 0).sort((a, b) => a.harvestTime - b.harvestTime).map((i) => ({ id: i.id, name: i.name, hours: i.harvestTime / 3600, coins: i.buyCoins, gain: ((IT[bare(i.storageItem)] || {}).sellCoins || 0) - i.buyCoins, xp: (i.xp || 0) + 1 })));
-    if (goal() === 'none' && settings.sow !== 'auto' && on('crops')) {
+    if (sowWish() !== 'auto' && on('crops')) {
       if (empty && empty !== idle) say(settings.sow === 'wait' ? 'свободных грядок: ' + empty + ', жду, что вы выберете посадить' : 'осталось незасеянных грядок: ' + empty + ', на «' + nm(settings.sow) + '» не хватает монет');
       idle = empty;
     }
@@ -1564,6 +1981,7 @@
     const beds = placed.filter((o) => o.item === '@GROUND').length;
     if (beds) say('новых грядок: ' + beds);
     if (hire) say('нанял: ' + nm(hire.itemId));
+    if (chef) say('купил поваров за ' + IT[chef.itemId].buyCoins.toLocaleString('ru') + ' монет');
     if (on('wishlist')) await wishlist();
   }
 
@@ -2224,8 +2642,9 @@ const walk = guests().walk; // у кого не было мест или лим�
     for (const q of S.allMissions || []) if (!q.finished && !q.disabled) for (const t of (IT[bare(q.item)] || {}).tasks || []) if (t.type === 'applyGift' && !((q.tasks || {})[t.id] || {}).finished) want.push(...(t.item || []).map(bare));
     want.push(...Object.entries(lack).sort((a, b) => b[1] - a[1]).map(([i]) => i));
     // один слот под редкую деталь, которой не хватает меньше всего: друг может подарить её со своего склада
-    const parts = new Set(G.flatMap((o) => ((IT[bare(o.item)] || {}).upgrades || []).flatMap((u) => u.materials || [])).map((m) => bare(m.item)).filter((i) => (IT[i] || {}).type === 'storage' && IT[i].gift && !free.has(i)));
-    const rare = Object.entries(lack).filter(([i]) => parts.has(i)).sort((a, b) => a[1] - b[1]).slice(0, 1).map(([i]) => i);
+    const hard = story() ? storyPlan().hard : {};
+    const parts = new Set([...Object.keys(hard).map((i) => ({ item: i })), ...G.flatMap((o) => ((IT[bare(o.item)] || {}).upgrades || []).flatMap((u) => u.materials || []))].map((m) => bare(m.item)).filter((i) => (IT[i] || {}).type === 'storage' && IT[i].gift && !free.has(i)));
+    const rare = Object.entries(lack).filter(([i]) => parts.has(i)).sort((a, b) => !!hard[b[0]] - !!hard[a[0]] || a[1] - b[1]).slice(0, 1).map(([i]) => i);
     const best = [...[...new Set(want)].filter((x) => free.has(x)).slice(0, have.length - rare.length), ...rare], todo = best.filter((x) => !have.includes(x));
     const slots = have.map((w, i) => [w, i]).filter(([w]) => !w || ((free.has(w) || parts.has(w)) && !best.includes(w))).sort((a, b) => !!a[0] - !!b[0]).map(([, i]) => i);
     const ev = todo.slice(0, slots.length).map((itemId, k) => ({ type: 'wishlist', action: 'add', itemId, index: slots[k] }));
@@ -2235,40 +2654,77 @@ const walk = guests().walk; // у кого не было мест или лим�
     say('в желания: ' + ev.map((e) => nm(e.itemId)).join(', '));
     return ev.length;
   }
-  // до пяти лучших мест на ферме по ожидаемой добыче: прошлые копки, подсказки игроков,
-  // постройки и украшения чуть впереди (plan_visit)
+  // До пяти лучших мест на ферме по ожидаемой добыче: шансы из справочника сайта, поправленные своими копками.
+  // Под грядками и рабочими тоже копают, но грядку хозяин может убрать, поэтому берём постройки, украшения, деревья, камни и рабочих из таблицы.
+  const DIGGABLE = /^(building|favoritesBuilding|decoration|woodTree|stone|(wood|stone|cook|trader|digger|guard|team|support)Grave(Double)?(WithBrains)?)$/;
   function digSpots(objects) {
-    const pri = { building: 0, decoration: 1, woodTree: 3, stone: 3 }, want = wantedItems(), tips = digTips(), again = {};
-    const tipped = (x) => tips.names.some((n) => norm((IT[bare(x.item)] || {}).name || '').startsWith(n));
-    const value = (x) => {
-      const st = digStats[bare(x.item)] || { tries: 0, coins: 0, xp: 0, items: {} }, found = Object.entries(st.items);
-      const hits = found.filter(([k]) => want.has(k)).reduce((a, [, n]) => a + n, 0);
-      const m = (shared.mode || {}).name, w = m === 'coins' ? [10, 10] : m === 'parts' ? [25, 50] : [10, 12]; // находки, монет за очко
-      return (w[0] * hits + st.coins / w[1] + found.reduce((a, [, n]) => a + n, 0) + 10) / (st.tries + 2) + (tipped(x) ? (shared.mode && shared.mode.name === 'parts' ? 8 : 4) : tips.kinds.has(T(x)) ? 0.5 : 0) - pri[T(x)];
+    const want = digLater(), urgent = digUrgent(), lack = (sets) => (x, c) => (S.collectionItems[x] || 0) < (sets[c] || 0), m = (shared.mode || {}).name, w = m === 'coins' ? [10, 10, 75] : m === 'parts' ? [25, 50, 300] : [10, 12, 150], again = {}, memo = {}; // нужная вещь, монет за очко, вещь для открытого задания
+    // Набор, до которого осталось четыре вещи, важнее того, где не хватает трёхсот: вещь стоит тем больше, чем меньше их осталось собрать.
+    const near = Object.fromEntries(Object.entries(urgent).map(([c, n]) => { const left = ((IT[c] || {}).items || []).reduce((a, x) => a + Math.max(0, n - (S.collectionItems[bare(x)] || 0)), 0); return [c, left ? Math.min(5, 5 / left) : 0]; }));
+    const value = (id) => {
+      if (id in memo) return memo[id];
+      const st = digStats[id] || { tries: 0, coins: 0, xp: 0, items: {} }, found = Object.entries(st.items), odds = Object.entries(digOdds(id)), TRUST = 10; // таблица весит как десять своих копок
+      const share = (test, by = {}) => odds.reduce((a, [c, p]) => { const list = ((IT[c] || {}).items || []).map(bare); return a + (list.length ? p * (c in by ? by[c] : 1) * list.filter((x) => test(x, c)).length / list.length : 0); }, 0);
+      const rate = (test) => (found.reduce((a, [k, n]) => a + (test(k, k.replace(/_\d+$/, '')) ? n : 0), 0) + TRUST * share(test)) / (st.tries + TRUST);
+      return (memo[id] = w[0] * rate(lack(want)) + w[2] * share(lack(urgent), near) + rate(() => true) + (st.coins + 60) / (st.tries + 2) / w[1]);
     };
-    return objects.filter((x) => T(x) in pri).map((x) => { const n = again[x.item] || 0; again[x.item] = n + 1; return { v: value(x) - n, id: x.id, x: x.x, y: x.y, item: bare(x.item) }; }).sort((a, b) => b.v - a.v).slice(0, 5);
+    const aims = (id) => Object.entries(digOdds(id)).some(([c, p]) => p > 0.02 && ((IT[c] || {}).items || []).some((x) => lack(urgent)(bare(x), c) || lack(want)(bare(x), c))); // есть за чем: сюда не жалко и супер-лопаты
+    return objects.filter((x) => DIGGABLE.test(T(x) || '') && (!/Grave/.test(T(x)) || digOdds(bare(x.item)) !== oddsBook.usual))
+      .map((x) => { const id = bare(x.item), n = again[id] || 0; again[id] = n + 1; return { v: value(id) - n / 10, good: aims(id), id: x.id, x: x.x, y: x.y, item: id }; }).sort((a, b) => b.v - a.v).slice(0, 5);
   }
+  // Секретный клад: на копку в его месте сервер отвечает SERVER_TREASURE_FOUND. В одном месте копают 3–7 раз (справочник сайта), поэтому
+  // копаем там же, пока он так отвечает. Бесплатных копок у друга пять: не хватило — берём супер-лопаты, нет их — вернёмся завтра.
+  const KLAD_DIGS = 7, KLAD_DAYS = 7;
+  const klads = () => { const all = store.get('klads.' + user, {}); return Object.fromEntries(Object.entries(all).filter(([, k]) => k && Date.now() - k.at < KLAD_DAYS * 24 * 36e5)); };
+  function kladFor(u, objects) { // место, где вчера не докопали
+    const k = klads()[u], o = k && objects.find((x) => x.id === k.id && bare(x.item) === k.item);
+    return o ? { v: 1000, id: o.id, x: o.x, y: o.y, item: k.item, klad: k.n } : null;
+  }
+  const rememberKlad = (u, k) => { const all = klads(); if (k) all[u] = k; else delete all[u]; keep('klads', all); };
   // Копок в день всего 100, а друзей больше двадцати: сначала смотрим все фермы, потом копаем
-  // там, где ожидаемая добыча лучшая. Супер-лопаты идут только на места не хуже среднего.
+  // там, где ожидаемая добыча лучшая. Супер-лопаты идут только туда, где может выпасть нужное, и на найденный клад.
   async function digBest(today) {
     const all = Object.entries(today.plan).flatMap(([u, l]) => l.map((s) => ({ ...s, u }))).sort((a, b) => b.v - a.v);
-    const free = Math.max(0, 100 - today.digs), extra = !on('shovels') ? 0 : (S.storageItems.find((x) => x.item === '@SHOVEL_EXTRA') || {}).count || 0;
-    const pick = [...all.slice(0, free), ...all.slice(free).filter((s) => s.v >= 5).slice(0, extra)], byUser = {};
-    for (const s of pick) (byUser[s.u] = byUser[s.u] || []).push(s);
+    // Остаток бесплатных копок знает сервер: 100 в день и 5 у друга, копки руками и супер-лопатами мы сами верно не посчитаем.
+    const used = Object.fromEntries((S.remoteTreasure || []).map((x) => [x.user, 5 - x.count])), own = (u) => Math.max(0, 5 - (used[u] || 0));
+    let free = S.remoteTreasure ? Math.max(0, Math.min(100, 100 - Object.values(used).reduce((n, x) => n + x, 0))) : Math.max(0, 100 - today.digs), spades = !on('shovels') ? 0 : (S.storageItems.find((x) => x.item === '@SHOVEL_EXTRA') || {}).count || 0;
+    const byUser = {}, pick = [], room = { free, spades };
+    for (const s of all) {
+      const list = (byUser[s.u] || []).length;
+      if (room.free > 0 && list < own(s.u)) room.free--; else if (room.spades > 0 && (s.good || s.klad != null)) room.spades--; else continue;
+      pick.push(s); (byUser[s.u] = byUser[s.u] || []).push(s);
+    }
     if (pick.length) doing('Копает клады у друзей');
+    const began = Date.now();
     for (const [u, spots] of Object.entries(byUser)) {
-      if (!alive()) return; // план сохранён, докопаем после перезапуска
+      if (!alive() || homeCalls(began)) return; // план сохранён, докопаем следующим кругом
       const v = (await goTo(u)).find((e) => e.type === 'gameState');
       const here = v && v.haveTreasure ? spots.filter((s) => v.gameObjects.some((o) => o.id === s.id)) : [];
       delete today.plan[u];
-      today.digs += here.length;
       saveGuests();
       if (!here.length) continue;
-      const rep = await act(route(here).map((s) => item('remoteDig', { objId: s.id, x: s.x, y: s.y }))), byId = new Map(here.map((s) => [s.id, s]));
+      const first = here.filter((s) => s.klad != null), queue = [...first, ...route(here.filter((s) => s.klad == null))], rep = [];
+      let mine = own(u), hot = null, done = 0;
+      while (alive()) {
+        const s = hot ? hot.s : queue.shift();
+        if (!s) break;
+        if (free > 0 && mine > 0) { free--; mine--; } else if (spades > 0 && (hot || s.good || s.klad != null)) spades--; else break;
+        today.digs++; saveGuests();
+        const got = await act([item('remoteDig', { objId: s.id, x: s.x, y: s.y })]);
+        rep.push(...got);
+        const n = (hot ? hot.n : s.klad || 0) + 1, there = got.some((e) => e.type === 'alert' && e.msg === 'SERVER_TREASURE_FOUND'), refused = got.some((e) => e.type === 'alert' && /_(NO_TRIES|AWAY|ALL_DIGGED)$/.test(e.msg));
+        if (refused) break;
+        if (there && !hot && !s.klad) say('нашёл секретный клад: ' + nm(s.item) + ', копаю там же');
+        hot = there && n < KLAD_DIGS ? { s, n } : null;
+        if (!there && (s.klad || n > 1)) done++;
+        rememberKlad(u, hot && { id: s.id, item: s.item, n, at: ((klads()[u] || {}).id === s.id && klads()[u].at) || Date.now() });
+      }
+      if (hot) say('секретный клад не докопан, на сегодня копки у этого друга кончились: вернусь завтра');
+      if (done) say('секретный клад закончился');
       for (const e of rep) {
         const dug = sent.get(e.id);
         if (!dug || dug.action !== 'remoteDig' || e.type !== 'pickup') continue;
-        const it = (byId.get(dug.objId) || {}).item || '?', st = (digStats[it] = digStats[it] || { tries: 0, coins: 0, xp: 0, items: {} });
+        const it = (here.find((s) => s.id === dug.objId) || {}).item || '?', st = (digStats[it] = digStats[it] || { tries: 0, coins: 0, xp: 0, items: {} });
         st.tries++;
         for (const p of e.pickups || []) if (p.type === 'coins' || p.type === 'xp') st[p.type] += p.count || 1; else { const k = bare(p.item || p.id || p.type); st.items[k] = (st.items[k] || 0) + (p.count || 1); }
       }
@@ -2282,6 +2738,10 @@ const walk = guests().walk; // у кого не было мест или лим�
   // бесплатный набор под ёлку: проверенный пряник или первый бесплатный из списка самой ёлки
   const treePack = (it) => ['CAKE_PACK_FREE1', ...(it.gifts || []).map(bare)].find((id) => isFree(IT[id]));
   const ROUNDS = 15 * 60e3, ripe = () => on('crops') && G.some((o) => T(o) === 'seed' && o.jobFinishTime <= now());
+  // Повар сварил всю очередь (в ней три блюда, это 15 минут) и стоит. Без очереди и без готовых блюд он не ждёт нас: ему не из чего варить.
+  const cooked = (o) => (o.currentRecipe ? o.jobEndTime + (o.pendingRecipes || []).reduce((a, r) => a + ((IT[bare(r)] || {}).cookingTime || 0) * 1000, 0) <= now() : (o.materials || []).length > 0);
+  const idleCook = () => on('cook') && G.some((o) => isCook(o) && o.isUp && cooked(o));
+  const homeCalls = (began) => share() && !mask && Date.now() - began > ROUNDS && (ripe() || idleCook());
   async function visits() { // раз в игровые сутки: сундуки, клады, бесплатные подарки
     if (!on('visits')) return 0;
     const prefix = FV.channelid + '.' + FV.siteid + '.';
@@ -2298,14 +2758,14 @@ const walk = guests().walk; // у кого не было мест или лим�
     const began = Date.now();
     for (const u of users) {
       if (!alive()) break;
-      // пешком обход долгий: созрел урожай — идём домой, остальных обойдём следующим кругом
-      if (share() && !mask && Date.now() - began > ROUNDS && ripe()) { paused = true; break; }
+      // пешком обход долгий: созрел урожай или встал повар — идём домой, остальных обойдём следующим кругом
+      if (homeCalls(began)) { paused = true; break; }
       doing('Обходит друзей и соседей: ' + ++seen + ' из ' + users.length);
       const v = (await goTo(u)).find((e) => e.type === 'gameState');
       today.users.push(u);
       if (!v) { saveGuests(); continue; }
       const o = v.gameObjects, ev = !on('boxes') || guarded(o) ? [] : route(o.filter(looseBox)).map((x) => item('pick', { objId: x.id }));
-      if (on('digs') && v.haveTreasure && !v.isAway) { const spots = digSpots(o); if (spots.length) today.plan[u] = spots; }
+      if (on('digs') && v.haveTreasure && !v.isAway) { const old = kladFor(u, o), spots = [...(old ? [old] : []), ...digSpots(o).filter((s) => !old || s.id !== old.id)].slice(0, 5); if (!old && klads()[u]) rememberKlad(u, null); if (spots.length) today.plan[u] = spots; }
       if (on('treats')) {
         const hits = knocks(u, o, (guestBook[u] || {}).last ? 0 : reserved()), p = postBook()[u];
         ev.push(...hits); gifts += hits.length;
@@ -2382,10 +2842,11 @@ const walk = guests().walk; // у кого не было мест или лим�
     const was = shared.me;
     doing('Работает на ферме');
     await field(); // сначала своя ферма: обход друзей долгий, урожай не ждёт
+    if (alive()) await stage('islands', islands);
     farmDetail();
     shareReport(); // первый отчёт не ждёт конца круга
     if (alive()) { doing('Встречает гостей'); await stage('guests', async () => { await hostGuests(); await answerKnocks(); }); }
-    if (alive() && ['none', 'guests'].includes(goal())) { doing('Читает Беседку, новости и обмены'); try { if (goal() === 'none' || on('besedka')) await readBesedka(); if (goal() === 'none') { await readNews(); await readTrades(); } } catch (e) { if (e.kind !== 'net') throw e; } } // без неё круг тоже полезен
+    if (alive() && (ordinary() || goal() === 'guests')) { doing('Читает Беседку, новости и обмены'); try { if (ordinary() || on('besedka')) await readBesedka(); if (ordinary()) { await readNews(); await readTrades(); } } catch (e) { if (e.kind !== 'net') throw e; } } // без неё круг тоже полезен
     if (alive()) { doing('Раздаёт подарки'); await stage('gifts', wishGifts); }
     // «Ходить в гости»: один проход, только ивентовые постройки. Обычные ёлки в этой цели не нужны совсем.
     if (alive() && touring()) await stage('knocks', eventWalk);
@@ -2398,7 +2859,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     refusalNote(); strikes = 0; shared.cycles++; goalNote();
     // пока обходили друзей, урожай мог созреть: тогда следующий круг через минуту
     const t = now();
-    const times = ripe() ? [t] : G.map((o) => o.jobFinishTime || o.jobEndTime).filter((x) => x > t), signed = (n) => (n >= 0 ? '+' : '−') + Math.abs(n).toLocaleString('ru');
+    const times = ripe() || idleCook() ? [t] : G.map((o) => o.jobFinishTime || o.jobEndTime).filter((x) => x > t), signed = (n) => (n >= 0 ? '+' : '−') + Math.abs(n).toLocaleString('ru');
     say('круг закончен: опыт ' + signed(S.experience - was.xp) + ', монеты ' + signed(S.gameMoney - was.coins));
     const wait = Math.min(Math.max((times.length ? Math.min(...times) - t : 15 * MINUTE) + 5e3, MINUTE), 15 * MINUTE);
     stageMark(''); farmDetail(); roundDetail(Date.now() - began, wait);
@@ -2637,7 +3098,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     while (alive()) {
       if (pending) { const name = pending; pending = ''; await perform(name); if (!alive()) break; }
       let delay;
-      const wish = () => JSON.stringify([settings.goal, settings.clearFirst, settings.clearPlots]), asked1 = wish();
+      const wish = () => JSON.stringify([settings.goal, settings.clearFirst, settings.clearPlots, settings.storyPlots]), asked1 = wish();
       try { delay = await full(); if (wish() !== asked1) delay = Math.min(delay, 1000); /* цель сменили посреди круга: новый круг сразу */ } catch (e) { delay = trouble(e, true); }
       if (!alive() || pending) continue;
       shared.phase = ''; shared.nextAt = Date.now() + delay;
@@ -2824,6 +3285,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     .guest > div { min-width: 0; } .guest .cash { flex: none; font-weight: 600; }
     .day { width: 100%; border-collapse: collapse; margin: 6px 0 8px; font-size: 14px; }
     .day th, .day td { padding: 6px 0; text-align: left; border-top: 1px solid var(--line); font-weight: 400; }
+    .lines { white-space: pre-line; }
     .day th + th, .day td + td, .day th + td { text-align: right; padding-left: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
     .day thead th { border: 0; color: var(--soft); font-size: 13px; } .day tfoot th, .day tfoot td { font-weight: 600; }
     .promo, .mode { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
@@ -3025,11 +3487,13 @@ const walk = guests().walk; // у кого не было мест или лим�
   function goalView() {
     const setting = (name, value) => { readSettings(); settings[name] = cleaned(name, value); saveSettings(); drawSettings(); draw(); };
     const option = (value, textContent) => h('option', { value, textContent }), pick = h('select', { ariaLabel: 'Цель' }, ...Object.entries(GOALS).map(([k, g]) => option(k, g.title)));
-    const hint = h('p', { className: 'soft' }), status = h('p', { role: 'status' });
+    const hint = h('p', { className: 'soft' }), status = h('p', { role: 'status', className: 'lines' });
     const first = h('select', { ariaLabel: 'Режим очистки' }, ...['wood', 'stone', 'both'].map((k) => option(k, CUTS[k])));
     const plots = h('input', { type: 'checkbox' });
     const clear = h('div', {}, h('label', {}, 'Режим', first), h('label', { className: 'tick' }, plots, 'Разрешить удаление грядок, в том числе с растениями'), h('p', { className: 'soft', textContent: 'Только если рабочему со склада не хватает места: столько грядок, сколько он займёт, сначала пустые. Растущий урожай на них пропадёт. Другие объекты не удаляются никогда.' })), crops = h('div', { className: 'plan' });
+    const yards = h('input', { type: 'checkbox' }), story1 = h('div', {}, h('label', { className: 'tick' }, yards, 'Разрешить убирать пустые грядки под постройки'), h('p', { className: 'soft', textContent: 'Когда новой постройке негде встать. Грядки с растениями не трогает, под одну постройку убирает не больше ' + YARD.most + ', на ферме оставляет не меньше ' + YARD.leave + '.' }));
     const go = () => { if (working() && !shared.phase) resume(); };
+    yards.onchange = () => { setting('storyPlots', yards.checked); go(); };
     first.onchange = () => { setting('clearFirst', first.value); go(); };
     plots.onchange = () => { setting('clearPlots', plots.checked); go(); };
     pick.onchange = () => { setting('goal', pick.value); go(); };
@@ -3053,16 +3517,23 @@ const walk = guests().walk; // у кого не было мест или лим�
     }
     views.push(() => {
       const g = goal(), me = who(), p = cropPlan(me), list = store.get('seeds.' + me, []), now1 = store.get('goalNow.' + me, {}), done = store.get('grown.' + me, {}), name = (id) => (list.find((x) => x.id === id) || {}).name || id;
-      pick.value = g; first.value = settings.clearFirst; plots.checked = settings.clearPlots; hint.textContent = GOALS[g].hint; clear.hidden = g !== 'clear'; crops.hidden = g !== 'crops';
+      pick.value = g; first.value = settings.clearFirst; plots.checked = settings.clearPlots; yards.checked = settings.storyPlots; story1.hidden = g !== 'story'; hint.textContent = GOALS[g].hint; clear.hidden = g !== 'clear'; crops.hidden = g !== 'crops';
       const mark = JSON.stringify([me, p, list]);
       if (mark !== drawn) { drawn = mark; drawPlan(p, list); }
       const fresh = now1.goal === g;
       status.textContent = g === 'clear' ? (!fresh ? '' : (settings.clearFirst === 'both' ? now1.wood || now1.stone : now1[settings.clearFirst]) ? 'Осталось: деревьев ' + now1.wood + ', камней ' + now1.stone + '. Рабочих ' + now1.workers + ', заняты ' + now1.busy + '.' + (now1.room && !settings.clearPlots ? ' ' + now1.room : '') : 'Готово: в этом режиме на открытой земле рубить больше нечего.')
         : g === 'crops' ? (!p.list.length ? 'Добавьте хотя бы одно растение, иначе сажать будет нечего.' : 'Посажено: ' + p.list.map((x) => name(x.id) + ' ' + num(done[x.id] || 0) + (p.mode === 'count' ? ' из ' + num(x.n) : '')).join(', ') + (p.mode === 'count' && done[p.then] && !p.list.some((x) => x.id === p.then) ? ', потом ' + name(p.then) + ' ' + num(done[p.then]) : '') + '.') + (fresh && now1.boost > Date.now() ? ' «Супер-урожай» действует до ' + new Date(now1.boost).toLocaleString('ru', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) + '.' : '')
-        : g === 'guests' ? walkText() : '';
+        : g === 'guests' ? walkText() : fresh && now1.story ? storyText(now1.story, g) : '';
       status.hidden = !status.textContent;
     });
-    return h('div', { className: 'sow goal' }, h('label', {}, h('b', { textContent: 'Цель' }), pick), hint, clear, crops, status);
+    return h('div', { className: 'sow goal' }, h('label', {}, h('b', { textContent: 'Цель' }), pick), hint, clear, crops, status, story1);
+  }
+  function storyText(s, g) { // по строке на мысль
+    return [...(s.now.length ? s.now.map((x, i) => (i ? 'Потом: ' : 'Сейчас: ') + x + '.') : ['Строить сейчас нечего.']),
+      s.wait.length ? 'Самим пока не добыть: ' + s.wait.join('; ') + '. Одну такую деталь держу в желаниях, её могут подарить друзья.' : '',
+      s.tight.length ? 'Не хватает места на ферме: ' + s.tight.join(', ') + '.' : '',
+      g === 'story' ? 'Готовых построек ' + s.built[0] + ' из ' + s.built[1] + ', заданий выполнено ' + s.done + ', открыто ' + s.open + '.' : '',
+      g === 'story' && s.human ? 'Стать человеком: ' + s.human + '.' : ''].filter(Boolean).join('\n');
   }
   function walkText() { // сводка дня по гостям и обходу
     const g = store.get('guests.' + store.get('user', ''), null);
@@ -3098,7 +3569,7 @@ const walk = guests().walk; // у кого не было мест или лим�
       note.textContent = !settings.crops ? 'Сбор и посадка выключены на вкладке «Что делать».' : settings.sow === 'wait' ? (empty ? 'Свободных грядок: ' + empty + '. Выберите растение, и autoZF его посадит.' : 'Урожай соберу сразу, сажать буду, когда выберете растение.') : settings.sow === 'auto' ? 'Сначала то, что просят задания.' : 'Только это растение, пока вы не выберете другое.';
     });
     const el = h('div', { className: 'sow' }, h('label', {}, h('b', { textContent: 'Что сажать' }), pick), note);
-    views.push(() => { el.hidden = goal() !== 'none'; });
+    views.push(() => { el.hidden = !['none', 'helper'].includes(goal()); });
     return el;
   }
   // Отчёт для автора: человек видит его целиком и отправляет сам. Имена, номера игроков и подпись к подаркам не попадают.
