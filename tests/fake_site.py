@@ -101,6 +101,10 @@ class FakeSite:
         self.trees, self.packs, self.limit = [], [], 100  # что уже подарено; предел сервера
         self.cones, self.tables = [], []  # с чьих Чудо-елей собрано; на чьих столах наш подарок
         self.coins, self.xp, self.storage = 1000, 40, {}
+        self.abroad = []  # что сделано на других островах
+        self.isle, self.isles = "main", {}  # где хозяин; его острова: имя → объекты
+        self.klads = {}  # секретные клады: игрок → (объект, сколько копок осталось)
+        self.prices, self.crafts = {}, {}  # цены склада; работа: (из чего, монеты, что, сколько)
         self.objects = [
             self.obj(1, "P_1", 0, 0, jobFinishTime=-1),
             self.obj(2, "P_1", 4, 0, jobFinishTime=-1),
@@ -232,21 +236,25 @@ class FakeSite:
                 "buffs": {"list": self.buffs}, "remoteMonsterPit": self.pits, "allMissions": self.missions, "gifts": self.gifts, "collectionItems": {},
             } | self.extra  # fmt: skip
             place = {
-                "location": {"id": "main", "openedAreas": self.areas},
-                "gameObjects": self.objects,
+                "location": {"id": self.isle, "openedAreas": self.areas},
+                "gameObjects": self.isles.get(self.isle, self.objects),
             }
             reply["params"] = {"event": place}
         else:
-            reply["events"] = [answer for e in body["events"] if (answer := self.event(e))]
+            answers = [answer for e in body["events"] if (answer := self.event(e))]
+            reply["events"] = [x for a in answers for x in (a if isinstance(a, list) else [a])]
         text = json.dumps(reply)
         return zlib.compress(f"{md5(text)}${text}".encode())
 
     def event(self, event):
         self.events.append(event)
+        if self.isle != "main":
+            self.abroad.append(event)
         action = event["action"]
         if action in self.stubborn:
             return None
-        target = next((o for o in self.objects if o["id"] == event.get("objId")), None)
+        ground = self.isles.get(self.isle, self.objects)
+        target = next((o for o in ground if o["id"] == event.get("objId")), None)
         if action == "getInfo":
             cards = [
                 {
@@ -258,8 +266,12 @@ class FakeSite:
                 for u in event["players"]
             ]
             return {"type": "players", "players": cards}
+        if action == "gameState" and not event["user"]:  # переезд на свой остров
+            assert event["locationId"] in self.isles and target and event["travelId"] == 0
+            self.isle, self.here = event["locationId"], ME
+            return {"type": "gameState", "gameObjects": self.isles[self.isle]}
         if action == "gameState":
-            self.here = event["user"]
+            self.here, self.isle = event["user"], "main"
             guest = [
                 self.obj(1, "BOX", 0, 0),
                 self.obj(9, "BAG", 5, 5),
@@ -286,7 +298,12 @@ class FakeSite:
             self.dug.append(self.here)
             self.xp += 2
             loot = [{"type": "coins", "count": 150 if self.here in self.rich else 5}]
-            return {"id": event["id"], "type": "pickup", "action": "add", "pickups": loot}
+            drop = {"id": event["id"], "type": "pickup", "action": "add", "pickups": loot}
+            place, left = self.klads.get(self.here, (None, 0))
+            if place == event["objId"] and left:  # копка в месте секретного клада
+                self.klads[self.here] = (place, left - 1)
+                return [{"id": event["id"], "type": "alert", "msg": "SERVER_TREASURE_FOUND"}, drop]
+            return drop
         if action == "remoteTrickTreating":
             pack = f"@{event['itemId']}"
             if sum(p["item"] == pack for p in self.packs) < self.limit:
@@ -361,6 +378,21 @@ class FakeSite:
             target.update(item="@SLAG")
             target.pop("jobFinishTime")
             self.storage["S_1"] = self.storage.get("S_1", 0) + 1
+        elif action == "craft":
+            parts, coins, result, count = self.crafts[event["itemId"]]
+            if self.coins < coins or any(self.storage.get(k, 0) < n for k, n in parts.items()):
+                return {"id": event["id"], "type": "alert", "msg": "SERVER_NO_MATERIALS"}
+            self.coins -= coins
+            for part, n in parts.items():
+                self.storage[part] -= n
+            if result == "COINS":
+                self.coins += count
+            else:
+                self.storage[result] = self.storage.get(result, 0) + count
+        elif action == "sell" and event.get("itemId") in self.prices:
+            assert self.storage[event["itemId"]] >= event["count"] > 0
+            self.storage[event["itemId"]] -= event["count"]
+            self.coins += self.prices[event["itemId"]] * event["count"]
         elif action == "sell" and "itemId" in event:
             self.coins += 22 * event["count"]
             self.storage.pop(event["itemId"])
