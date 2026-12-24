@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.26.0
+// @version      1.26.1
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.26.0';
+  const VERSION = '1.26.1';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -696,15 +696,17 @@
   const profit = (i) => (((IT[bare(i.storageItem)] || {}).sellCoins || 0) - i.buyCoins) * 3600 / i.harvestTime;
   let seedMemo = { of: null, list: [] };
   const seeds = () => { if (seedMemo.of !== items) seedMemo = { of: items, list: [...new Map(items.filter((i) => i.type === 'seed').map((i) => [i.id, i])).values()] }; return seedMemo.list.slice(); };
-  // открытые задания, которые сейчас не закрыть: продукт для блюда ещё не по уровню (stuck_missions)
+  // Открытые задания, которые сейчас не закрыть: продукт для блюда ещё не по уровню (stuck_missions) или его неоткуда взять, как Вишню без своего дерева.
+  // Под них ничего не откладываем: 24.12.2026 «День 3» с джемом забирал весь Бамбук, и Ёлка не росла.
   function stuckMissions() {
-    const out = new Set(), have = stock();
+    const out = new Set(), have = stock(); let from = null;
+    const nowhere = (id) => !(from = from || ways()).has(id) && !G.some((o) => T(o) === 'fruitTree' && bare((IT[bare(o.item)] || {}).storageItem) === id);
     for (const q of activeMissions()) for (const t of needs().missions[bare(q.item)].tasks) {
       const d = (q.tasks || {})[t.id] || {};
       if (t.type !== 'cook' || d.finished) continue;
       for (const g of (needs().recipe[bare((t.item || [])[0])] || {}).ingridients || []) {
         const s = seeds().filter((i) => bare(i.storageItem) === bare(g.item));
-        if ((have[bare(g.item)] || 0) < (g.count || 1) * ((t.count || 0) - (d.count || 0)) && s.length && s.every((i) => (i.level || 0) > S.level)) out.add(bare(q.item));
+        if ((have[bare(g.item)] || 0) < (g.count || 1) * ((t.count || 0) - (d.count || 0)) && ((s.length && s.every((i) => (i.level || 0) > S.level)) || nowhere(bare(g.item)))) out.add(bare(q.item));
       }
     }
     return out;
@@ -736,7 +738,7 @@
     }
     if (story()) for (const [id, n] of Object.entries(storyPlan().crops)) { // продукты для деталей к постройкам
       const ids = new Set(seeds().filter((i) => bare(i.storageItem) === id && canSow(i)).map((i) => i.id)), left = n - growing(ids);
-      if (ids.size && left > 0) out.push({ seeds: ids, left });
+      if (ids.size && left > 0) out.push({ seeds: ids, left, plot: true, of: left });
     }
     return out;
   }
@@ -766,6 +768,12 @@
     // сначала задание, которому осталось меньше всего: короткие закрываются и открывают следующие
     const left = (i) => Math.min(...tasks.filter((t) => t.left > 0 && !t.food && !t.lot && t.seeds.has(i.id)).map((t) => t.left));
     const lacking = (kind) => tasks.filter((t) => t[kind] && t.left > 0).sort((a, b) => b.left / b.of - a.left / a.of).map((t) => ok.find((i) => t.seeds.has(i.id))).find(Boolean); // чего не хватает сильнее
+    // «Сюжет», монет хватает: постройку держит самый долгий урожай, он раньше продуктов для блюд на продажу. Но не больше половины поля, чтобы повара не встали
+    if (goal() === 'story' && (shared.mode || {}).name !== 'coins') {
+      const parts = tasks.filter((t) => t.plot), sown = growing(new Set(parts.flatMap((t) => [...t.seeds]))) + parts.reduce((a, t) => a + t.of - Math.max(0, t.left), 0); // уже растёт и посажено сейчас
+      const plot = sown * 2 < G.filter(isPlot).length && best(ok.filter((i) => parts.some((t) => t.left > 0 && t.seeds.has(i.id))), (i) => [i.harvestTime, profit(i)]);
+      if (plot) return plot;
+    }
     const food = lacking('food') || (quest.length ? null : lacking('lot'));
     if (food) return food;
     if (quest.length) return best(quest, (i) => [-left(i), profit(i)]);
@@ -1352,9 +1360,10 @@
     return list.sort((a, b) => !!best[b[0]] - !!best[a[0]] || (IT[a[0]].buyCoins || 0) - (IT[b[0]].buyCoins || 0) || a[1] - b[1])[0];
   }
   function questParts(w, best, open, have) { // что просят открытые задания: { asked: постройки, units: [разобранные потребности], crafts }
-    const asked = [], units = [];
+    const asked = [], units = [], stuck = stuckMissions();
     for (const q of plotQuests()) for (const { t, ids, left } of undone(q)) {
       const id = ids[0];
+      if (t.type === 'cook' && stuck.has(bare(q.item))) continue; // не закрыть: ни материалов, ни желаний на него не занимаем
       if (t.type === 'upgradeBuilding') { const x = ids.find((y) => open(y, t.level || 1)); if (x) asked.push([x, t.level || 1]); }
       if (t.type === 'craftItem' && ids.length) {
         const ready = [...G, ...far()].flatMap((o) => ((IT[bare(o.item)] || {}).crafts || []).filter((c) => ids.includes(bare(c.result || '')) && (o.level || 0) >= (c.level || 0) && !c.delayTime && !(c.materials || []).some((m) => m.item === '@CASH')).map((c) => ({ kind: 'craft', o, c, n: c.resultCount || 1, from: inputsOf(c.materials) }))).filter((x) => x.n <= left || x.n === 1);
@@ -1421,7 +1430,7 @@
     const kept = {}; // это ждут задания
     for (const [id, n] of Object.entries(reserve(false, false))) if (st[id]) { kept[id] = Math.min(st[id], n); st[id] -= kept[id]; }
     if (zombie) for (const [id, n] of Object.entries(HUMAN_KEEP)) { const k = Math.min(n, st[id] || 0); if (k) { st[id] -= k; plan.hold[id] = k; } } // на Зомбиум
-    const seen = new Set(), merge = (u) => { for (const k of ['lack', 'crops', 'dishes', 'sets', 'hold']) for (const [id, n] of Object.entries(u[k])) plan[k][id] = (plan[k][id] || 0) + n; plan.crafts.push(...u.crafts); };
+    const seen = new Set(), merge = (u) => { for (const k of ['lack', 'crops', 'dishes', 'sets', 'hold']) for (const [id, n] of Object.entries(u[k])) plan[k][id] = (plan[k][id] || 0) + n; plan.crafts.push(...u.crafts.map((c) => ({ ...c, unit: u }))); };
     let first = '';
     const consider = (list) => { // взять в работу, пока строек меньше SITES; те, которым не хватает недобываемого, отложить
       for (const [id, to] of list) {
@@ -1438,6 +1447,10 @@
         for (const [x, n] of Object.entries(need)) if (x !== 'COINS') plan.parts[x] = (plan.parts[x] || 0) + n;
       }
     };
+    if (goal() === 'story') { // постройка, без которой не закрыть открытое задание: дефицитная деталь сначала ей, иначе её съедят узловые
+      const pool = { ...st }; for (const [id, n] of Object.entries(kept)) pool[id] = (pool[id] || 0) + n;
+      consider(questParts(w, best, open, pool).asked.filter(([id]) => best[id]));
+    }
     consider(hubs); plan.first = { ...plan.hold }; // они делают детали для всего остального, поэтому материалы сначала им
     if (goal() === 'story') { // потом то, что просят открытые задания, и только потом прочие постройки
       const pool = { ...st }; for (const [id, n] of Object.entries(kept)) pool[id] = (pool[id] || 0) + n;
@@ -1526,7 +1539,7 @@
       }
       if (extra || w.id === 'COINS') craftSure.add(w.id + w.c.id);
     }
-    if (made) say('изготовил и продал: ' + (w.c.name || nm(w.id)) + ' (' + made + '), прибавилось ' + earned.toLocaleString('ru') + ' монет');
+    if (made) say((earned < 0 ? 'изготовил про запас, для построек и заданий: ' : 'изготовил и продал: ') + (w.c.name || nm(w.id)) + ' (' + made + '), ' + (earned < 0 ? 'потрачено ' : 'прибавилось ') + Math.abs(earned).toLocaleString('ru') + ' монет');
     return made;
   }
   function saleDish() { // { r, parts: [{ id, seed, count }], gain, into } или null; into: во что переделать готовое
@@ -1578,14 +1591,17 @@
     const ev = [], have = stock(), mine = {}, byPlan = {};
     if (story()) { // детали по плану раньше заданий: сначала то, из чего делают остальное
       const held = reserve(false, false);
+      const shares = new Map(); // что план отвёл каждой стройке: чужое, даже только что сделанное, она не берёт
       Object.assign(mine, storyPlan().hold);
-      for (const { id, n, way, quest } of storyPlan().crafts) {
+      for (const { id, n, way, quest, unit } of storyPlan().crafts) {
+        if (!shares.has(unit)) shares.set(unit, { ...unit.hold });
+        const own = shares.get(unit);
         if ((way.o.loc || 'main') !== place) continue; // мастерская на другом острове
         const need = { ...way.from }, coins = need.COINS || 0;
         delete need.COINS;
-        for (let left = n; left > 0 && coins <= budget && Object.entries(need).every(([i, k]) => (have[i] || 0) - (held[i] || 0) - (quest ? storyPlan().first[i] || 0 : 0) >= k); left -= way.n) {
-          for (const [i, k] of Object.entries(need)) { have[i] -= k; mine[i] = Math.max(0, (mine[i] || 0) - k); }
-          have[id] = (have[id] || 0) + way.n; mine[id] = (mine[id] || 0) + way.n; budget -= coins; if (quest) byPlan[id] = (byPlan[id] || 0) + way.n;
+        for (let left = n; left > 0 && coins <= budget && Object.entries(need).every(([i, k]) => (own[i] || 0) >= k && (have[i] || 0) - (held[i] || 0) - (quest ? storyPlan().first[i] || 0 : 0) >= k); left -= way.n) {
+          for (const [i, k] of Object.entries(need)) { have[i] -= k; own[i] -= k; mine[i] = Math.max(0, (mine[i] || 0) - k); }
+          have[id] = (have[id] || 0) + way.n; own[id] = (own[id] || 0) + way.n; mine[id] = (mine[id] || 0) + way.n; budget -= coins; if (quest) byPlan[id] = (byPlan[id] || 0) + way.n;
           ev.push(item('craft', { objId: way.o.id, itemId: way.c.id }));
         }
       }
@@ -2121,6 +2137,7 @@
       await goTo(user); await restart();
     }
   }
+  const BURY_REST = 315e3; // живой замер 24.12.2026: через 295 с сервер ещё отказал, через 306 с принял
   async function field() { // своя ферма: всё, что включено в настройках
     await restart();
     if (on('digger')) await friendIds(); // покупка требует 30 друзей
@@ -2138,13 +2155,22 @@
     if (on('crops')) for (const o of route(G.filter((x) => T(x) === 'fruitTree' && x.jobFinishTime <= t))) reap.push(item('pick', { objId: o.id })); // своё плодовое дерево: один плод за раз
     if (on('workers')) for (const o of route(G.filter(fromTree))) ev.push(item('pick', { objId: o.id })); // сундуки от срубленных деревьев и камней
     // закопать соседей-ботов в свободные слоты: каждый даёт мозг (настоящих игроков не трогаем)
-    const buried = new Set((S.burySlots || []).map((x) => x.user).filter(Boolean)), bots = Array.from({ length: 10 }, (_, i) => FV.channelid + '.' + FV.siteid + '.b' + (i + 1)).filter((u) => !buried.has(u));
-    if (on('bury')) (S.burySlots || []).forEach((x, slot) => { if (x.enabled && !x.user && bots.length) ev.push({ type: 'bury', action: 'bury', user: bots.shift(), slot }); });
-    if (on('bury') && goal() === 'story' && (S.playerStatus || {}).canBury !== false) { // места заняты своими же соседями-ботами: откапываем и закапываем снова
+    // Откопанного соседа сервер пять минут не даёт закопать снова (SERVER_TOO_FAST_BURY), поэтому на его место идёт другой
+    const buried = new Set((S.burySlots || []).map((x) => x.user).filter(Boolean)), was = store.get('bury.' + user, {}), rest = Object.fromEntries(Object.entries(was.rest || {}).filter(([, until]) => until > t)), sentNow = {};
+    for (const [u, at] of Object.entries(was.sent || {})) if (!buried.has(u) && at + BURY_REST > t) rest[u] = Math.max(rest[u] || 0, at + BURY_REST); // прошлый раз не лёг: сервер отказал
+    const bots = Array.from({ length: 10 }, (_, i) => FV.channelid + '.' + FV.siteid + '.b' + (i + 1)).filter((u) => !buried.has(u) && !rest[u]);
+    const bury = (slot) => { const u = bots.shift(); sentNow[u] = t; ev.push({ type: 'bury', action: 'bury', user: u, slot }); };
+    if (on('bury')) (S.burySlots || []).forEach((x, slot) => { if (x.enabled && !x.user && bots.length) bury(slot); });
+    if (on('bury') && goal() === 'story' && (S.playerStatus || {}).canBury !== false) { // места заняты своими же соседями-ботами: меняем их на отдохнувших
       const mine = (S.burySlots || []).map((x, slot) => ({ ...x, slot })).filter((x) => /\.b\d+$/.test(x.user || '')), n = Math.max(0, ...plotQuests().flatMap(undone).filter((x) => ['bury', 'digOut'].includes(x.t.type)).map((x) => x.left));
-      for (const x of mine.slice(0, n)) ev.push({ type: 'bury', action: 'digOut', user: x.user, slot: -1 }, { type: 'bury', action: 'bury', user: x.user, slot: x.slot });
-      if (n && mine.length) say('откапываю и закапываю соседей для задания: ' + Math.min(n, mine.length));
+      let swapped = 0;
+      for (const x of mine.slice(0, n)) {
+        if (!bots.length) break; // сменить некем: пустое место отняло бы мозг у рабочих
+        ev.push({ type: 'bury', action: 'digOut', user: x.user, slot: -1 }); rest[x.user] = t + BURY_REST; bury(x.slot); swapped++;
+      }
+      if (swapped) say('откапываю соседей и закапываю других для задания: ' + swapped);
     }
+    if (on('bury')) keep('bury', { rest, sent: sentNow });
     await placeWorkers();
     const desk = brainDesk(), kitchen = on('cook') ? cooks().filter((e) => e.action !== 'start' || desk.take(G.find((o) => o.id === e.objId))) : []; // повару мозг нужнее: он зарабатывает больше
     const busy = new Set(G.map((o) => o.target && o.target.id).filter(Boolean));
@@ -2707,7 +2733,7 @@
   }
   function tourNews(all, seen, [ok, n], dry) { // в общий журнал — без ников: он уходит в отчёты
     const by = tourLog().by, left = all.filter((u) => !by[u]).length, why = new Map();
-    for (const u of all) for (const [name, text] of [...new Map(obstacles(u).map(([a, b]) => [a + ': ' + b, [a, b]])).values()]) { const k = name + ': ' + text.replace(/, ещё \d+ отправлено/, ''); why.set(k, (why.get(k) || 0) + 1); }
+    for (const u of all) for (const [name, text] of [...new Map(obstacles(u).map(([a, b]) => [a + ': ' + b, [a, b]])).values()]) { const k = name + ': ' + text.replace(/, ещё \d+ отправлено/, ', остальные отправлены, но ещё не подтверждены'); why.set(k, (why.get(k) || 0) + 1); }
     if (seen) say('ивентовые постройки: обошёл друзей ' + seen + (left ? ', осталось ' + left : '') + (n ? ', сервер засчитал ' + ok + ' из ' + n : ', новых подарков нет'));
     const text = (dry ? 'обход остановлен, свободных ивентовых подарков нет: ' + [...eventKinds().map((k) => nm(k) + ' — ' + whyNot(k)), room.cone() > 0 ? '' : 'сбор с Чудо-ели — ' + cones().length + ' из ' + FEST.trees].filter(Boolean).join('; ') + '. Продолжу в следующий обход. ' : '')
       + (why.size ? 'пропущено: ' + [...why].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, c]) => k + ' (друзей: ' + c + ')').join('; ') : '');
@@ -3033,6 +3059,8 @@ const walk = guests().walk; // у кого не было мест или лим�
     const wishable = (i) => (IT[i] || {}).gift || (IT[i] || {}).type === 'collectionItem';
     const gifts = (q) => ((IT[q] || {}).tasks || []).filter((t) => t.type === 'applyGift').map((t) => (t.item || []).map(bare).filter((i) => wishable(i) && !free.has(i))).filter((x) => x.length);
     for (const q of Object.keys(needs().missions)) if (PLOT.includes(bare(needs().missions[q].chapter || ''))) for (const list of gifts(q)) for (const i of list) parts.add(i); // эти слоты потом можно занять другим
+    const never = stuckMissions(); // то, что просили для задания, которое не закрыть, тоже уступает место
+    for (const q of activeMissions()) if (never.has(bare(q.item))) for (const t of needs().missions[bare(q.item)].tasks) if (t.type === 'cook') for (const g of (needs().recipe[bare((t.item || [])[0])] || {}).ingridients || []) parts.add(bare(g.item));
     const asked = goal() === 'story' ? want.filter((i) => !free.has(i) && wishable(i) && !rare.includes(i)).slice(0, 1) : []; // «Прими 100 чеснока»: друг может подарить его только со своего склада
     const best = [...[...new Set(want)].filter((x) => free.has(x)).slice(0, have.length - rare.length - asked.length), ...asked, ...rare], todo = best.filter((x) => !have.includes(x));
     const slots = have.map((w, i) => [w, i]).filter(([w]) => !w || ((free.has(w) || parts.has(w)) && !best.includes(w))).sort((a, b) => !!a[0] - !!b[0]).map(([, i]) => i);
@@ -3319,7 +3347,7 @@ const walk = guests().walk; // у кого не было мест или лим�
       if (!x) continue;
       if (x.id !== undefined && sent.has(x.id)) row = rowOf.get(sent.get(x.id)) || null;
       if (!row) continue;
-      if (x.type === 'alert' && typeof x.msg === 'string') row.srv = /^SERVER_[A-Z_]+$/.test(x.msg) ? x.msg : 'неизвестный';
+      if (x.type === 'alert' && typeof x.msg === 'string') row.srv = /^(SERVER_[A-Z_]+|SWEEPER_GUARD_SERVER)$/.test(x.msg) ? x.msg : 'неизвестный';
       if (x.type === 'pickup' && x.action === 'add') row.got = lootText(x.pickups || []);
     }
     const seen = new Set(sent.values());
@@ -3328,6 +3356,7 @@ const walk = guests().walk; // у кого не было мест или лим�
       if (r.res !== 'sent') continue;
       if (e.action === 'remoteMonsterPit' && r.srv === 'SERVER_MONSTER_PIT_DIG_OK') r.res = 'ok';
       if (e.action === 'remoteFriendTransform' && r.srv === 'SERVER_FRIEND_TRANSFORM_LIMIT_REACHED') trapsOver = mskDay();
+      if (r.srv === 'SWEEPER_GUARD_SERVER') { r.res = 'skip'; r.why = 'ловушки охраняет Дворник'; continue; } // гостю это заранее не видно
       if (e.action !== 'pick' && e.action !== 'remoteFriendTransform') continue;
       if (r.srv === 'SERVER_PICKUPBOX_STOLEN') { r.res = 'gone'; r.why = 'уже забрал другой игрок'; } else if (r.srv === 'SERVER_PICKUPBOX_GUARDED') r.res = 'guard';
       else if (r.srv || !r.got) { r.res = 'no'; r.why = r.srv ? 'сервер отказал' : 'сервер не прислал добычу'; } else r.res = 'ok';

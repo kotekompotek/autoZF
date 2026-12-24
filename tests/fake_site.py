@@ -4,6 +4,7 @@ import hashlib
 import html
 import json
 import struct
+import time
 import zlib
 from urllib.parse import parse_qs, quote, urlsplit
 
@@ -83,6 +84,7 @@ class FakeSite:
             None  # (адрес, данные игры) → чем ответить вместо обычного; None: ответить как всегда
         )
         self.lose = []  # «after»: принял, но ответ пропал; «before»: запрос не дошёл
+        self.dug_out = {}  # когда соседа откопали
         self.bury_slots, self.bury_refusal = [], ""  # места для соседей; чем сервер отказывает
         self.stored, self.brains, self.buffs, self.pits = (
             [],
@@ -393,8 +395,13 @@ class FakeSite:
         if action == "bury":
             if self.bury_refusal:
                 return {"id": event["id"], "type": "alert", "msg": self.bury_refusal}
+            if (
+                self.dug_out.get(event["user"], 0) + 300 > time.time()
+            ):  # откопанного пять минут не закопать
+                return {"id": event["id"], "type": "alert", "msg": "SERVER_TOO_FAST_BURY"}
             self.bury_slots[event["slot"]]["user"] = event["user"]
         if action == "digOut":
+            self.dug_out[event["user"]] = time.time()
             next(x for x in self.bury_slots if x["user"] == event["user"])["user"] = None
         if action == "cancelGift":
             self.gifts = [g for g in self.gifts if g["id"] != event["gift"]["id"]]
