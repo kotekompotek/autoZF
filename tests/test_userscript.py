@@ -3234,7 +3234,7 @@ def test_yesterdays_answers_stay_until_new_guests_come(web):
     assert "Не хватило подарков, суточный лимит исчерпан: 1" in text and "Зоя" not in text
 
 
-GOAL_NAMES = ["helper", "none", "story", "money", "clear", "crops", "guests"]
+GOAL_NAMES = ["helper", "none", "story", "money", "clear", "crops", "guests", "treasure"]
 
 
 def test_every_goal_explains_itself(web):
@@ -3745,3 +3745,268 @@ def test_parcel_stops_when_the_game_is_opened_elsewhere_and_waits_for_the_bot(we
     page.evaluate("localStorage.setItem('autozf.on', 'true')")
     page.get_by_text("autoZF сейчас играет").wait_for()
     assert page.get_by_role("button", name="Отправить всё").is_disabled()
+
+
+# Цель «Ходить в гости и копать клады»
+
+
+def hunt_items():
+    """Что встречается у соседей: ящики разных видов, рабочие с мешками, двое из справочника."""
+    box = {"type": "pickupBox", "objAnim": ["small"]}
+    digger = {"type": "diggerGrave", "objAnim": ["small"]}
+    return [
+        *festive(),
+        {"id": "FAKE_USERS", "type": "fakeUsers", "fakeUsers": ["@[BOT]friend2", "@[BOT]friend1"]},
+        {"id": "[BOT]friend1", "name": "Юдо", "level": 10},
+        {"id": "[BOT]friend2", "name": "Чудо", "level": 58},
+        {"id": "OWN", "name": "Ловушка", "openOnlyByOwner": True, **box},
+        {"id": "PRICED", "name": "Закрытый сундук", "openingPrice": [{"item": "@CASH", "count": 5}], **box},
+        {"id": "LATER", "name": "Подарок", "openDate": "4102444800000", **box},
+        {"id": "CLUB", "name": "Ящик клуба", "openRequirements": [{"type": "groupMemberRequirement"}], **box},
+        {"id": "DIGGER", "name": "Кладоискатель", **digger},
+        {"id": "FISHER", "name": "Рыбак", "subType": "fisherGrave", **digger},
+        {"id": "SHOVEL_EXTRA", "type": "storage", "name": "Супер-лопата"},
+    ]  # fmt: skip
+
+
+BOTS = [f"1.103.b{n}" for n in range(1, 11)] + ["[BOT]friend2", "[BOT]friend1"]
+VISITOR = {"gameState", "getInfo", "pick", "remoteDig", "remoteNewYear"}
+VISITOR |= {"remoteFertilizeFruitTree", "remoteMonsterPit"}
+
+
+def hunt(web, friends=(31,), source=None, run=True, saved=None, **site):
+    browser = web(source or with_items(*hunt_items()))
+    fake = browser.site
+    fake.live, fake.friends, fake.extra = True, list(friends), {"remoteTreasure": []}
+    fake.names = {u: f"Сосед{u[-1]}" for u in BOTS} | {f"1.103.{n}": f"Друг{n}" for n in friends}
+    for key, value in site.items():
+        setattr(fake, key, value)
+    page = browser.open(**{"autozf.settings": {"goal": "treasure"}} | (saved or {}))
+    if run:
+        launch(page)
+        wait_state(page, "s.cycles === 1 && s.nextAt")
+        assert not fake.paid
+        assert {e["action"] for e in fake.events} <= VISITOR
+    return fake, page
+
+
+def hunt_sum(page):
+    return page.evaluate("JSON.parse(localStorage['autozf.huntSum.1.103.777'])")
+
+
+def hunt_log(page, player):
+    panel = page.locator(".panel")
+    find = panel.get_by_label("Найти игрока в журнале кладов")
+    if not find.is_visible():
+        panel.locator("summary", has_text="Журнал кладов").click()
+    find.fill(player)
+    book = panel.locator(".tour", has_text=re.compile("^" + player))
+    book.wait_for()
+    return book.inner_text()
+
+
+def visited(site):
+    return [e["user"] for e in site.did("gameState") if e["user"] != "1.103.777"]
+
+
+def test_hunt_visits_characters_then_friends_by_level_once(web):
+    levels = {"1.103.31": 4, "1.103.32": 60, "1.103.33": 25}
+    site, page = hunt(web, (31, 32, 33), levels=levels, coins=500, cash=9)
+    assert visited(site) == [*BOTS, "1.103.32", "1.103.33", "1.103.31"]
+    total = hunt_sum(page)
+    assert (total["npc"], total["npcAll"], total["mates"], total["matesAll"]) == (12, 12, 3, 3)
+    assert total["bad"] == 0 and total["guard"] == 0
+    # на обычной ферме: сундук, мешок с подарками, ёлка и четыре места для копки
+    assert total["chest"] == 15 and total["other"] == 15 and total["tree"] == 15
+    assert total["klads"] == total["used"] == len(site.dug) and total["left"] == 100 - len(site.dug)
+    assert len(site.did("remoteNewYear")) == 15 and not site.did("remoteTrickTreating")
+    assert (site.coins, site.cash) == (500, 9)
+    text = page.locator(".panel .goal").inner_text()
+    assert "Посещено персонажей: 12 из 12, друзей: 3 из 3." in text and "Ошибок: 0." in text
+
+
+def test_hunt_spends_five_spades_each_and_a_hundred_a_day(web):
+    friends = range(31, 45)
+    rich = {*BOTS, *(f"1.103.{n}" for n in friends)}
+    site, page = hunt(web, friends, rich=rich)
+    dug = [site.dug.count(u) for u in visited(site)]
+    assert dug == [5] * 20 + [0] * 6  # персонажи входят в общие сто
+    assert len(site.opened) == 26  # лопаты кончились, а остальное продолжается
+    assert hunt_sum(page)["left"] == 0
+    assert "дневной лимит лопат исчерпан: 100 из 100" in hunt_log(page, "Друг")
+
+
+def test_hunt_limits_are_separate(web):
+    used = {"trees": [{"user": f"x{n}", "treeId": "1"} for n in range(150)]}
+    used["watered"] = [{"user": f"x{n}"} for n in range(20)]
+    used["orchards"] = {"1.103.31"}
+    site, page = hunt(web, **used)
+    assert not site.did("remoteNewYear") and not site.did("remoteFertilizeFruitTree")
+    assert len(site.opened) == 13 and site.dug.count("1.103.31") > 0
+    text = hunt_log(page, "Друг31")
+    assert "суточный лимит исчерпан, сервер засчитал 150 из 150" in text
+    assert "дневной лимит исчерпан, сервер засчитал 20 из 20" in text
+
+
+def test_hunt_waters_friends_up_to_the_limit_but_not_characters(web):
+    friends = (31, 32, 33)
+    garden = {"1.103.b1", "[BOT]friend1", *(f"1.103.{n}" for n in friends)}
+    site, page = hunt(web, friends, orchards=garden, watered=[{"user": f"x{n}"} for n in range(18)])
+    assert [e["user"] for e in site.watered[18:]] == ["1.103.31", "1.103.32"]
+    assert hunt_sum(page)["water"] == 2 and hunt_sum(page)["lim"]["water"] == [20, 20]
+
+
+def test_hunt_skips_digging_only_where_the_server_says_so(web):
+    site, page = hunt(web, (31, 32, 33), spent_farms={"1.103.31"}, away={"1.103.32"})
+    assert "1.103.33" in site.dug and not {"1.103.31", "1.103.32"} & set(site.dug)
+    assert {"1.103.31", "1.103.32"} <= site.opened
+    assert "сервер сообщил, что кладов у него сегодня больше нет" in hunt_log(page, "Друг31")
+    assert "хозяин давно не заходил" in hunt_log(page, "Друг32")
+
+
+def test_hunt_never_digs_without_the_server_count(web):
+    site, page = hunt(web, extra={}, storage={"SHOVEL_EXTRA": 9})
+    assert not site.did("remoteDig") and hunt_sum(page)["left"] is None
+    assert (
+        "сервер не сообщил остаток, поэтому не копаю" in page.locator(".panel .goal").inner_text()
+    )
+
+
+def test_hunt_keeps_bought_spades(web):
+    count = [{"user": f"1.103.{n}", "count": 0} for n in range(500, 519)]
+    site, page = hunt(
+        web, (31, 32), extra={"remoteTreasure": count}, rich={*BOTS}, storage={"SHOVEL_EXTRA": 9}
+    )
+    assert len(site.dug) == 5 and site.storage["SHOVEL_EXTRA"] == 9
+    assert hunt_sum(page)["left"] == 0
+
+
+def test_hunt_leaves_a_secret_treasure_when_free_spades_are_over(web):
+    """В «Обычной игре» на найденный клад идут супер-лопаты, здесь только пять бесплатных."""
+    spades, place = {"SHOVEL_EXTRA": 9}, {"1.103.31": (10, 7)}
+    site, page = hunt(web, rich={"1.103.31"}, klads=place, storage=spades)
+    digs = [e["objId"] for e in site.did("remoteDig")]
+    assert (
+        site.dug.count("1.103.31") == 5 and digs.count(10) >= 4
+    )  # первая копка могла быть по пути
+    assert "секретный клад" in hunt_log(page, "Друг31")
+
+
+def test_hunt_stops_digging_after_three_surprise_refusals(web):
+    site, page = hunt(web, (31, 32), refusing={"dig": "SERVER_REMOTE_TREASURE_NO_TRIES"})
+    assert len(site.did("remoteDig")) == 3 and not site.dug
+    assert len(site.opened) == 14  # остальное не остановилось
+    assert hunt_sum(page)["klads"] == 0 and hunt_sum(page)["bad"] == 3
+
+
+def test_hunt_uses_the_spade_found_in_a_treasure(web):
+    site, _ = hunt(web, rich={"1.103.31"}, finds=["1.103.31"])
+    assert site.dug.count("1.103.31") == 6
+
+
+def test_hunt_leaves_guarded_things_and_says_so(web):
+    fest = {"1.103.31": [FakeSite.obj(50, "DIGGER", 30, 9, materials=3)]}
+    site, page = hunt(web, guarded={"1.103.31"}, fest=fest)
+    assert "1.103.31" not in site.opened and hunt_sum(page)["guard"] == 5
+    assert "1.103.31" in site.dug  # сторож бережёт сундуки, а не клады
+    assert "Кладоискатель × 3: пропущено, охраняет сторож" in hunt_log(page, "Друг31")
+
+
+def test_hunt_takes_only_what_a_guest_may_open(web):
+    obj = FakeSite.obj
+    names = ["OWN", "PRICED", "LATER", "CLUB"]
+    shelf = [obj(60 + n, name, 30, 9 + n) for n, name in enumerate(names)]
+    shelf += [obj(70, "DIGGER", 40, 9, materials=3), obj(71, "FISHER", 45, 9, materials=2)]
+    site, page = hunt(web, fest={"1.103.31": shelf}, stolen={1})
+    taken = [e["objId"] for e in site.did("pick") if e.get("objId", 0) >= 50]
+    assert sorted(taken) == [70, 70, 70, 71, 71]
+    total = hunt_sum(page)
+    assert total["bag"] == 3 and total["other"] == 13 + 2 and total["chest"] == 0
+    assert total["bad"] == 0  # чужой успел раньше: это не ошибка
+    text = hunt_log(page, "Друг31")
+    assert "Ловушка: пропущено, открывает только хозяин" in text
+    assert "Закрытый сундук: пропущено, открывается за плату" in text
+    assert "Подарок: пропущено, откроется 01.01.2100" in text
+    assert "Ящик клуба: пропущено, для открытия есть особое условие" in text
+    assert "уже забрал другой игрок" in text and "SERVER_PICKUPBOX_STOLEN" in text
+
+
+@pytest.mark.parametrize(
+    ("state", "depth", "extra", "digs"),
+    [
+        ("DIGGING", 99, {}, 1),
+        ("DIGGING", 100, {}, 0),
+        ("DIGGING", 250, {}, 0),
+        ("BURIED", 7, {}, 0),
+        ("READY_FOR_DIG", 0, {}, 0),
+        ("DIGGING", 7, {"endDate": -1}, 0),
+    ],
+)
+def test_hunt_digs_a_pit_only_while_it_is_free(web, state, depth, extra, digs):
+    pit = {"state": state, "users": [{"user": "x", "depth": depth}], **extra}
+    site, page = hunt(web, pit_owners={"1.103.31"}, pit=pit)
+    sent = site.did("remoteMonsterPit")
+    assert len(sent) == digs == hunt_sum(page)["pit"]
+    assert {e["itemId"] for e in sent} <= {"MONSTER_PIT_1_INSTRUMENT_PACK_DEFAULT"}
+    assert f"Яма, выкопано {depth} м" in hunt_log(page, "Друг31")
+
+
+def test_hunt_counts_only_what_the_server_confirmed(web):
+    site, page = hunt(web, stubborn={"remoteNewYear"})
+    total = hunt_sum(page)
+    assert site.did("remoteNewYear") and total["tree"] == 0 and total["bad"] >= 1
+    assert "сервер не засчитал" in hunt_log(page, "Друг31")
+
+
+def test_hunt_journal_has_names_and_the_common_log_has_none(web):
+    _, page = hunt(web)
+    text = hunt_log(page, "Чудо")
+    assert "Чудо, персонаж, уровень 58" in text and "добыча: монеты" in text
+    assert "Копка, " in text and "Лопаты: осталось здесь " in text
+    common = " ".join(line["text"] for line in state(page)["log"])
+    assert "Посещено персонажей: 12 из 12" in common
+    assert "Друг31" not in common and "Чудо" not in common and "1.103." not in common
+
+
+def test_hunt_goes_once_a_day_and_does_not_share_the_date_with_guests(web):
+    site, page = hunt(web)
+    left = page.evaluate("JSON.parse(localStorage['autozf.state']).nextAt - Date.now()")
+    assert 23.9 * HOUR < left <= 24 * HOUR
+    keys = page.evaluate("Object.keys(localStorage).filter((k) => /walkAt|huntAt/.test(k))")
+    assert keys == ["autozf.huntAt.1.103.777"] or page.evaluate(
+        "localStorage['autozf.walkAt.1.103.777']"
+    ) in ("0", None)
+    seen = len(visited(site))
+    page.locator(".panel").get_by_role("button", name="Обойти сейчас").click()
+    wait_state(page, "s.cycles === 2 && s.nextAt")
+    assert len(visited(site)) == seen  # сегодня уже у всех были
+    assert "сегодня все персонажи и друзья уже обойдены" in skipped(page, "сегодня")
+
+
+def test_hunt_continues_with_those_not_visited_yet(web):
+    from autozf.memory import game_day
+
+    done = {u: {"n": "", "l": 0, "t": 0, "rows": []} for u in [*BOTS[:11], "1.103.31"]}
+    done["1.103.33"] = {"n": "", "l": 1, "t": 0, "rows": [], "part": True, "fail": 1}
+    log = {"autozf.hunt.1.103.777": {"day": game_day(), "at": 0, "by": done}}
+    site, page = hunt(web, (31, 32, 33), saved=log)
+    assert sorted(visited(site)) == ["1.103.32", "1.103.33", "[BOT]friend1"]
+    assert hunt_sum(page)["npc"] == 12 and hunt_sum(page)["mates"] == 3
+
+
+def test_hunt_names_a_farm_that_did_not_open(web):
+    site, page = hunt(web, (31, 32), silent={"1.103.31"})
+    assert hunt_sum(page)["bad"] == 1 and "1.103.32" in site.opened
+    assert "сервер не прислал ферму" in hunt_log(page, "Друг31")
+    left = page.evaluate("JSON.parse(localStorage['autozf.state']).nextAt - Date.now()")
+    assert left <= HOUR / 4  # за ним вернёмся скоро, а не завтра
+
+
+def test_priced_chest_is_not_opened_in_the_usual_game(web):
+    browser = web(with_items(*hunt_items()))
+    site = browser.site
+    site.friends, site.fest = [31], {"1.103.31": [site.obj(61, "PRICED", 30, 9)]}
+    page = browser.open()
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert "1.103.31" in site.opened and 61 not in [e.get("objId") for e in site.did("pick")]

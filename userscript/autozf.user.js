@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.24.0
+// @version      1.25.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.24.0';
+  const VERSION = '1.25.0';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -48,7 +48,7 @@
       ['speed', 'Скорость', 'Реалистичная: после каждого действия пауза на столько, сколько оно занимает в самой игре: дойти до места, поработать, открыть окно. «х2» вдвое быстрее. Скорость «Турбо» лежит в разделе «Опасное».', 'real', { options: { real: 'Реалистичная', x2: 'х2' } }],
     ]],
     ['Цель', [
-      ['goal', 'Цель', '', 'helper', { hidden: true, options: { helper: '', none: '', story: '', money: '', clear: '', crops: '', guests: '' } }],
+      ['goal', 'Цель', '', 'helper', { hidden: true, options: { helper: '', none: '', story: '', money: '', clear: '', crops: '', guests: '', treasure: '' } }],
       ['clearFirst', 'Что вырубать сначала', '', 'both', { hidden: true, options: { both: '', wood: '', stone: '' } }],
       ['clearPlots', 'Разрешить удаление грядок, в том числе с растениями', '', false, { hidden: true }],
       ['storyPlots', 'Разрешить убирать пустые грядки под постройки', '', false, { hidden: true }],
@@ -178,6 +178,7 @@
     clear: { title: 'Очистка острова', hint: 'Ставит со склада рабочих под выбранный режим, сначала пары, а ненужных отправляет домой, собирает их продукцию и убирает на склад. Собирает материалы и сразу открывает сундуки. Ничего не покупает.', must: ['workers', 'place'], may: ['bury', 'games', 'takeGifts', 'bonus'] },
     crops: { title: 'Растить урожай', hint: 'Собирает и сажает то, что вы выбрали. Урожай остаётся на складе. Подходит для «Супер-урожая»: включаете его вы сами, скрипт бонусы не тратит.', must: ['crops'], may: ['games', 'takeGifts', 'bonus'] },
     guests: { title: 'Ходить в гости', hint: 'Один раз обходит всех друзей от старшего уровня к младшему: оставляет бесплатные подарки в ивентовых постройках и собирает шишки с Чудо-ели. Обычные ёлки, которые стоят круглый год, не трогает. Записывает, кто стучал к вам, и показывает, кому из них достался ваш подарок. Идёт раз в 24 часа, ферму не трогает.', must: ['host', 'treats', 'visits'], may: [] },
+    treasure: { title: 'Ходить в гости и копать клады', hint: 'Раз в сутки обходит всех персонажей игры, потом всех друзей от старшего уровня к младшему. Копает клады бесплатными лопатами, забирает сундуки и мешки без сторожа, кладёт бесплатные пряники под обычные ёлки, поливает деревья и бесплатно помогает копать ямы. Ничего не покупает и не тратит, ферму не трогает.', must: ['visits', 'digs', 'boxes', 'treats', 'fertilize'], may: [] },
   };
   // «Подробнее» под целью: [заголовок, что именно]. Правишь поведение цели — поправь и здесь.
   const OFTEN = 'Круг начинается, как только что-то созрело или рабочий вернулся: не чаще раза в минуту и не реже раза в 15 минут.';
@@ -205,6 +206,11 @@
       ['На что тратит', ['Ни на что: только бесплатные подарки. Сервер принимает до 100 каждого вида в день и до 300 сборов с Чудо-ели. Счёт обнуляется в 00:00 по Москве.']],
       ['Чего не делает', ['Ферму не трогает: урожай ждёт вас.', 'Обычные ёлки, сундуки, клады и деревья у друзей не трогает.']],
       ['Как часто', ['Раз в 24 часа, считая от начала обхода. Раньше пойдёт по кнопке «Обойти сейчас».', 'Если часть ферм не открылась или вы сами открыли игру, доделает обход в тот же день.']]],
+    treasure: [['По шагам', ['Узнаёт у сервера, сколько сегодня осталось лопат, пряников и поливок.', 'Обходит 12 персонажей игры: Чудо, Юдо, Васю, Зомбину и остальных соседей.', 'Обходит всех друзей от старшего уровня к младшему, каждого один раз.', 'На каждой ферме забирает сундуки и мешки, которые игра разрешает брать гостю, и копает клады там, где добыча лучше.', 'Кладёт по бесплатному прянику под каждую обычную ёлку, поливает дерево, бесплатно копает яму, если она ещё не глубже 100 метров.', 'После каждых 40 подарков и поливок сверяется с сервером: засчитано ли.']],
+      ['Лимиты', ['Лопаты: 5 у одного игрока и 100 в день на всех вместе, персонажи входят в эти 100. Их хватает на 12 персонажей и ещё примерно на 8 друзей.', 'Пряники под обычные ёлки: 150 в день. Полив: 20 в день, у каждого друга один раз. Ямы: один раз у каждого, до 100 в день.', 'Кончилось что-то одно, остальное продолжает. Счёт обнуляется в 00:00 по Москве.']],
+      ['На что тратит', ['Ни на что: ни монет, ни зомбаксов. Супер-лопаты со склада тоже не трогает.']],
+      ['Чего не делает', ['Не берёт то, что охраняет сторож, что открывает только хозяин и что открывается за плату.', 'Не раздаёт подарки в ивентовые постройки и не ходит в ответ на ТУК-ТУК: для этого есть «Ходить в гости».', 'Ферму не трогает: урожай ждёт вас.']],
+      ['Как часто', ['Раз в 24 часа, считая от начала обхода. Раньше пойдёт по кнопке «Обойти сейчас».', 'Если обход прервали, доделает его в тот же день, начиная с тех, у кого ещё не был.']]],
   };
   const goal = () => settings.goal;
   const ordinary = () => goal() === 'none' || !!GOALS[goal()].usual; // ферма живёт по обычным правилам
@@ -212,6 +218,7 @@
   const sowWish = () => (['none', 'helper'].includes(goal()) ? settings.sow : 'auto'); // в остальных целях выбор за скриптом
   const on = (name) => { if (mask) return mask(name); const g = GOALS[goal()]; return goal() === 'none' ? settings[name] : g.must.includes(name) || (g.usual ? !g.off.includes(name) : g.may.includes(name)) && settings[name]; };
   const touring = () => goal() === 'guests' && !mask; // идёт сценарий «Ходить в гости», а не отдельная кнопка
+  const hunting = () => goal() === 'treasure' && !mask; // «Ходить в гости и копать клады»
   const order = () => (goal() === 'guests' ? 'level' : settings.order);
 
   // ---------------------------------------------------------------- время
@@ -342,6 +349,8 @@
     if (!ALLOWED.has(e.action)) return false;
     if (parcel) return ['gameState', 'getInfo'].includes(e.action) || (e.action === 'sendGift' && e.gift.user === parcel.uid && e.gift.count === 1 && parcel.ids.has(bare(e.gift.item)) && (S.collectionItems[bare(e.gift.item)] || 0) > 0);
     const i = IT[bare(e.itemId || '')];
+    if (hunting() && (!HUNT_ONLY.has(e.action) || (e.action === 'remoteDig' && !((digsLeft(huntAt) || {}).now > 0)))) return false; // в этой цели только бесплатные действия гостя, лопаты только бесплатные
+    if (e.action === 'remoteMonsterPit') return isFree(i);
     if (e.action === 'buy') return !!i && i.buyCoins > 0 && !i.buyCash && !i.buyReal;
     if (e.action === 'remoteNewYear' || e.action === 'remoteTrickTreating' || e.action === 'remoteThanksgiving') return isFree(i);
     if (e.action === 'remoteExchange') return e.type === 'trader' && e.give.length > 0 && e.give.every((x) => spare(bare(x.item)) >= x.count);
@@ -429,7 +438,7 @@
     return out;
   }
   async function send(events) {
-    const r = await go({ type: 'EVT', events: events.map((e) => { if (e.action === 'remoteDig') sent.set(evId + 1, e); if (e.type === 'game') playedGame(e); return { ...e, id: ++evId }; }), time: now() });
+    const r = await go({ type: 'EVT', events: events.map((e) => { if (e.action === 'remoteDig' || hunting()) sent.set(evId + 1, e); if (e.type === 'game') playedGame(e); return { ...e, id: ++evId }; }), time: now() });
     for (const e of r.events || []) if (e && e.type === 'alert' && /^SERVER_[A-Z_]+$/.test(e.msg) && !/_(OK|BEGIN|SUCCESFULL|TREASURE_FOUND)$/.test(e.msg)) { // только код: текста игроков в нём нет
       refusals[e.msg] = (refusals[e.msg] || 0) + 1;
       const key = e.msg + ' ← ' + [...new Set(events.map(deedName))].slice(0, 6).join(', ');
@@ -1606,7 +1615,7 @@
     return [{ type: 'item', action: 'remoteFertilizeFruitTree' }];
   }
   const guarded = (objects) => objects.some((o) => T(o) === 'guardGrave'); // сторож не даёт открыть ни одного сундука
-  const looseBox = (o) => T(o) === 'pickupBox' && isFree(IT[bare(o.item)]);
+  const looseBox = (o) => T(o) === 'pickupBox' && isFree(IT[bare(o.item)]) && !(IT[bare(o.item)].openingPrice || []).length; // openingPrice: открыть стоит зомбаксов
   function spareGifts() {
     const free = new Set(((IT.FREE_GIFTS || {}).freeGifts || []).filter((g) => !g.limit && !g.startDate && !g.endDate && !g.mission).map((g) => bare(g.item)));
     const done = new Set((S.allMissions || []).filter((q) => q.finished).map((q) => bare(q.item))), hold = reserve(), out = [];
@@ -2940,7 +2949,7 @@ const walk = guests().walk; // у кого не было мест или лим�
   // До пяти лучших мест на ферме по ожидаемой добыче: шансы из справочника сайта, поправленные своими копками.
   // Под грядками и рабочими тоже копают, но грядку хозяин может убрать, поэтому берём постройки, украшения, деревья, камни и рабочих из таблицы.
   const DIGGABLE = /^(building|favoritesBuilding|decoration|woodTree|stone|(wood|stone|cook|trader|digger|guard|team|support)Grave(Double)?(WithBrains)?)$/;
-  function digSpots(objects) {
+  function digSpots(objects, most = 5) {
     const want = digLater(), urgent = digUrgent(), lack = (sets) => (x, c) => (S.collectionItems[x] || 0) < (sets[c] || 0), m = (shared.mode || {}).name, w = m === 'coins' ? [10, 10, 75] : m === 'parts' ? [25, 50, 300] : [10, 12, 150], again = {}, memo = {}; // нужная вещь, монет за очко, вещь для открытого задания
     // Набор, до которого осталось четыре вещи, важнее того, где не хватает трёхсот: вещь стоит тем больше, чем меньше их осталось собрать.
     const near = Object.fromEntries(Object.entries(urgent).map(([c, n]) => { const left = ((IT[c] || {}).items || []).reduce((a, x) => a + Math.max(0, n - (S.collectionItems[bare(x)] || 0)), 0); return [c, left ? Math.min(5, 5 / left) : 0]; }));
@@ -2953,7 +2962,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     };
     const aims = (id) => Object.entries(digOdds(id)).some(([c, p]) => p > 0.02 && ((IT[c] || {}).items || []).some((x) => lack(urgent)(bare(x), c) || lack(want)(bare(x), c))); // есть за чем: сюда не жалко и супер-лопаты
     return objects.filter((x) => DIGGABLE.test(T(x) || '') && (!/Grave/.test(T(x)) || digOdds(bare(x.item)) !== oddsBook.usual))
-      .map((x) => { const id = bare(x.item), n = again[id] || 0; again[id] = n + 1; return { v: value(id) - n / 10, good: aims(id), id: x.id, x: x.x, y: x.y, item: id }; }).sort((a, b) => b.v - a.v).slice(0, 5);
+      .map((x) => { const id = bare(x.item), n = again[id] || 0; again[id] = n + 1; return { v: value(id) - n / 10, good: aims(id), id: x.id, x: x.x, y: x.y, item: id }; }).sort((a, b) => b.v - a.v).slice(0, most);
   }
   // Секретный клад: на копку в его месте сервер отвечает SERVER_TREASURE_FOUND. В одном месте копают 3–7 раз (справочник сайта), поэтому
   // копаем там же, пока он так отвечает. Бесплатных копок у друга пять: не хватило — берём супер-лопаты, нет их — вернёмся завтра.
@@ -2964,14 +2973,47 @@ const walk = guests().walk; // у кого не было мест или лим�
     return o ? { v: 1000, id: o.id, x: o.x, y: o.y, item: k.item, klad: k.n } : null;
   }
   const rememberKlad = (u, k) => { const all = klads(); if (k) all[u] = k; else delete all[u]; keep('klads', all); };
+  // Копает на открытой ферме по списку мест, пока есть чем. left: { free, mine, spades } — бесплатные на день, у этого игрока и супер-лопаты,
+  // убывает на ходу. after(место, ответ) видит каждую копку. Возвращает ответы сервера и код отказа, если был.
+  async function digHere(u, here, left, today, after = async () => {}) {
+    const first = here.filter((s) => s.klad != null), queue = [...first, ...route(here.filter((s) => s.klad == null))], rep = [];
+    let hot = null, done = 0, refused = '';
+    while (alive()) {
+      const s = hot ? hot.s : queue.shift();
+      if (!s) break;
+      if (left.free > 0 && left.mine > 0) { left.free--; left.mine--; } else if (left.spades > 0 && (hot || s.good || s.klad != null)) left.spades--; else break;
+      today.digs++; saveGuests();
+      const got = await act([item('remoteDig', { objId: s.id, x: s.x, y: s.y })]);
+      rep.push(...got);
+      await after(s, got);
+      const n = (hot ? hot.n : s.klad || 0) + 1, there = got.some((e) => e.type === 'alert' && e.msg === 'SERVER_TREASURE_FOUND');
+      refused = (got.find((e) => e.type === 'alert' && /_(NO_TRIES|AWAY|ALL_DIGGED)$/.test(e.msg)) || {}).msg || '';
+      if (refused) break;
+      if (there && !hot && !s.klad) say('нашёл секретный клад: ' + nm(s.item) + ', копаю там же');
+      hot = there && n < KLAD_DIGS ? { s, n } : null;
+      if (!there && (s.klad || n > 1)) done++;
+      rememberKlad(u, hot && { id: s.id, item: s.item, n, at: ((klads()[u] || {}).id === s.id && klads()[u].at) || Date.now() });
+    }
+    if (hot) say('секретный клад не докопан, на сегодня копки у этого друга кончились: вернусь завтра');
+    if (done) say('секретный клад закончился');
+    for (const e of rep) {
+      const dug = sent.get(e.id);
+      if (!dug || dug.action !== 'remoteDig' || e.type !== 'pickup') continue;
+      const it = (here.find((s) => s.id === dug.objId) || {}).item || '?', st = (digStats[it] = digStats[it] || { tries: 0, coins: 0, xp: 0, items: {} });
+      st.tries++;
+      for (const p of e.pickups || []) if (p.type === 'coins' || p.type === 'xp') st[p.type] += p.count || 1; else { const k = bare(p.item || p.id || p.type); st.items[k] = (st.items[k] || 0) + (p.count || 1); }
+    }
+    keep('digs', digStats);
+    return { rep, refused };
+  }
   // Копок в день всего 100, а друзей больше двадцати: сначала смотрим все фермы, потом копаем
   // там, где ожидаемая добыча лучшая. Супер-лопаты идут только туда, где может выпасть нужное, и на найденный клад.
   async function digBest(today) {
     const all = Object.entries(today.plan).flatMap(([u, l]) => l.map((s) => ({ ...s, u }))).sort((a, b) => b.v - a.v);
     // Остаток бесплатных копок знает сервер: 100 в день и 5 у друга, копки руками и супер-лопатами мы сами верно не посчитаем.
     const used = Object.fromEntries((S.remoteTreasure || []).map((x) => [x.user, 5 - x.count])), own = (u) => Math.max(0, 5 - (used[u] || 0));
-    let free = S.remoteTreasure ? Math.max(0, Math.min(100, 100 - Object.values(used).reduce((n, x) => n + x, 0))) : Math.max(0, 100 - today.digs), spades = !on('shovels') ? 0 : (S.storageItems.find((x) => x.item === '@SHOVEL_EXTRA') || {}).count || 0;
-    const byUser = {}, pick = [], room = { free, spades };
+    const left = { mine: 0, free: S.remoteTreasure ? Math.max(0, Math.min(100, 100 - Object.values(used).reduce((n, x) => n + x, 0))) : Math.max(0, 100 - today.digs), spades: !on('shovels') ? 0 : (S.storageItems.find((x) => x.item === '@SHOVEL_EXTRA') || {}).count || 0 };
+    const byUser = {}, pick = [], room = { ...left };
     for (const s of all) {
       const list = (byUser[s.u] || []).length;
       if (room.free > 0 && list < own(s.u)) room.free--; else if (room.spades > 0 && (s.good || s.klad != null)) room.spades--; else continue;
@@ -2986,32 +3028,8 @@ const walk = guests().walk; // у кого не было мест или лим�
       delete today.plan[u];
       saveGuests();
       if (!here.length) continue;
-      const first = here.filter((s) => s.klad != null), queue = [...first, ...route(here.filter((s) => s.klad == null))], rep = [];
-      let mine = own(u), hot = null, done = 0;
-      while (alive()) {
-        const s = hot ? hot.s : queue.shift();
-        if (!s) break;
-        if (free > 0 && mine > 0) { free--; mine--; } else if (spades > 0 && (hot || s.good || s.klad != null)) spades--; else break;
-        today.digs++; saveGuests();
-        const got = await act([item('remoteDig', { objId: s.id, x: s.x, y: s.y })]);
-        rep.push(...got);
-        const n = (hot ? hot.n : s.klad || 0) + 1, there = got.some((e) => e.type === 'alert' && e.msg === 'SERVER_TREASURE_FOUND'), refused = got.some((e) => e.type === 'alert' && /_(NO_TRIES|AWAY|ALL_DIGGED)$/.test(e.msg));
-        if (refused) break;
-        if (there && !hot && !s.klad) say('нашёл секретный клад: ' + nm(s.item) + ', копаю там же');
-        hot = there && n < KLAD_DIGS ? { s, n } : null;
-        if (!there && (s.klad || n > 1)) done++;
-        rememberKlad(u, hot && { id: s.id, item: s.item, n, at: ((klads()[u] || {}).id === s.id && klads()[u].at) || Date.now() });
-      }
-      if (hot) say('секретный клад не докопан, на сегодня копки у этого друга кончились: вернусь завтра');
-      if (done) say('секретный клад закончился');
-      for (const e of rep) {
-        const dug = sent.get(e.id);
-        if (!dug || dug.action !== 'remoteDig' || e.type !== 'pickup') continue;
-        const it = (here.find((s) => s.id === dug.objId) || {}).item || '?', st = (digStats[it] = digStats[it] || { tries: 0, coins: 0, xp: 0, items: {} });
-        st.tries++;
-        for (const p of e.pickups || []) if (p.type === 'coins' || p.type === 'xp') st[p.type] += p.count || 1; else { const k = bare(p.item || p.id || p.type); st.items[k] = (st.items[k] || 0) + (p.count || 1); }
-      }
-      keep('digs', digStats);
+      left.mine = own(u);
+      const { rep } = await digHere(u, here, left, today);
       sent.clear();
       await take(rep);
     }
@@ -3074,6 +3092,234 @@ const walk = guests().walk; // у кого не было мест или лим�
     return seen + today.digs - start;
   }
 
+  // ---------------------------------------------------------------- цель «Ходить в гости и копать клады»
+
+  // Один визит к каждому: сначала персонажи, потом друзья от старшего уровня к младшему. Только бесплатные действия гостя; сомнительное
+  // пропускаем и пишем причину. Правила и откуда они известны: docs/client.md, «Цель «Ходить в гости и копать клады»».
+  const HUNT_ONLY = new Set(['gameState', 'getInfo', 'pick', 'remoteDig', 'remoteNewYear', 'remoteFertilizeFruitTree', 'remoteMonsterPit']);
+  const DIGS = { each: 5, day: 100 }; // class_147: const_394 и const_395
+  const isNpc = (u) => /\.b\d+$/.test(u) || u.startsWith('[BOT]');
+  const npcs = () => [...Array.from({ length: 10 }, (_, i) => user.split('.').slice(0, 2).join('.') + '.b' + (i + 1)), ...((IT.FAKE_USERS || {}).fakeUsers || []).map(bare)]; // десять соседей сервера и двое из справочника: Чудо и Юдо
+  let huntAt = ''; // чья ферма открыта
+  // Остаток бесплатных лопат по счёту сервера. null: сервер счёта не прислал, тогда не копаем.
+  function digsLeft(u) {
+    if (!S || !Array.isArray(S.remoteTreasure)) return null;
+    const at = S.remoteTreasure.find((x) => x.user === u), day = Math.max(0, Math.min(DIGS.day, DIGS.day - S.remoteTreasure.reduce((n, x) => n + DIGS.each - x.count, 0))), own = Math.max(0, at ? at.count : DIGS.each);
+    return { day, own, now: Math.min(day, own) };
+  }
+  function countDig(u, by) { // то же, что ведёт клиент: до следующей сверки с сервером
+    let at = S.remoteTreasure.find((x) => x.user === u);
+    if (!at) S.remoteTreasure.push((at = { user: u, count: DIGS.each }));
+    at.count += by;
+  }
+  const huntMax = { tree: () => Math.min(LIMIT.tree, (IT.newYear || {}).dayLimit || LIMIT.tree), pit: () => Math.min(LIMIT.kind, (IT.monsterPitDay || {}).dayLimit || LIMIT.kind) };
+  const huntRoom = (kind) => Math.min(quota(kind), huntMax[kind]() - givenOf(kind) - (spent[kind] || 0));
+  const huntDry = (kind) => whyNot(kind) || 'дневной лимит исчерпан, сервер засчитал ' + givenOf(kind) + ' из ' + huntMax[kind]();
+
+  // Журнал обхода: { day, at, by: { игрок: { n: имя, l: уровень, t, rows, part, err, fail } } }. Там имена, поэтому только в этом браузере.
+  let huntMemo = null;
+  function huntLog() {
+    if (!huntMemo || huntMemo.user !== user) huntMemo = { by: {}, ...store.get('hunt.' + user, {}), user };
+    if (huntMemo.day !== mskDay()) huntMemo = { user, day: mskDay(), at: 0, by: {} };
+    return huntMemo;
+  }
+  function saveHunt(log, all) {
+    const list = Object.entries(log.by), rows = list.flatMap(([, e]) => e.rows), n = (k, ...res) => rows.reduce((a, r) => a + (r.k === k && res.includes(r.res) ? r.n || 1 : 0), 0), left = digsLeft('');
+    log.at = Date.now(); keep('hunt', log);
+    const old = store.get('huntSum.' + user, {}), sum = {
+      day: log.day, at: log.at, npc: list.filter(([u, e]) => isNpc(u) && !e.err).length, mates: list.filter(([u, e]) => !isNpc(u) && !e.err).length,
+      npcAll: all ? all.filter(isNpc).length : old.npcAll, matesAll: all ? all.filter((u) => !isNpc(u)).length : old.matesAll,
+      used: left && DIGS.day - left.day, left: left && left.day, klads: n('dig', 'ok'), chest: n('chest', 'ok'), bag: n('bag', 'ok'), other: n('other', 'ok'), tree: n('tree', 'ok'), water: n('water', 'ok'), pit: n('pit', 'ok'),
+      guard: n('chest', 'guard') + n('bag', 'guard') + n('other', 'guard'), bad: rows.filter((r) => r.res === 'no').length + list.filter(([, e]) => e.err).length,
+      lim: { tree: [givenOf('tree'), huntMax.tree()], water: [watered().length, WATER] },
+    };
+    keep('huntSum', sum);
+    publish();
+    return sum;
+  }
+  const huntWants = (log, u) => { const e = log.by[u]; return !e || ((!!e.err || !!e.part) && (e.fail || 0) < (u.startsWith('[BOT]') ? 1 : 3)); };
+
+  // Может ли гость открыть этот ящик: те же условия, что в клиенте (class_147, pickupBox). Пусто — может.
+  function boxWhy(it) {
+    if (it.openOnlyByOwner) return 'открывает только хозяин';
+    if ((it.openingPrice || []).length) return 'открывается за плату';
+    if ((it.openRequirements || []).length) return 'для открытия есть особое условие';
+    return +it.openDate > Date.now() ? 'откроется ' + date(+it.openDate) : '';
+  }
+  // Что сделать на этой ферме, кроме копки: события и строки журнала к ним.
+  // res: sent — отправлено, ok — сервер подтвердил, no — не подтвердил, gone — забрал другой, guard — под охраной, skip — нельзя.
+  function huntPlan(u, objects) {
+    const rows = [], ev = [], rowOf = new Map(), picks = [], guard = guarded(objects);
+    const put = (k, at, res, why, extra) => { const same = res !== 'sent' && rows.find((r) => r.k === k && r.at === at && r.res === res && r.why === why); if (same) { same.n = (same.n || 1) + 1; return same; } const r = { k, at, res, ...(why ? { why } : {}), ...extra }; rows.push(r); return r; };
+    const send1 = (e, k, at, extra) => { rowOf.set(e, put(k, at, 'sent', '', extra)); ev.push(e); };
+    for (const o of objects) {
+      const t = T(o) || '', it = IT[bare(o.item)] || {};
+      if (t === 'pickupBox' || t === 'flyingPickupBox') {
+        const why = boxWhy(it), k = /ящик|сундук/i.test(it.name || '') ? 'chest' : 'other';
+        if (why) put(k, nm(o.item), 'skip', why); else if (guard) put(k, nm(o.item), 'guard'); else picks.push({ o, k, n: 1 });
+      } else if (/^diggerGrave/.test(t)) { // Рыбак и Звездочёт устроены так же, но это не кладоискатели
+        const n = Array.isArray(o.materials) ? o.materials.length : o.materials || 0, k = it.subType ? 'other' : 'bag';
+        if (n) { if (guard) for (let i = 0; i < n; i++) put(k, nm(o.item), 'guard'); else picks.push({ o, k, n }); }
+      }
+    }
+    const by = new Map(picks.map((p) => [p.o.id, p]));
+    for (const o of route(picks.map((p) => p.o))) { const p = by.get(o.id); for (let i = 0; i < p.n; i++) send1(item('pick', { objId: o.id }), p.k, nm(o.item)); }
+    let pit = false;
+    for (const o of objects) {
+      const it = IT[bare(o.item)] || {}, ids = (o.users || []).map((q) => q.id);
+      if (it.type === 'newYearTree') {
+        const pack = treePack(it), at = nm(o.item);
+        if (!pack) put('tree', at, 'skip', 'бесплатного пряника для неё нет');
+        else if (gave(u, 'tree', o.id)) put('tree', at, 'skip', 'сегодня пряник уже положен');
+        else if (ids.includes(user)) put('tree', at, 'skip', 'прежний пряник ещё не забрали');
+        else if (ids.length >= (it.placesCount || 0)) put('tree', at, 'skip', 'под ёлкой нет свободных мест');
+        else if (huntRoom('tree') <= 0) put('tree', at, 'skip', huntDry('tree'));
+        else { spent.tree = (spent.tree || 0) + 1; send1(item('remoteNewYear', { objId: o.id, itemId: pack }), 'tree', at, { id: o.id }); }
+      } else if (it.type === 'monsterPit' && !pit) {
+        const deep = (o.users || []).reduce((a, q) => a + (q.depth || 0), 0), tier = (it.instruments || [])[0] || {}, m = { m: deep };
+        pit = true;
+        if (o.state !== 'DIGGING' || (o.endDate && o.endDate <= now())) put('pit', nm(o.item), 'skip', 'сейчас не копают', m);
+        else if (!(tier.depth > 0) || !isFree(IT[PIT]) || (tier.instruments && !tier.instruments.map(bare).includes(PIT))) put('pit', nm(o.item), 'skip', 'не удалось определить, бесплатна ли копка', m);
+        else if (!openPit(o, it)) put('pit', nm(o.item), 'skip', 'бесплатно копают до ' + tier.depth + ' м, дальше платно', m);
+        else if (gave(u, 'pit')) put('pit', nm(o.item), 'skip', 'сегодня здесь уже копал', m);
+        else if (huntRoom('pit') <= 0) put('pit', nm(o.item), 'skip', huntDry('pit'), m);
+        else { spent.pit = (spent.pit || 0) + 1; send1(item('remoteMonsterPit', { objId: o.id, itemId: PIT }), 'pit', nm(o.item), m); }
+      }
+    }
+    if (objects.some((o) => T(o) === 'fruitTree')) {
+      const had = watered().some((e) => e.user === u), full = watered().length >= WATER, [e] = isNpc(u) ? [] : water(u, objects);
+      if (e) send1(e, 'water', 'Плодовые деревья');
+      else put('water', 'Плодовые деревья', 'skip', isNpc(u) ? 'у персонажей не поливают' : had ? 'сегодня здесь уже поливал' : full ? 'дневной лимит исчерпан, сервер засчитал ' + watered().length + ' из ' + WATER : 'нет дерева, которому нужен полив');
+    }
+    return { ev, rows, rowOf, put };
+  }
+  const lootText = (list) => { const sum = new Map(); for (const p of list) { const k = p.type === 'coins' ? 'монеты' : p.type === 'xp' ? 'опыт' : p.type === 'shovel' ? 'лопата' : nm(p.item || p.id || p.type); sum.set(k, (sum.get(k) || 0) + (p.count || 1)); } return [...sum].map(([k, n]) => k + ' ' + n).join(', '); };
+  // Ответ на сундук сервер присылает двумя записями: сначала номер события, следом без номера добыча или отказ.
+  function huntReplies(got, rowOf) {
+    let row = null;
+    for (const x of got) {
+      if (!x) continue;
+      if (x.id !== undefined && sent.has(x.id)) row = rowOf.get(sent.get(x.id)) || null;
+      if (!row) continue;
+      if (x.type === 'alert' && typeof x.msg === 'string') row.srv = /^SERVER_[A-Z_]+$/.test(x.msg) ? x.msg : 'неизвестный';
+      if (x.type === 'pickup' && x.action === 'add') row.got = lootText(x.pickups || []);
+    }
+    const went = new Set(sent.values());
+    for (const [e, r] of rowOf) {
+      if (!went.has(e)) { r.res = 'skip'; r.why = 'не успел: обход остановили'; continue; }
+      if (r.res !== 'sent') continue;
+      if (e.action === 'remoteMonsterPit' && r.srv === 'SERVER_MONSTER_PIT_DIG_OK') r.res = 'ok';
+      if (e.action !== 'pick') continue;
+      if (r.srv === 'SERVER_PICKUPBOX_STOLEN') { r.res = 'gone'; r.why = 'уже забрал другой игрок'; } else if (r.srv === 'SERVER_PICKUPBOX_GUARDED') r.res = 'guard';
+      else if (r.srv || !r.got) { r.res = 'no'; r.why = r.srv ? 'сервер отказал' : 'сервер не прислал добычу'; } else r.res = 'ok';
+    }
+  }
+  async function huntDigs(u, v, put) {
+    const why = (text) => { put('dig', 'Клады', 'skip', text); return ''; }, left = digsLeft(u);
+    if (!left) return why('сервер не сообщил, сколько осталось лопат');
+    if (left.day <= 0) return why('дневной лимит лопат исчерпан: ' + DIGS.day + ' из ' + DIGS.day);
+    if (left.own <= 0) return why('бесплатные лопаты у этого игрока на сегодня кончились');
+    if (v.isAway) return why('сервер сообщил, что хозяин давно не заходил: копать у него нельзя');
+    if (v.haveTreasure !== true) return why(v.haveTreasure === false ? 'сервер сообщил, что кладов у него сегодня больше нет' : 'сервер не сообщил, есть ли здесь клады');
+    const o = v.gameObjects, old = kladFor(u, o), spots = [...(old ? [old] : []), ...digSpots(o, 9).filter((s) => !old || s.id !== old.id)];
+    if (!old && klads()[u]) rememberKlad(u, null);
+    if (!spots.length) return why('на ферме нет подходящих мест');
+    const budget = { free: left.day, mine: left.own, spades: 0 }; // супер-лопаты в этой цели не тратим
+    const { rep, refused } = await digHere(u, spots, budget, guests(), async (s, got) => {
+      const bad = (got.find((e) => e.type === 'alert' && e.msg !== 'SERVER_TREASURE_FOUND') || {}).msg, loot = got.filter((e) => e.type === 'pickup' && e.action === 'add').flatMap((e) => e.pickups || []), found = got.some((e) => e.type === 'alert' && e.msg === 'SERVER_TREASURE_FOUND');
+      const ok = !bad && (found || loot.length > 0);
+      if (!bad) countDig(u, -1);
+      put('dig', nm(s.item), ok ? 'ok' : 'no', ok ? '' : bad ? 'сервер отказал' : 'сервер не прислал добычу', { ...(loot.length ? { got: lootText(loot) } : {}), ...(bad ? { srv: String(bad).slice(0, 60) } : {}), ...(found ? { klad: 1 } : {}) });
+      if (bad) budget.mine = 0; // что бы ни ответил сервер, у этого игрока больше не копаем
+      else if (loot.some((p) => p.type === 'shovel')) { await take(got); got.forEach((e) => taken.add(e)); countDig(u, 1); budget.mine++; budget.free++; } // в кладе нашлась лопата: игра даёт ещё одну копку здесь же
+    });
+    await take(rep);
+    const rest = digsLeft(u);
+    put('left', 'Лопаты', 'info', 'осталось здесь ' + rest.own + ', всего на сегодня ' + rest.day);
+    return refused;
+  }
+  // Пряники, полив и ямы засчитаны, только если сервер внёс их в своё состояние. S должно быть свежим.
+  function huntSettle(log) {
+    const day = (t) => new Date(t + 3 * 3600e3).toISOString().slice(0, 10);
+    for (const [u, e] of Object.entries(log.by)) for (const r of e.rows) {
+      if (r.res !== 'sent') continue;
+      const there = r.k === 'tree' ? gave(u, 'tree', r.id) : r.k === 'water' ? watered().some((x) => x.user === u) : r.k === 'pit' && gave(u, 'pit');
+      if (there) r.res = 'ok';
+      else if (day(e.t) !== mskDay()) { r.res = 'skip'; r.why = 'сутки сменились раньше, чем удалось проверить'; } else { r.res = 'no'; r.why = r.k === 'tree' || r.k === 'water' || r.k === 'pit' ? 'сервер не засчитал' : 'связь оборвалась, ответа нет'; }
+    }
+  }
+  async function huntWalk() {
+    if (!on('visits')) return 0;
+    const log = huntLog(), prefix = user.split('.').slice(0, 2).join('.') + '.', people = npcs(), mates = (await friendIds()).map((id) => prefix + id), level = await levelOf(mates);
+    mates.sort((a, b) => level(b) - level(a));
+    const cards1 = await cards(people.filter((u) => !u.startsWith('[BOT]'))), name = (u) => (isNpc(u) ? (cards1.get(u) || {}).name || (IT[u] || {}).name || 'Сосед ' + u.split('.').pop() : levels.names.get(u) || '');
+    huntSettle(log); // прошлый обход могли прервать до ответа сервера
+    const all = [...people, ...mates], todo = all.filter((u) => huntWants(log, u)), gold = () => (S.storageItems.find((x) => x.item === '@SHOVEL_EXTRA') || {}).count || 0;
+    let seen = 0, wait = 0, extra = gold(), stopDig = '', surprises = 0;
+    const check = async () => { // сверка с сервером
+      wait = 0;
+      await goTo(user); await restart();
+      huntSettle(log);
+      if (gold() < extra) { stopDig = 'на складе убавились супер-лопаты'; say('супер-лопат на складе стало меньше, хотя скрипт их не тратит: копать прекращаю', true); }
+      extra = gold();
+      saveHunt(log, all);
+    };
+    saveHunt(log, all);
+    try {
+      for (const u of todo) {
+        if (!alive() || !hunting()) break;
+        doing('Обходит ' + (isNpc(u) ? 'персонажей' : 'друзей') + ' и копает клады: ' + ++seen + ' из ' + todo.length);
+        const old = log.by[u] || {}, e = { n: name(u), l: isNpc(u) ? (IT[u] || {}).level || 0 : level(u), t: Date.now(), rows: old.rows || [] };
+        const lost = (why) => { log.by[u] = { ...e, err: why, fail: (old.fail || 0) + 1 }; };
+        sent.clear(); huntAt = u;
+        let v;
+        try { v = (await goTo(u)).find((x) => x.type === 'gameState' && x.gameObjects); } catch (x) { lost('ошибка запроса: ' + x.message); throw x; }
+        if (!v) { lost('сервер не прислал ферму'); continue; }
+        if (v.location && v.location.id !== 'main') { lost('открылся не домашний остров'); continue; }
+        const { ev, rows, rowOf, put } = huntPlan(u, v.gameObjects);
+        log.by[u] = { ...e, rows: (e.rows = [...e.rows, ...rows]), part: true, fail: (old.fail || 0) + 1 }; // part: визит не закончен
+        const note = (k, at, res, why, more) => e.rows.push({ k, at, res, ...(why ? { why } : {}), ...more });
+        sent.clear();
+        if (ev.length) { const got = await act(ev); huntReplies(got, rowOf); await take(got); wait += ev.filter((x) => x.action !== 'pick').length; }
+        sent.clear();
+        let refused = '';
+        if (alive() && hunting()) { if (stopDig) note('dig', 'Клады', 'skip', 'копка остановлена: ' + stopDig); else refused = await huntDigs(u, v, note); }
+        sent.clear();
+        if (alive() && hunting()) { delete log.by[u].part; delete log.by[u].fail; }
+        if (refused === 'SERVER_REMOTE_TREASURE_NO_TRIES') { // счёт разошёлся с сервером: берём его счёт, а после третьего раза больше не пробуем
+          if (++surprises === 3) stopDig = 'сервер трижды ответил ' + refused;
+          await check();
+        } else if (wait >= 40) await check(); else if (seen % 10 === 0 || isNpc(u)) saveHunt(log, all);
+      }
+      await check();
+    } finally { huntAt = ''; saveHunt(log, all); }
+    walkLeft = !alive() || !hunting() || all.some((u) => huntWants(log, u));
+    huntNews(log, all, seen);
+    return seen;
+  }
+  function huntNews(log, all, seen) { // в общий журнал — без имён: он уходит в отчёты
+    if (!seen) { say('сегодня все персонажи и друзья уже обойдены'); return; }
+    const s = saveHunt(log, all), why = new Map();
+    say(huntText(s).replace(/\n/g, ' '));
+    for (const e of Object.values(log.by)) for (const t of new Set([...(e.err ? ['ферма не открылась: ' + e.err] : []), ...e.rows.filter((r) => (r.res === 'skip' || r.res === 'no') && r.why).map((r) => HUNT_KIND[r.k] + ': ' + r.why + (r.srv ? ' (' + r.srv + ')' : ''))])) why.set(t, (why.get(t) || 0) + 1);
+    if (why.size) say('пропущено: ' + [...why].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([t, n]) => t + ' (ферм: ' + n + ')').join('; '));
+  }
+  const HUNT_KIND = { dig: 'клады', chest: 'сундуки', bag: 'мешки кладоискателей', other: 'другие предметы', tree: 'пряники', water: 'полив', pit: 'яма', left: 'лопаты' };
+  function huntText(s) { // сводка под целью
+    if (!s) return 'Ещё не ходил.';
+    const of = (n, all) => num(n) + (all ? ' из ' + num(all) : '');
+    return [...(s.day === mskDay() ? [] : ['Обход за ' + s.day.split('-').reverse().slice(0, 2).join('.') + ', сегодня ещё не ходил.']), 'Посещено персонажей: ' + of(s.npc, s.npcAll) + ', друзей: ' + of(s.mates, s.matesAll) + '.',
+      s.left === null ? 'Лопаты: сервер не сообщил остаток, поэтому не копаю.' : 'Бесплатных лопат использовано: ' + s.used + ', осталось: ' + s.left + '. Выкопано кладов: ' + s.klads + '.',
+      'Собрано сундуков: ' + s.chest + ', мешков кладоискателей: ' + s.bag + ', других предметов: ' + s.other + '. Пропущено под охраной: ' + s.guard + '.',
+      'Пряников под ёлки: ' + s.tree + ' (за день ' + s.lim.tree.join(' из ') + '), поливок: ' + s.water + ' (за день ' + s.lim.water.join(' из ') + '), бесплатных копок в ямах: ' + s.pit + '.',
+      'Ошибок: ' + s.bad + '.'].join('\n');
+  }
+  function huntLines(e) { // один игрок в журнале обхода
+    const how = { ok: 'готово', sent: 'отправлено, ответа ещё нет', no: 'не вышло', gone: 'не досталось', guard: 'пропущено, охраняет сторож', skip: 'пропущено' };
+    const line = (r) => (r.res === 'info' ? '  ' + r.at + ': ' + r.why : '  ' + (r.k === 'dig' && r.res !== 'skip' ? 'Копка, ' : '') + r.at + (r.n > 1 ? ' × ' + r.n : '') + (r.m !== undefined ? ', выкопано ' + r.m + ' м' : '') + ': ' + how[r.res] + (r.why ? ', ' + r.why : '') + (r.klad ? ', секретный клад' : '') + (r.got ? ', добыча: ' + r.got : '') + (r.srv ? '; ответ ' + r.srv : ''));
+    return [(e.n || 'Игрок без имени') + (e.npc ? ', персонаж' : '') + (e.l ? ', уровень ' + e.l : '') + ', ' + new Date(e.t).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' }), ...(e.err ? ['  ' + e.err] : e.rows.length ? e.rows.map(line) : ['  делать нечего'])].join('\n');
+  }
+
   const nm = (id) => (IT[bare(id)] || {}).name || bare(id);
   // мусор: дешёвые украшения, которые не нужны заданиям и которые можно купить заново за монеты
   const junk = () => { const keepIds = later(); return G.filter((o) => { const it = IT[bare(o.item)] || {}; return it.type === 'decoration' && reachable(o) && it.sellCoins > 0 && it.sellCoins <= settings.junkPrice && !keepIds.has(it.id) && canBuy(it, Infinity); }); };
@@ -3120,7 +3366,8 @@ const walk = guests().walk; // у кого не было мест или лим�
   // «Ходить в гости»: обошли всех, кого можно, — следующий обход через сутки от начала этого. Срок переживает перезагрузку страницы.
   const DAY = 24 * 60 * MINUTE;
   let walkLeft = true, hurry = false; // walkLeft: обход не закончен; hurry: человек просит начать сейчас
-  const walkRest = () => (goal() === 'guests' ? Math.min(DAY, Math.max(0, store.get('walkAt.' + store.get('user', ''), 0) - Date.now())) : 0);
+  const WALKS = { guests: 'walkAt', treasure: 'huntAt' }; // цели, которые ходят раз в сутки, и где лежит срок следующего обхода
+  const walkRest = () => (WALKS[goal()] ? Math.min(DAY, Math.max(0, store.get(WALKS[goal()] + '.' + store.get('user', ''), 0) - Date.now())) : 0);
   async function full() { // полный круг; возвращает, сколько ждать следующего
     const began = Date.now();
     walkLeft = true;
@@ -3138,6 +3385,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     if (alive()) { doing('Раздаёт подарки'); await stage('gifts', wishGifts); }
     // «Ходить в гости»: один проход, только ивентовые постройки. Обычные ёлки в этой цели не нужны совсем.
     if (alive() && touring()) await stage('knocks', eventWalk);
+    else if (alive() && hunting()) await stage('digs', huntWalk);
     else {
       if (alive()) await stage('knocks', async () => { await patrol(); await helpTrees(); });
       if (alive()) await visits(); // только те, у кого сегодня ещё не были: новые друзья попадают сюда сразу
@@ -3149,8 +3397,8 @@ const walk = guests().walk; // у кого не было мест или лим�
     const t = now();
     const times = ripe() || idleCook() ? [t] : G.map((o) => o.jobFinishTime || o.jobEndTime).filter((x) => x > t), signed = (n) => (n >= 0 ? '+' : '−') + Math.abs(n).toLocaleString('ru');
     say('круг закончен: опыт ' + signed(S.experience - was.xp) + ', монеты ' + signed(S.gameMoney - was.coins));
-    const daily = touring() && !walkLeft, wait = daily ? Math.max(began + DAY - Date.now(), MINUTE) : Math.min(Math.max((times.length ? Math.min(...times) - t : 15 * MINUTE) + 5e3, MINUTE), 15 * MINUTE);
-    if (daily) { keep('walkAt', Date.now() + wait); say('следующий обход друзей через 24 часа после начала этого'); }
+    const daily = (touring() || hunting()) && !walkLeft, wait = daily ? Math.max(began + DAY - Date.now(), MINUTE) : Math.min(Math.max((times.length ? Math.min(...times) - t : 15 * MINUTE) + 5e3, MINUTE), 15 * MINUTE);
+    if (daily) { keep(WALKS[goal()], Date.now() + wait); say('следующий обход друзей через 24 часа после начала этого'); }
     stageMark(''); farmDetail(); roundDetail(Date.now() - began, wait);
     shareReport();
     return wait;
@@ -3418,7 +3666,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     if (siteWarning() || !permitted(start)) return;
     store.set('state', { ...EMPTY, log: (store.get('state', EMPTY).log || []) }); // новый сеанс: прирост считаем заново
     store.set('on', true);
-    store.set('walkAt.' + store.get('user', ''), 0); // «Запустить» — значит сейчас
+    for (const k of Object.values(WALKS)) store.set(k + '.' + store.get('user', ''), 0); // «Запустить» — значит сейчас
     if (location.pathname !== HOME) { store.set('opened', true); location.assign(HOME); return; } // работает со страницы «Об игре», панель там откроется сама
     if (!working()) shared = { ...EMPTY, ...store.get('state', {}) };
     react();
@@ -3828,16 +4076,16 @@ const walk = guests().walk; // у кого не было мест или лим�
     }
     views.push(() => {
       const g = goal(), me = who(), p = cropPlan(me), list = store.get('seeds.' + me, []), now1 = store.get('goalNow.' + me, {}), done = store.get('grown.' + me, {}), name = (id) => (list.find((x) => x.id === id) || {}).name || id;
-      pick.value = g; first.value = settings.clearFirst; plots.checked = settings.clearPlots; yards.checked = settings.storyPlots; story1.hidden = g !== 'story'; hint.textContent = GOALS[g].hint; drawAbout(g); now2.hidden = !(g === 'guests' && working() && wanted() && shared.nextAt && !shared.trouble); clear.hidden = g !== 'clear'; crops.hidden = g !== 'crops';
+      pick.value = g; first.value = settings.clearFirst; plots.checked = settings.clearPlots; yards.checked = settings.storyPlots; story1.hidden = g !== 'story'; hint.textContent = GOALS[g].hint; drawAbout(g); now2.hidden = !(WALKS[g] && working() && wanted() && shared.nextAt && !shared.trouble); clear.hidden = g !== 'clear'; crops.hidden = g !== 'crops';
       const mark = JSON.stringify([me, p, list]);
       if (mark !== drawn) { drawn = mark; drawPlan(p, list); }
       const fresh = now1.goal === g;
       status.textContent = g === 'clear' ? (!fresh ? '' : (settings.clearFirst === 'both' ? now1.wood || now1.stone : now1[settings.clearFirst]) ? 'Осталось: деревьев ' + now1.wood + ', камней ' + now1.stone + '. Рабочих ' + now1.workers + ', заняты ' + now1.busy + '.' + (now1.room && !settings.clearPlots ? ' ' + now1.room : '') : 'Готово: в этом режиме на открытой земле рубить больше нечего.')
         : g === 'crops' ? (!p.list.length ? 'Добавьте хотя бы одно растение, иначе сажать будет нечего.' : 'Посажено: ' + p.list.map((x) => name(x.id) + ' ' + num(done[x.id] || 0) + (p.mode === 'count' ? ' из ' + num(x.n) : '')).join(', ') + (p.mode === 'count' && done[p.then] && !p.list.some((x) => x.id === p.then) ? ', потом ' + name(p.then) + ' ' + num(done[p.then]) : '') + '.') + (fresh && now1.boost > Date.now() ? ' «Супер-урожай» действует до ' + new Date(now1.boost).toLocaleString('ru', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) + '.' : '')
-        : g === 'guests' ? walkText() : fresh && now1.story ? storyText(now1.story, g) : '';
+        : g === 'guests' ? walkText() : g === 'treasure' ? huntText(store.get('huntSum.' + me, null)) : fresh && now1.story ? storyText(now1.story, g) : '';
       status.hidden = !status.textContent;
     });
-    return h('div', { className: 'sow goal' }, h('label', {}, h('b', { textContent: 'Цель' }), pick), hint, more, clear, crops, status, now2, knockView('guests'), story1);
+    return h('div', { className: 'sow goal' }, h('label', {}, h('b', { textContent: 'Цель' }), pick), hint, more, clear, crops, status, now2, knockView('guests'), tourView('treasure'), story1);
   }
   function storyText(s, g) { // по строке на мысль
     return [...(s.now.length ? s.now.map((x, i) => (i ? 'Потом: ' : 'Сейчас: ') + x + '.') : ['Строить сейчас нечего.']),
@@ -4082,22 +4330,24 @@ const walk = guests().walk; // у кого не было мест или лим�
       + (r.lim ? '; по данным сервера перед попыткой ' + r.lim[0] + ' из ' + r.lim[1] : '') + (r.srv && r.res === 'ok' ? '; ответ ' + r.srv : '');
     return [(e.n || 'Игрок без имени') + ', уровень ' + e.l + ', ' + new Date(e.t).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' }), ...(e.err ? ['  ' + e.err] : e.rows.length ? e.rows.map(line) : ['  ивентовых построек нет'])].join('\n');
   }
-  function tourView() {
-    const find = h('input', { type: 'search', placeholder: 'Ник друга', ariaLabel: 'Найти друга в журнале обхода' }), list = h('div', { className: 'soft tour' }), copy = h('button', { type: 'button', className: 'second', textContent: 'Скопировать весь журнал' }), note = h('p', { className: 'soft', role: 'status' });
-    const el = h('details', {}, h('summary', { textContent: 'Журнал обхода по друзьям' }), find, list, copy, note);
-    const saved = () => store.get('tour.' + store.get('user', ''), {}), rows = () => { const t = saved(); return t.day === mskDay() ? Object.values(t.by).sort((a, b) => b.t - a.t) : []; };
+  function tourView(only) { // only: журнал цели «…копать клады», виден лишь при ней; без него — журнал «Ходить в гости»
+    const [book, sum, text] = only ? ['hunt.', 'huntSum.', huntLines] : ['tour.', 'tourSum.', tourText];
+    const find = h('input', { type: 'search', placeholder: 'Ник друга', ariaLabel: only ? 'Найти игрока в журнале кладов' : 'Найти друга в журнале обхода' }), list = h('div', { className: 'soft tour' }), copy = h('button', { type: 'button', className: 'second', textContent: 'Скопировать весь журнал' }), note = h('p', { className: 'soft', role: 'status' });
+    const el = h('details', {}, h('summary', { textContent: only ? 'Журнал кладов: что сделано у каждого' : 'Журнал обхода по друзьям' }), find, list, copy, note);
+    const saved = () => store.get(book + store.get('user', ''), {}), rows = () => { const t = saved(); return t.by && (only || t.day === mskDay()) ? Object.entries(t.by).map(([u, e]) => ({ ...e, npc: isNpc(u) })).sort((a, b) => b.t - a.t) : []; };
     let drawn = '';
     const show = () => {
+      el.hidden = !!only && goal() !== only;
       if (!el.open || el.closest('[hidden]')) return;
-      const at = (store.get('tourSum.' + store.get('user', ''), {}).at || 0) + find.value;
+      const at = (store.get(sum + store.get('user', ''), {}).at || 0) + find.value;
       if (at === drawn) return;
       drawn = at;
       const hit = rows().filter((e) => e.n.toLowerCase().includes(find.value.trim().toLowerCase()));
-      list.textContent = hit.slice(0, 40).map(tourText).join('\n') || 'Записей нет.';
+      list.textContent = hit.slice(0, 40).map(text).join('\n') || 'Записей нет.';
       note.textContent = hit.length > 40 ? 'Показаны последние 40 из ' + hit.length + '. Остальных найдите по нику или скопируйте весь журнал.' : '';
     };
     el.ontoggle = find.oninput = show;
-    copy.onclick = async () => { try { await navigator.clipboard.writeText(rows().map(tourText).join('\n')); note.textContent = 'Скопировано. В журнале ники друзей: не выкладывайте его в открытый доступ.'; } catch (x) { note.textContent = 'Браузер не дал скопировать.'; } };
+    copy.onclick = async () => { try { await navigator.clipboard.writeText(rows().map(text).join('\n')); note.textContent = 'Скопировано. В журнале ники друзей: не выкладывайте его в открытый доступ.'; } catch (x) { note.textContent = 'Браузер не дал скопировать.'; } };
     views.push(show);
     return el;
   }
