@@ -117,6 +117,9 @@ class FakeSite:
                 {"id": "1.103.8", "itemId": "PACK_PAID"}, {"id": "1.103.9", "itemId": "PACK_FREE"},
             ]),
         ]  # fmt: skip
+        # Ответы гостю, как у живого сервера 24.12.2026: номер события, потом добыча или отказ без номера
+        self.live, self.stolen, self.spent_farms, self.away = False, set(), set(), set()
+        self.finds, self.paid = [], []  # чьи клады прячут лопату; за что пришлось бы платить
         self.friends, self.rich, self.here = [20], set(), ME  # rich: у кого лучшие места для копки
         self.names = {"1.103.8": EVIL, "1.103.9": "Аня"}
 
@@ -247,6 +250,51 @@ class FakeSite:
         text = json.dumps(reply)
         return zlib.compress(f"{md5(text)}${text}".encode())
 
+    def visitor(self, event):
+        """Гость на чужой ферме. Пределы и отказы как в игре, платное записываем в paid."""
+        action, seen = event["action"], {"id": event["id"]}
+        no = lambda msg: {"type": "alert", "msg": msg}
+        loot = {"type": "pickup", "action": "add", "pickups": [{"type": "coins", "count": 7}]}
+        if action == "pick" and event.get("objId"):
+            thing = self.field.get(event["objId"])
+            assert thing, "забирает то, чего на ферме нет"
+            if self.here in self.guarded:
+                return [seen, no("SERVER_PICKUPBOX_GUARDED")]
+            if event["objId"] in self.stolen:
+                return [seen, no("SERVER_PICKUPBOX_STOLEN"), loot]
+            left = thing.get("materials", 1)
+            assert left > 0, "забирает больше мешков, чем есть"
+            thing["materials"] = left - 1
+            self.opened.add(self.here)
+            return [seen, loot]
+        if action == "remoteDig":
+            count = self.extra.get("remoteTreasure", [])
+            mine = next((x for x in count if x["user"] == self.here), None)
+            if (mine and mine["count"] <= 0) or sum(5 - x["count"] for x in count) >= 100:
+                self.paid.append(event)
+                return [seen | no("SERVER_REMOTE_TREASURE_NO_TRIES")]
+            if self.refusing.get("dig"):
+                return [seen | no(self.refusing["dig"])]
+            if not mine:
+                count.append(mine := {"user": self.here, "count": 5})
+            mine["count"] -= 1
+            place, more = self.klads.get(self.here, (None, 0))
+            if place == event["objId"] and more:
+                self.dug.append(self.here)
+                self.klads[self.here] = (place, more - 1)
+                return [seen | no("SERVER_TREASURE_FOUND"), seen | loot]
+            if self.here in self.finds:
+                self.finds.remove(self.here)
+                mine["count"] += 1
+                self.dug.append(self.here)
+                return [seen | loot | {"pickups": [{"type": "shovel", "remoteUser": self.here}]}]
+        if action == "remoteMonsterPit":
+            if sum(u["depth"] for u in self.pit.get("users", [])) >= 100:
+                self.paid.append(event)
+            self.pits.append({"user": self.here})
+            return [seen | no("SERVER_MONSTER_PIT_DIG_OK")]
+        return None
+
     def event(self, event):
         self.events.append(event)
         if self.isle != "main":
@@ -300,7 +348,14 @@ class FakeSite:
             if self.here in self.rich:
                 guest += [self.obj(n, "D_IDOL2", n, 9) for n in range(10, 15)]
             guest += self.fest.get(self.here, [])
-            return {"type": "gameState", "haveTreasure": True, "gameObjects": guest}
+            reply = {"type": "gameState", "haveTreasure": True, "gameObjects": guest}
+            if self.live:
+                reply |= {"haveTreasure": self.here not in self.spent_farms}
+                reply |= {"isAway": self.here in self.away, "location": {"id": "main"}}
+                self.field = {o["id"]: o for o in guest}
+            return reply
+        if self.live and self.here != ME and (answer := self.visitor(event)):
+            return answer
         if action == "remoteDig":
             self.dug.append(self.here)
             self.xp += 2
