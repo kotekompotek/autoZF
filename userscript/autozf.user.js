@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.25.0
+// @version      1.25.1
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.25.0';
+  const VERSION = '1.25.1';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -3129,7 +3129,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     const old = store.get('huntSum.' + user, {}), sum = {
       day: log.day, at: log.at, npc: list.filter(([u, e]) => isNpc(u) && !e.err).length, mates: list.filter(([u, e]) => !isNpc(u) && !e.err).length,
       npcAll: all ? all.filter(isNpc).length : old.npcAll, matesAll: all ? all.filter((u) => !isNpc(u)).length : old.matesAll,
-      used: left && DIGS.day - left.day, left: left && left.day, klads: n('dig', 'ok'), chest: n('chest', 'ok'), bag: n('bag', 'ok'), other: n('other', 'ok'), tree: n('tree', 'ok'), water: n('water', 'ok'), pit: n('pit', 'ok'),
+      used: left && DIGS.day - left.day, left: left && left.day, klads: n('dig', 'ok'), found: rows.filter((r) => r.k === 'dig' && /(^|, )лопата /.test(r.got || '')).length, chest: n('chest', 'ok'), bag: n('bag', 'ok'), other: n('other', 'ok'), tree: n('tree', 'ok'), water: n('water', 'ok'), pit: n('pit', 'ok'),
       guard: n('chest', 'guard') + n('bag', 'guard') + n('other', 'guard'), bad: rows.filter((r) => r.res === 'no').length + list.filter(([, e]) => e.err).length,
       lim: { tree: [givenOf('tree'), huntMax.tree()], water: [watered().length, WATER] },
     };
@@ -3309,7 +3309,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     if (!s) return 'Ещё не ходил.';
     const of = (n, all) => num(n) + (all ? ' из ' + num(all) : '');
     return [...(s.day === mskDay() ? [] : ['Обход за ' + s.day.split('-').reverse().slice(0, 2).join('.') + ', сегодня ещё не ходил.']), 'Посещено персонажей: ' + of(s.npc, s.npcAll) + ', друзей: ' + of(s.mates, s.matesAll) + '.',
-      s.left === null ? 'Лопаты: сервер не сообщил остаток, поэтому не копаю.' : 'Бесплатных лопат использовано: ' + s.used + ', осталось: ' + s.left + '. Выкопано кладов: ' + s.klads + '.',
+      s.left === null ? 'Лопаты: сервер не сообщил остаток, поэтому не копаю.' : 'Бесплатных лопат использовано: ' + s.used + ', осталось: ' + s.left + '. Выкопано кладов: ' + s.klads + '.' + (s.found ? ' Лопат нашлось в кладах: ' + s.found + ', каждая дала ещё одну копку.' : ''),
       'Собрано сундуков: ' + s.chest + ', мешков кладоискателей: ' + s.bag + ', других предметов: ' + s.other + '. Пропущено под охраной: ' + s.guard + '.',
       'Пряников под ёлки: ' + s.tree + ' (за день ' + s.lim.tree.join(' из ') + '), поливок: ' + s.water + ' (за день ' + s.lim.water.join(' из ') + '), бесплатных копок в ямах: ' + s.pit + '.',
       'Ошибок: ' + s.bad + '.'].join('\n');
