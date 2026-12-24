@@ -1430,7 +1430,7 @@
     const kept = {}; // это ждут задания
     for (const [id, n] of Object.entries(reserve(false, false))) if (st[id]) { kept[id] = Math.min(st[id], n); st[id] -= kept[id]; }
     if (zombie) for (const [id, n] of Object.entries(HUMAN_KEEP)) { const k = Math.min(n, st[id] || 0); if (k) { st[id] -= k; plan.hold[id] = k; } } // на Зомбиум
-    const seen = new Set(), merge = (u) => { for (const k of ['lack', 'crops', 'dishes', 'sets', 'hold']) for (const [id, n] of Object.entries(u[k])) plan[k][id] = (plan[k][id] || 0) + n; plan.crafts.push(...u.crafts); };
+    const seen = new Set(), merge = (u) => { for (const k of ['lack', 'crops', 'dishes', 'sets', 'hold']) for (const [id, n] of Object.entries(u[k])) plan[k][id] = (plan[k][id] || 0) + n; plan.crafts.push(...u.crafts.map((c) => ({ ...c, unit: u }))); };
     let first = '';
     const consider = (list) => { // взять в работу, пока строек меньше SITES; те, которым не хватает недобываемого, отложить
       for (const [id, to] of list) {
@@ -1535,7 +1535,7 @@
       }
       if (extra || w.id === 'COINS') craftSure.add(w.id + w.c.id);
     }
-    if (made) say('изготовил и продал: ' + (w.c.name || nm(w.id)) + ' (' + made + '), прибавилось ' + earned.toLocaleString('ru') + ' монет');
+    if (made) say((earned < 0 ? 'изготовил про запас, для построек и заданий: ' : 'изготовил и продал: ') + (w.c.name || nm(w.id)) + ' (' + made + '), ' + (earned < 0 ? 'потрачено ' : 'прибавилось ') + Math.abs(earned).toLocaleString('ru') + ' монет');
     return made;
   }
   function saleDish() { // { r, parts: [{ id, seed, count }], gain, into } или null; into: во что переделать готовое
@@ -1587,14 +1587,17 @@
     const ev = [], have = stock(), mine = {}, byPlan = {};
     if (story()) { // детали по плану раньше заданий: сначала то, из чего делают остальное
       const held = reserve(false, false);
+      const shares = new Map(); // что план отвёл каждой стройке: чужое, даже только что сделанное, она не берёт
       Object.assign(mine, storyPlan().hold);
-      for (const { id, n, way, quest } of storyPlan().crafts) {
+      for (const { id, n, way, quest, unit } of storyPlan().crafts) {
+        if (!shares.has(unit)) shares.set(unit, { ...unit.hold });
+        const own = shares.get(unit);
         if ((way.o.loc || 'main') !== place) continue; // мастерская на другом острове
         const need = { ...way.from }, coins = need.COINS || 0;
         delete need.COINS;
-        for (let left = n; left > 0 && coins <= budget && Object.entries(need).every(([i, k]) => (have[i] || 0) - (held[i] || 0) - (quest ? storyPlan().first[i] || 0 : 0) >= k); left -= way.n) {
-          for (const [i, k] of Object.entries(need)) { have[i] -= k; mine[i] = Math.max(0, (mine[i] || 0) - k); }
-          have[id] = (have[id] || 0) + way.n; mine[id] = (mine[id] || 0) + way.n; budget -= coins; if (quest) byPlan[id] = (byPlan[id] || 0) + way.n;
+        for (let left = n; left > 0 && coins <= budget && Object.entries(need).every(([i, k]) => (own[i] || 0) >= k && (have[i] || 0) - (held[i] || 0) - (quest ? storyPlan().first[i] || 0 : 0) >= k); left -= way.n) {
+          for (const [i, k] of Object.entries(need)) { have[i] -= k; own[i] -= k; mine[i] = Math.max(0, (mine[i] || 0) - k); }
+          have[id] = (have[id] || 0) + way.n; own[id] = (own[id] || 0) + way.n; mine[id] = (mine[id] || 0) + way.n; budget -= coins; if (quest) byPlan[id] = (byPlan[id] || 0) + way.n;
           ev.push(item('craft', { objId: way.o.id, itemId: way.c.id }));
         }
       }

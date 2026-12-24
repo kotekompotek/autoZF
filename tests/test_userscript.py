@@ -2550,6 +2550,17 @@ def test_story_saves_nothing_for_a_dish_it_cannot_cook(web, cherries, tree, buil
     assert len(site.did("upgrade")) == built
 
 
+def test_story_never_takes_parts_kept_for_an_earlier_building(web):
+    """Маяк ждёт три краски, есть одна и одну сделаем: проволока для дома эти две не забирает."""
+    crafts = [{"id": "1", "level": 0, "result": "@PAINT", "materials": [{"item": "@S_1", "count": 3}]},
+              {"id": "2", "level": 0, "result": "@WIRE", "materials": [{"item": "@PAINT", "count": 2}]}]  # fmt: skip
+    rows = [building(LIGHT, needs(PAINT=3), crafts=crafts), building(HOUSE, needs(WIRE=1)), thing("PAINT"), thing("WIRE")]  # fmt: skip
+    objects = [(LIGHT, {"level": 0}), (HOUSE, {"level": 0})]
+    site, _ = play_goal(web, "story", *rows, objects=objects, storage={"S_1": 3, "PAINT": 1})
+    assert [e["itemId"] for e in site.did("craft")] == ["1"]
+    assert site.storage["PAINT"] == 2
+
+
 def test_story_frees_a_wish_made_for_a_dish_it_cannot_cook(web):
     more, quest = doing(("cook", ["R_J"], 3))
     browser = web(with_items(building(HOUSE, needs(CR_44=5)), thing("R_J"), thing("CHERRY", gift=True), JAM, quest))  # fmt: skip
