@@ -146,15 +146,13 @@
   }
   function collectionPlan() { // сколько раз какую коллекцию можно обменять без потерь для заданий
     const cols = items.filter((i) => i.type === 'collection'), have = {}, plan = {};
-    for (const c of cols) have[c.id] = Math.min(...(c.items || [0]).map((x) => S.collectionItems[bare(x)] || 0));
+    for (const c of cols) have[c.id] = ['C_29', 'C_42', 'C_48', 'C_51'].includes(c.id) ? 0 : Math.min(...(c.items || [0]).map((x) => S.collectionItems[bare(x)] || 0));
     for (const q of activeMissions()) for (const t of needs().missions[bare(q.item)].tasks) {
       const d = (q.tasks || {})[t.id] || {};
       let left = (t.count || 0) - (d.count || 0);
       if (t.type !== 'collect' || d.finished) continue;
       for (const x of t.item || []) { const id = bare(x), n = Math.min(left, (have[id] || 0) - (plan[id] || 0)); if (n > 0) { plan[id] = (plan[id] || 0) + n; left -= n; } }
     }
-    const keep = soon(); // под далёкие задания не копим: опыт и награды обмена нужны сейчас
-    for (const c of cols) if (have[c.id] > 0 && !keep.has(c.id) && !(c.items || []).some((x) => keep.has(bare(x)))) plan[c.id] = have[c.id];
     return plan;
   }
   function reserve() { // сколько чего держать на складе для открытых заданий и тех, что откроются следом

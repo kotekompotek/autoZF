@@ -83,6 +83,7 @@ class FakeSite:
         self.failing = (
             None  # (адрес, данные игры) → чем ответить вместо обычного; None: ответить как всегда
         )
+        self.batches = []  # события, пришедшие одним запросом
         self.lose = []  # «after»: принял, но ответ пропал; «before»: запрос не дошёл
         self.dug_out = {}  # когда соседа откопали
         self.dig_now = False  # откапывает сразу, как на живой ферме 25.12.2026
@@ -256,6 +257,7 @@ class FakeSite:
             }
             reply["params"] = {"event": place}
         else:
+            self.batches.append(body["events"])
             answers = [answer for e in body["events"] if (answer := self.event(e))]
             reply["events"] = [x for a in answers for x in (a if isinstance(a, list) else [a])]
         text = json.dumps(reply)

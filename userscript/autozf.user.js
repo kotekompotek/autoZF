@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.29.0
+// @version      1.30.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.29.0';
+  const VERSION = '1.30.0';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -92,7 +92,8 @@
       ['trades', 'Искать полезные обмены', 'На странице «Торговля»: что нужно вашим заданиям и постройкам и что можно отдать без ущерба. Соглашаетесь вы сами, нужен Торговец.', true],
       ['tradesAuto', 'Соглашаться на них без вас', 'Только когда всё, что просят взамен, лишнее. Отменить обмен нельзя.', false, { danger: true }],
       ['friendTrades', 'Меняться с Торговцами друзей', 'По пути, когда друг отдаёт нужное вашим заданиям и постройкам, а всё, что он просит, лишнее. Отменить обмен нельзя.', false, { danger: true }],
-      ['collections', 'Менять собранные коллекции на награду', 'Нужные ближайшим заданиям остаются.', true],
+      ['collections', 'Менять коллекцию, когда этого просит задание', 'Только для открытого задания и ровно столько, сколько ему не хватает. Хэллоуин, Изумрудную, палача и Временную не меняет никогда.', true],
+      ['allSets', 'Менять любые собранные коллекции', 'Полный обмен: бот сам решает, что и когда менять на награду, предмет или в торговле. Вернуть отданное нельзя. Хэллоуин, Изумрудную, палача и Временную не трогает и здесь.', false, { danger: true }],
       ['wishlist', 'Заполнять список желаний', 'Тем, что нужно заданиям и постройкам.', true],
     ]],
     ['Подарки', [
@@ -180,7 +181,7 @@
   const GOALS = {
     helper: { title: 'Помощник', hint: 'Только помогает на вашей ферме: собирает урожай, сажает новый, забирает подарки, отправляет рабочих, которые у вас уже есть. Ничего не строит, не варит, не покупает, кроме семян, и к друзьям не ходит. С него начинают все новые игроки: чтобы скрипт делал больше, выберите другую цель.', must: ['crops'], may: ['sellCrops', 'workers', 'takeGifts', 'bonus', 'host'] },
     none: { title: 'Обычная игра', hint: 'Всё, что включено на вкладке «Что делать».' },
-    story: { title: 'Сюжет', usual: true, hint: 'Идёт вперёд: выполняет задания, строит то, что для них нужно, улучшает постройки, открывает новые острова, готовит всё, чтобы стать человеком. Начинает с построек, которые делают детали для остальных. Попутно зарабатывает как обычно. Монеты тратит, зомбаксы нет.', must: ['crops', 'plots', 'workers', 'cook', 'craft', 'upgrade', 'build', 'collections', 'questGifts', 'wishlist', 'takeGifts', 'islands'], off: [] },
+    story: { title: 'Сюжет', usual: true, hint: 'Идёт вперёд: выполняет задания, строит то, что для них нужно, улучшает постройки, открывает новые острова, готовит всё, чтобы стать человеком. Начинает с построек, которые делают детали для остальных. Попутно зарабатывает как обычно. Монеты тратит, зомбаксы нет.', must: ['crops', 'plots', 'workers', 'cook', 'craft', 'upgrade', 'build', 'questGifts', 'wishlist', 'takeGifts', 'islands'], off: [] },
     money: { title: 'Больше монет', usual: true, hint: 'Растит, варит и изготавливает то, что выгоднее продать. Из построек улучшает только Маяк: в нём Клеверхелл становится краской, а она дороже. Задания выполняет, только если они закрываются сами.', must: ['crops', 'sellCrops', 'plots', 'cook', 'cookSell', 'craft', 'craftSell', 'upgrade', 'takeGifts', 'wishlist'], off: ['build', 'questGifts'] },
     clear: { title: 'Очистка острова', hint: 'Ставит со склада рабочих под выбранный режим, сначала пары, а ненужных отправляет домой, собирает их продукцию и убирает на склад. Собирает материалы и сразу открывает сундуки. Ничего не покупает.', must: ['workers', 'place'], may: ['bury', 'games', 'takeGifts', 'bonus'] },
     crops: { title: 'Растить урожай', hint: 'Собирает и сажает то, что вы выбрали. Урожай остаётся на складе. Подходит для «Супер-урожая»: включаете его вы сами, скрипт бонусы не тратит.', must: ['crops'], may: ['games', 'takeGifts', 'bonus'] },
@@ -198,7 +199,7 @@
       ['Чего не делает', ['То, что вы выключили на вкладке «Что делать».']], ['Как часто', [OFTEN, 'Обход друзей долгий: если за это время созрел урожай, сходит домой и потом продолжит.']]],
     story: [['По шагам', ['Выполняет открытые задания: растит, варит, изготавливает, дарит и покупает то, что они просят.', 'Доводит до 3-го уровня Маяк, Ёлку и Пирамиду: в них делаются детали для остальных построек.', 'Покупает и улучшает постройки для заданий, потом улучшает остальные, которые уже стоят. Лишних не покупает.', 'Сам считает, сколько строек вести сразу: столько, сколько прокормят грядки и повара. Урожай для следующих заданий растит заранее, монеты сначала бережёт для заданий.', 'Открывает новые острова, если проезд бесплатный, и делает там то, что просит задание.', 'Готовит всё, чтобы стать человеком.', 'Остальное, что включено в настройках, делает как в обычной игре: друзья, гости, подарки.']],
       ['На что тратит', ['Монеты: семена, грядки, рабочие, постройки, вещи для заданий. На постройку копит, оставляя 5000 на семена.', 'Материалы со склада: на постройки и на то, что просят задания.']],
-      ['Чего ждёт от вас', ['Редкие детали дарят только друзья: одну такую он держит в списке желаний.', 'Покупать поваров, убирать пустые грядки под постройки, продавать брёвна и камни для задания он будет, только если вы это разрешите.']], ['Как часто', [OFTEN]]],
+      ['Чего ждёт от вас', ['Редкие детали дарят только друзья: одну такую он держит в списке желаний.', 'Коллекции меняет, только когда этого просит открытое задание. Хэллоуин, Изумрудную, палача и Временную не меняет никогда: если задание просит их, решаете вы.', 'Покупать поваров, убирать пустые грядки под постройки, продавать брёвна и камни для задания он будет, только если вы это разрешите.']], ['Как часто', [OFTEN]]],
     money: [['По шагам', ['Сажает то, что приносит больше монет, и докупает грядки.', 'Варит блюда и изготавливает вещи на продажу, когда это выгоднее самого урожая.', 'Продаёт урожай, блюда и изготовленное.', 'Улучшает только Маяк: в нём Клеверхелл становится краской, а она дороже.', 'Остальное, что включено в настройках, делает как в обычной игре: друзья, гости, подарки.']],
       ['На что тратит', ['Монеты: семена, грядки, рабочие, изготовление и улучшение Маяка.']],
       ['Чего не делает', ['Не покупает постройки, не сажает ради заданий и не дарит вещи со склада. Задания закрываются, только если сошлось само.']], ['Как часто', [OFTEN]]],
@@ -402,9 +403,21 @@
   const isFree = (i) => !!i && !i.buyCash && !i.buyCoins && !i.buyReal && !i.buyItem && !i.originalBuyReal && !i.disabled;
   // Отправляем только это. Пропуска заданий и ожидания за зомбаксы (skipTask, skipWait, speedup) здесь нет и быть не должно.
   const ALLOWED = new Set(['add', 'cancelGift', 'chop', 'fertilize', 'digOut', 'setPlayerSettings', 'applyGift', 'applyNewYearGift', 'applyThanksgivingGift', 'bury', 'buy', 'cancel', 'collect', 'cook', 'craft', 'dig', 'gain', 'gameState', 'getInfo', 'move', 'moveToStorage', 'pick', 'play', 'placeFromStorage', 'remoteDig', 'remoteExchange', 'remoteFertilizeFruitTree', 'remoteFriendTransform', 'remoteMonsterPit', 'remoteNewYear', 'remoteThanksgiving', 'remoteTrickTreating', 'remoteValentineCollect', 'sell', 'sendFreeGifts', 'sendGift', 'start', 'stop', 'trick', 'upgrade']);
+  // Коллекции (просьба 25.12.2026): без «Менять любые» только обмен для открытого задания, а эти четыре бот не отдаёт никогда, что бы ни было включено.
+  const SACRED = new Set(['C_29', 'C_42', 'C_48', 'C_51']); // Хэллоуин, Изумрудная, палача, Временная
+  let setMemo = { of: null };
+  const setOf = (id) => { if (setMemo.of !== items) setMemo = { of: items, map: new Map((items || []).filter((i) => i.type === 'collection').flatMap((i) => [[i.id, i.id], ...(i.items || []).map((x) => [bare(x), i.id])])) }; return setMemo.map.get(bare(id || '')); }; // коллекция, к которой относится вещь
+  const freeSet = (id) => on('allSets') && !SACRED.has(setOf(id)); // можно ли отдать её не ради задания
+  function takesSet(e) { // действие отдаёт коллекцию, которую отдавать нельзя
+    if (e.action === 'collect') return SACRED.has(e.itemId) || !on('allSets') && !(on('collections') && openTasks('collect').some((t) => t.items.includes(e.itemId) && e.count <= t.left));
+    const own = scene.get(e.objId) || {}, it = IT[bare(own.item || '')] || {}, spent = e.action === 'craft' ? (it.crafts || []).filter((c) => c.id === e.itemId) : e.action === 'upgrade' ? [(it.upgrades || [])[own.level || 0] || {}] : [];
+    if ((e.action === 'sell' && e.itemId && setOf(e.itemId)) || (e.action === 'sendGift' && setOf((e.gift || {}).item))) return true; // не продаём и не дарим вовсе
+    return [...(e.action === 'remoteExchange' ? e.give || [] : []), ...spent.flatMap((c) => c.materials || [])].some((x) => setOf(x.item) && !freeSet(x.item));
+  }
   function harmless(e) { // последняя проверка перед отправкой: ничего за зомбаксы
     if (!ALLOWED.has(e.action)) return false;
     if (parcel) return ['gameState', 'getInfo'].includes(e.action) || (e.action === 'sendGift' && e.gift.user === parcel.uid && e.gift.count === 1 && parcel.ids.has(bare(e.gift.item)) && (S.collectionItems[bare(e.gift.item)] || 0) > 0);
+    if (takesSet(e)) return false;
     const i = IT[bare(e.itemId || '')];
     if (hunting() && (!HUNT_ONLY.has(e.action) || (e.action === 'remoteDig' && !((digsLeft(huntAt) || {}).now > 0)))) return false; // в этой цели только бесплатные действия гостя, лопаты только бесплатные
     if (e.action === 'remoteMonsterPit') return isFree(i);
@@ -665,13 +678,14 @@
   }
   function collectionPlan() { // сколько раз какую коллекцию можно обменять без потерь для заданий
     const cols = items.filter((i) => i.type === 'collection'), have = {}, plan = {};
-    for (const c of cols) have[c.id] = Math.min(...(c.items || [0]).map((x) => S.collectionItems[bare(x)] || 0));
+    for (const c of cols) have[c.id] = SACRED.has(c.id) ? 0 : Math.min(...(c.items || [0]).map((x) => S.collectionItems[bare(x)] || 0));
     for (const q of activeMissions()) for (const t of needs().missions[bare(q.item)].tasks) {
       const d = (q.tasks || {})[t.id] || {};
       let left = (t.count || 0) - (d.count || 0);
       if (t.type !== 'collect' || d.finished) continue;
       for (const x of t.item || []) { const id = bare(x), n = Math.min(left, (have[id] || 0) - (plan[id] || 0)); if (n > 0) { plan[id] = (plan[id] || 0) + n; left -= n; } }
     }
+    if (!on('allSets')) return plan; // остальное без разрешения не трогаем
     if (goal() === 'story') { // обмен засчитывается, только пока задание открыто: наборы для сюжета ждут своего задания, если их не просит стройка
       const later = plotSets(), build = storyPlan().sets;
       for (const c of cols) { const n = have[c.id] - (plan[c.id] || 0) - Math.max(0, (later[c.id] || 0) - (build[c.id] || 0)); if (n > 0) plan[c.id] = (plan[c.id] || 0) + n; }
@@ -680,6 +694,14 @@
     const keep = soon(); // под далёкие задания не копим: опыт и награды обмена нужны сейчас
     for (const c of cols) if (have[c.id] > 0 && !keep.has(c.id) && !(c.items || []).some((x) => keep.has(bare(x)))) plan[c.id] = have[c.id];
     return plan;
+  }
+  let setsTold = '';
+  function setsNote(plan) { // задание просит коллекцию, она собрана, но менять её боту нельзя: говорим игроку
+    const full = (c) => { const parts = ((IT[c] || {}).items || []).map(bare); return parts.length ? Math.min(...parts.map((x) => S.collectionItems[x] || 0)) : 0; }, own = new Set();
+    for (const t of openTasks('collect')) { const left = t.left - t.items.reduce((a, c) => a + (plan[c] || 0), 0); if (left > 0) for (const c of t.items) if (!plan[c] && full(c) > 0) own.add('«' + nm(c) + '» (' + Math.min(left, full(c)) + ')'); }
+    const text = [...own].join(', ');
+    if (text && text !== setsTold) say('задание просит обменять коллекцию, она собрана: ' + text + '. Бот её не меняет, это можно сделать в игре самому', true);
+    setsTold = text;
   }
   function reserve(plan = true, later = true) { // сколько чего держать на складе для открытых заданий и тех, что откроются следом; plan: и для построек по сюжету; later: и для ещё не открытых заданий
     const keep = {}, hold = (x, n) => { keep[bare(x)] = Math.max(keep[bare(x)] || 0, n); }, next = new Set(), stuck = later ? new Set() : stuckMissions();
@@ -1345,7 +1367,7 @@
       for (const [p, each] of from) { const id = bare(p), left = each * n - (st[id] || 0); if (left > 0 && !seen.has(id) && id !== 'COINS' && id !== 'CASH') { seen.add(id); short[id] = left; queue.push([id, left]); } }
     }
     const sets = {}; // коллекция → сколько раз её надо обменять, чтобы хватило деталей
-    for (const i of items) if (i.type === 'collection') for (const p of i.prizes || []) { const id = bare(p.item || ''); if (short[id]) sets[i.id] = Math.max(sets[i.id] || 0, Math.ceil(short[id] / (p.count || 1))); }
+    for (const i of items) if (i.type === 'collection' && freeSet(i.id)) for (const p of i.prizes || []) { const id = bare(p.item || ''); if (short[id]) sets[i.id] = Math.max(sets[i.id] || 0, Math.ceil(short[id] / (p.count || 1))); }
     return { dishes, sets, collections: Object.keys(sets) };
   }
   // Цель «Сюжет». Порядок найден на модели всего прохождения: сначала Маяк, Ёлка и Пирамида (они делают проволоку,
@@ -1369,7 +1391,7 @@
     const grow = () => { for (let more = true; more;) { more = false; for (const { id, way } of [...benches, ...dishes]) if (!w.has(id) && !('CASH' in way.from) && Object.keys(way.from).every((x) => w.has(x))) { w.set(id, way); more = true; } } };
     grow();
     const dug = new Set((DIG_ODDS.usual.match(/C_\d+/g) || []));
-    for (const c of items) if (c.type === 'collection' && dug.has(c.id)) for (const p of c.prizes || []) if (!['CASH', 'COINS'].includes(bare(p.item || ''))) add(bare(p.item || ''), { kind: 'set', c });
+    for (const c of items) if (c.type === 'collection' && dug.has(c.id) && freeSet(c.id)) for (const p of c.prizes || []) if (!['CASH', 'COINS'].includes(bare(p.item || ''))) add(bare(p.item || ''), { kind: 'set', c });
     grow();
     w.shut = new Map(dishes.filter(({ id }) => !w.has(id)).map(({ id, way }) => [id, way.from])); // рецепт есть, продуктов взять негде
     return w;
@@ -2319,7 +2341,9 @@
       const beds = G.filter((o) => T(o) === 'seed' && !o.fertilized && o.jobFinishTime > t + MINUTE), have = stock();
       for (const id of x.items) if ((IT[id] || {}).type === 'fertilizer') for (; (have[id] || 0) > 0 && x.left > 0 && beds.length; have[id]--, x.left--) ev.push(item('fertilize', { objId: beds.shift().id, itemId: id }));
     }
-    if (on('collections')) for (const [id, n] of Object.entries(collectionPlan())) ev.push(item('collect', { itemId: id, count: n }));
+    const swaps = on('collections') || on('allSets') ? collectionPlan() : {};
+    for (const [id, n] of Object.entries(swaps)) { ev.push(item('collect', { itemId: id, count: n })); say('меняю коллекцию «' + nm(id) + '» (' + n + ')' + (openTasks('collect').some((t) => t.items.includes(id)) ? ': просит задание' : ': разрешён полный обмен')); }
+    if (ordinary()) setsNote(swaps);
     if (on('answer')) invited(S.gifts || []);
     if ((S.gifts || []).length && on('takeGifts')) {
       const thanks = S.gifts.filter((g) => /спасибо/i.test(g.msg || '')).length; // такие шлёт сама игра, когда хозяин забирает наш пряник
@@ -3036,6 +3060,7 @@ const walk = guests().walk; // у кого не было мест или лим�
   }
   function spare(id) { // сколько можно отдать
     const it = IT[id] || {}, wanted = wantedItems();
+    if (setOf(id) && !freeSet(id)) return 0;
     if (it.type === 'collection') return soon().has(id) || (it.items || []).some((x) => wanted.has(bare(x))) ? 0 : Math.min(...(it.items || []).map((x) => S.collectionItems[bare(x)] || 0));
     if (it.type === 'collectionItem') return wanted.has(id) ? 0 : S.collectionItems[id] || 0;
     if (soon().has(id) || missingParts()[id]) return 0;
@@ -3741,10 +3766,12 @@ const walk = guests().walk; // у кого не было мест или лим�
     for (const id of closed) yes.delete(id);
     return yes;
   };
+  const parcelSets = (ids) => Object.values(IT).filter((c) => c.type === 'collection' && (c.items || []).length && c.items.every((x) => ids.has(bare(x)))).map((c) => ({ id: c.id, ids: [...new Set(c.items.map(bare))] })); // что можно подарить целым набором
   function parcelStock() {
     const ids = parcelIds(), all = Object.entries(S.collectionItems || {}).filter(([, n]) => Number.isInteger(n) && n > 0), list = all.filter(([id]) => ids.has(id)).map(([id, n]) => ({ id, n }));
     const sum = (rows) => rows.reduce((a, [, n]) => a + n, 0), total = list.reduce((a, x) => a + x.n, 0);
-    return { list, total, kept: sum(all) - total };
+    const have = Object.fromEntries(list.map((x) => [x.id, x.n]));
+    return { list, total, kept: sum(all) - total, sets: parcelSets(ids).reduce((a, c) => a + Math.min(...c.ids.map((x) => have[x] || 0)), 0) };
   }
   async function findPlayers(name, level) { // тот же поиск, что на странице «Игроки»: ник или номер
     const rows = new Map(), me = store.get('user', '').split('.').pop();
@@ -3785,9 +3812,9 @@ const walk = guests().walk; // у кого не было мест или лим�
       const uid = user.split('.').slice(0, 2).join('.') + '.' + to.id;
       if (uid === user) { parcelNote = 'Это ваш собственный аккаунт.'; return; }
       if (!(await cards([uid])).has(uid)) { parcelNote = 'Игра не нашла этого игрока: возможно, он ещё ни разу не заходил на ферму.'; return; }
-      const { total, kept } = parcelStock();
+      const { total, kept, sets } = parcelStock();
       if (!alive()) return;
-      if (total) offer = { to: Object.freeze({ ...to, uid }), total, kept }; else parcelNote = 'Предметов коллекций, которые можно передать, у вас нет.';
+      if (total) offer = { to: Object.freeze({ ...to, uid }), total, kept, sets }; else parcelNote = 'Предметов коллекций, которые можно передать, у вас нет.';
     });
     if (!ok) parcelNote = halted() ? STOPPED : BUSY;
     draw();
@@ -3797,13 +3824,13 @@ const walk = guests().walk; // у кого не было мест или лим�
     const ok = await solo(async () => {
       doing('Готовит отправку коллекций');
       await open();
-      const { list, total, kept } = parcelStock(), began = Date.now();
-      if (total !== deal.total) { offer = { ...deal, total, kept, changed: true }; return; } // подтверждали другое число: спросить ещё раз
-      const { uid, ...to } = deal.to, run = { to, total, kept, sent: 0, skipped: 0, why: {}, now: '', stop: '', active: true, at: began, end: 0 }, log = [];
+      const { list, total, kept, sets } = parcelStock(), began = Date.now();
+      if (total !== deal.total) { offer = { ...deal, total, kept, sets, changed: true }; return; } // подтверждали другое число: спросить ещё раз
+      const { uid, ...to } = deal.to, run = { to, total, kept, sent: 0, sets: 0, skipped: 0, why: {}, now: '', stop: '', active: true, at: began, end: 0 }, log = [];
       const purse = [S.cashMoney, S.gameMoney], halt = (text) => { throw new Trouble('parcel', text); };
       const save = () => { keep('parcel', run); keep('parcelLog', log.slice(-5000)); const n = run.sent + run.skipped; doing('Отправляет коллекции: ' + n + ' из ' + total + (n > 4 && n < total ? ', ещё ' + left((Date.now() - began) / n * (total - n)) : '')); };
-      let open1 = ''; // отправлен, а исход ещё не записан
-      const note = (id, result) => { open1 = ''; log.push([Date.now(), nm(id) + ' (' + id + ')', result]); save(); };
+      let unsure = []; // отправлены, а исход ещё не записан
+      const note = (id, result) => { unsure = unsure.filter((x) => x !== id); log.push([Date.now(), nm(id) + ' (' + id + ')', result]); save(); };
       const check = () => { // после каждого чтения состояния: деньги целы, остаток сходится с тем, что отправлено
         if (S.cashMoney < purse[0] || S.gameMoney < purse[1]) halt('Во время отправки уменьшились монеты или зомбаксы. Такого быть не должно, напишите автору.');
         const have = list.reduce((a, x) => a + (S.collectionItems[x.id] || 0), 0);
@@ -3816,56 +3843,59 @@ const walk = guests().walk; // у кого не было мест или лим�
           key = null;
           try { return await open(); } catch (e) { if (!['net', 'odd'].includes(e.kind)) throw e; }
         }
-        halt('Нет связи с игрой. Дошёл ли последний предмет, неизвестно: «' + run.now + '». При новом запуске остатки будут прочитаны заново.');
+        halt('Нет связи с игрой. Дошёл ли последний предмет, неизвестно: ' + run.now + '. При новом запуске остатки будут прочитаны заново.');
       };
       parcel = { uid, ids: new Set(list.map((x) => x.id)) };
       say('отправка коллекций: начата, предметов ' + total);
-      let refused = 0, sure = 0, lostNow = 0;
+      let refused = 0, sure = 0, lostNow = 0, first = true;
+      // Собранная коллекция уходит целиком: все её предметы одним действием, как кнопкой «Все» в окне подарка игры. Остатки по одному.
+      const rest = Object.fromEntries(list.map((x) => [x.id, x.n])), whole = parcelSets(parcel.ids);
+      const nextPack = () => whole.find((c) => c.ids.every((id) => rest[id] > 0)) || list.filter((x) => rest[x.id] > 0).slice(0, 1).map((x) => ({ id: '', ids: [x.id] }))[0];
       try {
-        for (const { id, n } of list) {
-          run.now = nm(id); save();
-          for (let k = 0; k < n;) {
-            if (!alive()) halt('Вы остановили отправку.');
-            const e = { type: 'gift', action: 'sendGift', gift: { item: '@' + id, count: 1, user: uid, msg: '' } }, had = S.collectionItems[id] || 0;
-            if (!harmless(e)) halt('Предмета «' + nm(id) + '» больше нет в коллекции.');
-            let got = [], lost = false;
-            open1 = id;
-            try { got = await send([e]); } catch (x) { if (!['net', 'odd'].includes(x.kind)) throw x; lost = true; }
-            const start = fired, sendId = evId;
-            let done = got.some((x) => x && x.action === 'sendOk' && String(x.id) === String(sendId)), how = 'ok';
-            if (done) S.collectionItems[id] = had - 1;
-            else { // не подтвердил: повторять вслепую нельзя, смотрим остаток
-              await reread(lost);
-              const now1 = S.collectionItems[id] || 0;
-              done = now1 === had - 1; how = 'checked';
-              if (!done && now1 !== had) halt('Остаток «' + nm(id) + '» изменился не так, как ожидалось: было ' + had + ', стало ' + now1 + '.');
-            }
-            if (done) {
-              run.sent++; k++; refused = lostNow = 0; note(id, how);
-              if (how === 'checked') check(); else if (run.sent === 1 || ++sure % CHECK_EVERY === 0) { await restart(); check(); }
-            } else if (lost) {
-              note(id, 'нет связи, предмет остался');
-              if (++lostNow > 2) halt('Сайт игры не отвечает.');
-            } else {
-              const code = (got.find((x) => x && x.type === 'alert' && /^[A-Z0-9_]+$/.test(x.msg)) || {}).msg || 'сервер не подтвердил отправку, предмет остался';
-              check();
-              if (/LIMIT/.test(code)) { note(id, code); halt('Сервер сообщил о лимите: ' + code + '.'); }
-              run.skipped += n - k; run.why[code] = (run.why[code] || 0) + n - k; note(id, code);
-              if (++refused >= GIVE_UP) halt('Сервер отказал ' + GIVE_UP + ' раз подряд, последний ответ: ' + code + '.');
-              k = n;
-            }
-            const from = settings.careful ? Date.now() : start;
-            for (let wait; alive() && (wait = from + GAME.menu * share() - Date.now()) > 0;) await nap(wait, 'hero'); // как в игре: на каждый подарок открывается окно
+        for (let pack; (pack = nextPack());) {
+          if (!alive()) halt('Вы остановили отправку.');
+          const { ids } = pack, had = Object.fromEntries(ids.map((id) => [id, S.collectionItems[id] || 0]));
+          run.now = pack.id ? '«' + nm(pack.id) + '» целиком' : nm(ids[0]); save();
+          const evs = ids.map((id) => ({ type: 'gift', action: 'sendGift', gift: { item: '@' + id, count: 1, user: uid, msg: '' } })), bad = evs.findIndex((e) => !harmless(e));
+          if (bad >= 0) halt('Предмета «' + nm(ids[bad]) + '» больше нет в коллекции.');
+          let got = [], lost = false;
+          unsure = [...ids];
+          try { got = await send(evs); } catch (x) { if (!['net', 'odd'].includes(x.kind)) throw x; lost = true; }
+          const start = fired, answer = (id, test) => got.find((x) => x && String(x.id) === String(evId - ids.length + 1 + ids.indexOf(id)) && test(x)), code = (x) => x && x.type === 'alert' && /^[A-Z0-9_]+$/.test(x.msg);
+          const sure1 = new Set(ids.filter((id) => answer(id, (x) => x.action === 'sendOk')));
+          if (sure1.size === ids.length) for (const id of ids) S.collectionItems[id] = had[id] - 1;
+          else await reread(lost); // не всё подтверждено: повторять вслепую нельзя, смотрим остаток
+          const denied = [];
+          let gone = 0;
+          for (const id of ids) {
+            const now1 = S.collectionItems[id] || 0;
+            if (now1 !== had[id] && now1 !== had[id] - 1 || sure1.has(id) && now1 === had[id]) halt('Остаток «' + nm(id) + '» изменился не так, как ожидалось: было ' + had[id] + ', стало ' + now1 + '.');
+            if (now1 === had[id] - 1) { gone++; run.sent++; rest[id]--; refused = lostNow = 0; note(id, sure1.has(id) ? 'ok' : 'checked'); }
+            else if (lost) note(id, 'нет связи, предмет остался');
+            else denied.push([id, (answer(id, code) || (ids.length === 1 ? got.find(code) : null) || {}).msg || 'сервер не подтвердил отправку, предмет остался']);
           }
+          if (gone === ids.length && pack.id) { run.sets++; save(); }
+          if (sure1.size < ids.length) check(); else if (first || (sure += gone) >= CHECK_EVERY) { sure = 0; await restart(); check(); }
+          first = false;
+          if (lost && gone < ids.length && ++lostNow > 2) halt('Сайт игры не отвечает.');
+          let limit = '';
+          for (const [id, why] of denied) {
+            if (/LIMIT/.test(why)) { limit = why; note(id, why); continue; }
+            run.skipped += rest[id]; run.why[why] = (run.why[why] || 0) + rest[id]; rest[id] = 0; refused++; note(id, why);
+          }
+          if (limit) halt('Сервер сообщил о лимите: ' + limit + '.');
+          if (refused >= GIVE_UP) halt('Сервер отказал ' + refused + ' раз подряд, последний ответ: ' + denied.at(-1)[1] + '.');
+          const from = settings.careful ? Date.now() : start;
+          for (let wait; alive() && (wait = from + GAME.menu * share() - Date.now()) > 0;) await nap(wait, 'hero'); // как в игре: на каждый подарок открывается окно
         }
         await restart(); check();
       } catch (e) {
         run.stop = e.message || String(e);
-        if (open1) note(open1, 'исход неизвестен. ' + run.stop);
+        for (const id of unsure) note(id, 'исход неизвестен. ' + run.stop);
         if (e.kind !== 'parcel') throw e;
       } finally {
         Object.assign(run, { active: false, end: Date.now(), now: '' }); save();
-        say('отправка коллекций: отправлено ' + run.sent + ' из ' + total + (run.skipped ? ', пропущено ' + run.skipped + ' (' + Object.keys(run.why).join(', ') + ')' : '') + (run.stop ? '. ' + run.stop : ''));
+        say('отправка коллекций: отправлено ' + run.sent + ' из ' + total + (run.sets ? ', целых коллекций ' + run.sets : '') + (run.skipped ? ', пропущено ' + run.skipped + ' (' + Object.keys(run.why).join(', ') + ')' : '') + (run.stop ? '. ' + run.stop : ''));
       }
     });
     if (!ok) parcelNote = halted() ? STOPPED : BUSY;
@@ -4309,7 +4339,7 @@ const walk = guests().walk; // у кого не было мест или лим�
       if (markAsk !== drawnAsk) {
         drawnAsk = markAsk;
         ask.replaceChildren(...(offer ? [h('h3', { textContent: 'Подтверждение отправки' }), offer.changed ? h('p', { textContent: 'Количество предметов изменилось, поэтому нужно подтвердить ещё раз.' }) : null, card(offer.to),
-          h('p', {}, 'Предметов коллекций к отправке: ', h('b', { textContent: num(offer.total) })), h('p', { textContent: 'Все доступные для передачи предметы коллекций будут отправлены этому игроку. Вернуть их нельзя.' }),
+          h('p', {}, 'Предметов коллекций к отправке: ', h('b', { textContent: num(offer.total) })), offer.sets ? h('p', { textContent: 'Собранных коллекций уйдёт целиком: ' + num(offer.sets) + '. Остальное по одному предмету.' }) : null, h('p', { textContent: 'Все доступные для передачи предметы коллекций будут отправлены этому игроку. Вернуть их нельзя.' }),
           offer.kept ? h('p', { textContent: 'Останутся у вас, потому что игра не даёт их передавать: ' + num(offer.kept) + '.' }) : null,
           h('div', { className: 'row' }, button('Подтвердить отправку', () => { const deal = offer; if (!deal || working()) return; offer = null; parcelSend(deal); }), button('Отмена', () => { offer = null; text = 'Отправка отменена, ничего не отправлено.'; draw(); }))].filter(Boolean) : []));
       }
@@ -4322,12 +4352,12 @@ const walk = guests().walk; // у кого не было мест или лим�
         bar.max = run.total || 1; bar.value = n;
         const status = sending1 ? (cancelled ? 'останавливается' : 'отправка выполняется') : run.active ? 'прервана: страницу закрыли' : run.stop ? 'остановлена. ' + run.stop : 'завершена';
         track.replaceChildren(h('h3', { textContent: sending1 ? 'Отправка предметов коллекций' : 'Итог последней отправки' }), h('p', { className: 'soft', textContent: new Date(run.at).toLocaleString('ru', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) }), card(run.to), bar,
-          h('dl', { className: 'facts' }, line('Всего предметов', num(run.total)), line('Успешно отправлено', num(run.sent)), line('Осталось', num(run.total - n)), line('Пропущено', num(run.skipped)), line('Прогресс', (run.total ? n / run.total * 100 : 0).toLocaleString('ru', { maximumFractionDigits: 1 }) + '%'), sending1 && run.now ? line('Сейчас', run.now) : null, line('Статус', status)),
+          h('dl', { className: 'facts' }, line('Всего предметов', num(run.total)), line('Успешно отправлено', num(run.sent)), run.sets ? line('Из них целых коллекций', num(run.sets)) : null, line('Осталось', num(run.total - n)), line('Пропущено', num(run.skipped)), line('Прогресс', (run.total ? n / run.total * 100 : 0).toLocaleString('ru', { maximumFractionDigits: 1 }) + '%'), sending1 && run.now ? line('Сейчас', run.now) : null, line('Статус', status)),
           ...Object.entries(run.why).map(([why, k]) => h('p', { className: 'soft', textContent: 'Пропущено ' + num(k) + ': ' + why })), halt);
         lines.replaceChildren(...store.get('parcelLog.' + mine1, []).slice(-100).reverse().map(([t, id, x]) => h('li', {}, h('time', { textContent: clock(t) }), h('span', { className: /^(ok|checked)$/.test(x) ? '' : 'bad', textContent: id + ': ' + result(x) }))));
       }
     });
-    return h('div', { className: 'parcel stack' }, h('h3', { textContent: 'Отправка коллекций' }), h('p', { className: 'soft', textContent: 'Отправляет другу все ваши предметы коллекций по одному, вместе с повторами и собранными наборами. Монеты, зомбаксы и другие вещи не трогает. Перед отправкой закройте игру в других вкладках.' }), form, told, who, ask, track, ops);
+    return h('div', { className: 'parcel stack' }, h('h3', { textContent: 'Отправка коллекций' }), h('p', { className: 'soft', textContent: 'Отправляет другу все ваши предметы коллекций вместе с повторами: собранные коллекции целиком, остатки по одному предмету. Монеты, зомбаксы и другие вещи не трогает. Перед отправкой закройте игру в других вкладках.' }), form, told, who, ask, track, ops);
   }
 
   // «2026-12-22» → «22 декабря»; игровые сутки идут по Москве, поэтому без пересчёта в местное время

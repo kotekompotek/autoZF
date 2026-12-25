@@ -24,7 +24,8 @@ class Config:
     quest_crops: bool = True
     quest_decor: bool = True
     quest_reserve: bool = True  # не продавать то, что нужно открытым и следующим заданиям
-    exchange_collections: bool = True
+    exchange_collections: bool = True  # только для открытого задания
+    exchange_all_collections: bool = False  # любые, на усмотрение бота
     daily_bonus: bool = True
     bury_neighbours: bool = True
     hire_workers: bool = True  # нанимать дровосеков и камнетёсов, пока есть свободные мозги

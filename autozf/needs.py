@@ -26,6 +26,12 @@ INPUT_KEYS = {
     "requirements",
     "source",
 }
+SACRED = {
+    "C_29",
+    "C_42",
+    "C_48",
+    "C_51",
+}  # Хэллоуин, Изумрудная, палача, Временная: не меняем никогда
 MAX_ALTERNATIVES = 5  # «продай любое из…»: при длинном списке запас не держим
 
 
@@ -129,17 +135,18 @@ class Needs:
             for item in self.catalog.get(collection).get("items", [])
         }
 
-    def collection_plan(self, state: State) -> dict[str, int]:
+    def collection_plan(self, state: State, everything: bool = False) -> dict[str, int]:
         """Какие коллекции и сколько раз можно обменять сейчас без потерь для заданий.
 
         Обмен засчитывается, только пока открыто задание «собери коллекцию». Поэтому
         меняем ровно столько, сколько просит открытое задание, а коллекции, которые
-        попросят сразу следом, не трогаем. Остальные меняем все: под далёкие задания
-        не копим, опыт и награды обмена нужнее сейчас.
+        попросят сразу следом, не трогаем. Остальные меняем, только если разрешено
+        (everything), а четыре коллекции из SACRED не меняем никогда.
         """
         have = {
             c["id"]: min((state.collection.get(ref(p), 0) for p in c.get("items", [])), default=0)
             for c in self.catalog.collections
+            if c["id"] not in SACRED
         }
         plan: dict[str, int] = {}
         for mission, progress in self.active(state):
@@ -153,10 +160,12 @@ class Needs:
                     if count > 0:
                         plan[ref(item)] = plan.get(ref(item), 0) + count
                         left -= count
+        if not everything:
+            return plan
         soon = self.soon(state)
         for collection in self.catalog.collections:
             parts = {collection["id"], *(ref(p) for p in collection.get("items", []))}
-            if not parts & soon and have[collection["id"]] > 0:
+            if not parts & soon and have.get(collection["id"], 0) > 0:
                 plan[collection["id"]] = have[collection["id"]]
         return plan
 
