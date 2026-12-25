@@ -639,7 +639,7 @@
       if (came.has(u)) answered.push(u);
       next[u] = 0; // больше сегодня не нужно
       if (!v) continue;
-      const used = new Set((c.S.remoteTrickTreating || []).filter((e) => e.user === u).map((e) => c.bare(e.item)));
+      const used = new Set((c.S.remoteTrickTreating || []).filter((e) => e.user === u).map((e) => c.bare(e.item))); // набор или, с 25.12.2026, предмет из него
       const trees = new Set((c.S.remoteNewYear || []).filter((e) => e.user === u).map((e) => String(e.treeId))), ev = [];
       for (const o of v.gameObjects) {
         const it = c.IT[c.bare(o.item)] || {}, ids = (o.users || []).map((q) => q.id);
@@ -648,7 +648,7 @@
           else next[u] = Date.now() + H3; // мест нет: хозяин соберёт пряники, зайдём ещё раз
         }
         const pack = it.type === 'halloweenTower' && c.items.find((i) => i.type === 'bellBox' && i.item === it.material && !i.buyCash && !i.buyCoins && !i.disabled);
-        if (pack && !used.has(pack.id)) { used.add(pack.id); ev.push(c.item('remoteTrickTreating', { objId: o.id, itemId: pack.id })); }
+        if (pack && !used.has(pack.id) && !used.has(c.bare(pack.item))) { used.add(pack.id); ev.push(c.item('remoteTrickTreating', { objId: o.id, itemId: pack.id })); }
       }
       if (ev.length) { await c.take(await c.act(ev)); gifts += ev.length; }
     }
@@ -740,7 +740,7 @@
         const it = IT[x.item.slice(1)] || {}, guests = (x.users || []).map((q) => q.id);
         if (it.type === 'newYearTree' && guests.length < (it.placesCount || 99) && !guests.includes(user) && !trees.has(String(x.id))) ev.push(item('remoteNewYear', { objId: x.id, itemId: 'CAKE_PACK_FREE1' }));
         const pack = it.type === 'halloweenTower' && freePack[it.material];
-        if (pack && !used.has(pack)) { used.add(pack); ev.push(item('remoteTrickTreating', { objId: x.id, itemId: pack })); }
+        if (pack && !used.has(pack) && !used.has(it.material.slice(1))) { used.add(pack); ev.push(item('remoteTrickTreating', { objId: x.id, itemId: pack })); }
       }
       // удобрить плодовое дерево друга (раз в день у каждого; дерево сервер выбирает сам)
       if (o.some((x) => x.fertilized === false) && !(S.remoteFertilizeFruitTree || []).some((e) => e.user === u)) ev.push({ type: 'item', action: 'remoteFertilizeFruitTree' });

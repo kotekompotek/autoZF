@@ -107,6 +107,11 @@ class FakeSite:
         self.stubborn = set()  # какие действия сервер молча не выполняет
         self.broken = 0  # столько раз справочник ответит ошибкой
         self.forest = 1  # сколько обычных ёлок у друга
+        self.finished = {}  # друг → постройки, которые подарков больше не берут
+        self.by_thing, self.says_limit = (
+            False,
+            False,
+        )  # как сервер с 25.12.2026: в записях предмет, а не набор; о пределе говорит
         self.trees, self.packs, self.limit = [], [], 100  # что уже подарено; предел сервера
         self.cones, self.tables = [], []  # с чьих Чудо-елей собрано; на чьих столах наш подарок
         self.coins, self.xp, self.storage = 1000, 40, {}
@@ -386,10 +391,15 @@ class FakeSite:
                 self.klads[self.here] = (place, left - 1)
                 return [{"id": event["id"], "type": "alert", "msg": "SERVER_TREASURE_FOUND"}, drop]
             return drop
+        if action == "remoteTrickTreating" and event["objId"] in self.finished.get(self.here, []):
+            return [{"id": event["id"]}, {"type": "alert", "msg": "SERVER_NY_TREE_FINISHED"}]
         if action == "remoteTrickTreating":
-            pack = f"@{event['itemId']}"
+            pack = {"PACK_FREE": "@CAKE"}.get(event["itemId"]) if self.by_thing else None
+            pack = pack or f"@{event['itemId']}"
             if sum(p["item"] == pack for p in self.packs) < self.limit:
                 self.packs.append({"item": pack, "user": self.here})
+            elif self.says_limit:
+                return [{"id": event["id"]}, {"type": "alert", "msg": "CANT_SENT_FREE_BY_LIMIT"}]
         elif action == "remoteNewYear":
             self.trees.append({"treeId": str(event["objId"]), "user": self.here})
         elif action == "remoteValentineCollect":

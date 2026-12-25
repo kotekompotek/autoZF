@@ -648,6 +648,8 @@ def test_visit_gifts_only_free_and_only_once():
         ("remoteTrickTreating", 5, "BALL_1"),  # второй такой же башне набор уже не положен
     ]  # у PALACE бесплатного набора нет: платные бот не трогает
     assert gifts(farm, me="me", done=frozenset({"1", "4", "BALL_1"})) == []
+    # с 25.12.2026 сервер записывает не набор, а предмет из него
+    assert gifts(farm, me="me", done=frozenset({"1", "4", "BALL"})) == []
     off = Config(open_boxes=False, new_year_gifts=False, knock_towers=False)
     assert plan_visit({"gameObjects": farm}, CATALOG, off, 0) == []
 

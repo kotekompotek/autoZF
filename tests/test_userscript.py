@@ -3564,8 +3564,8 @@ def test_goal_guests_does_not_call_a_refusal_a_limit(web):
     assert "лимит исчерпан" not in text
 
 
-@pytest.mark.parametrize("goal, sent", [("guests", 0), ("none", 1)])
-def test_closed_building_is_named_as_closed(web, goal, sent):
+@pytest.mark.parametrize("goal", ["guests", "none"])
+def test_closed_building_is_named_as_closed(web, goal):
     old = {"id": "OLD", "type": "halloweenTower", "name": "Дом Страха", "material": "@BELL",
            "transformationDate": 1700000000000, "objAnim": ["small"]}  # fmt: skip
     bell = {"id": "BELL_FREE", "type": "bellBox", "item": "@BELL", "name": "Колокольчик"}
@@ -3576,7 +3576,7 @@ def test_closed_building_is_named_as_closed(web, goal, sent):
     page = browser.open(**{"autozf.settings": {"goal": goal}})
     launch(page)
     wait_state(page, "s.cycles === 1 && s.nextAt")
-    assert len([e for e in site.did("remoteTrickTreating") if e["itemId"] == "BELL_FREE"]) == sent
+    assert "BELL_FREE" not in {e["itemId"] for e in site.did("remoteTrickTreating")}
     if goal == "guests":
         text = skipped(page, "пропущено")
         assert re.search(r"Дом Страха: праздник кончился 1[45]\.11\.2023, постройка закрыта", text)
@@ -3658,6 +3658,87 @@ def test_goal_guests_one_spent_gift_does_not_stop_the_others(web):
     assert [e["itemId"] for e in site.did("remoteTrickTreating")] == ["STAR_FREE"] * 2
     text = skipped(page, "пропущено")
     assert "суточный лимит исчерпан, сервер засчитал 100 из 100 (друзей: 2)" in text
+
+
+@pytest.mark.parametrize("goal", ["guests", "none", "story"])
+def test_gifts_are_counted_when_the_server_names_the_thing_inside(web, goal):
+    """25.12.2026 в записях вместо @PACK_FREE стало @CAKE, и бот стучал после предела."""
+    browser = web(with_items(*festive()))
+    site = browser.site
+    site.friends, site.by_thing, site.says_limit = [31, 32], True, True
+    site.packs = [{"item": "@CAKE", "user": f"1.103.{900 + n}"} for n in range(100)]
+    page = browser.open(**{"autozf.settings": {"goal": goal}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert not site.did("remoteTrickTreating")
+
+
+@pytest.mark.parametrize("careful", [True, False])
+@pytest.mark.parametrize("goal", ["guests", "none"])
+def test_gifts_stop_at_the_first_word_about_the_limit(web, goal, careful):
+    """Записи могут снова смениться: ответа сервера о пределе достаточно, и он помнится до полуночи."""
+    browser = web(with_items(*festive()))
+    site = browser.site
+    site.friends, site.limit, site.says_limit = list(range(31, 40)), 0, True
+    chosen = {"goal": goal, "careful": careful, "turbo": not careful}
+    page = browser.open(**{"autozf.settings": chosen})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert len(site.did("remoteTrickTreating")) == 1
+    assert sum("на сегодня кончились" in line for line in log_of(page)) == 1
+    until = page.evaluate("JSON.parse(localStorage['autozf.refused.1.103.777']).PACK_FREE")
+    assert until % (24 * HOUR) == 21 * HOUR and 0 < until - page.evaluate("Date.now()") <= 24 * HOUR
+
+
+@pytest.mark.parametrize(("goal", "left", "digs"), [("none", -1, 0), ("none", 9e7, 1)])
+def test_a_pit_past_its_time_is_left_alone(web, goal, left, digs):
+    """Срок раскопок вышел, а в записи всё ещё DIGGING: SERVER_MONSTER_PIT_INCORRECT_INSTRUMENT."""
+    browser = web(with_items(*festive()))
+    site = browser.site
+    site.friends, site.pit_owners = [31], {"1.103.31"}
+    site.pit = {"state": "DIGGING", "users": [{"user": "x", "depth": 7}], "endDate": left}
+    page = browser.open(**{"autozf.settings": {"goal": goal}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert len(site.did("remoteMonsterPit")) == digs
+
+
+@pytest.mark.parametrize("goal", ["guests", "none"])
+def test_a_finished_tree_is_asked_once_a_day(web, goal):
+    """Достроенная ёлка подарков не берёт; другие уровни и другие подарки идут как шли."""
+    browser = web(with_items(*event_items()))
+    site, obj = browser.site, browser.site.obj
+    site.friends = list(range(31, 37))
+    levels = {31: 4, 32: 4, 33: 4, 34: 2, 35: 4, 36: 2}
+    site.fest = {f"1.103.{n}": [obj(31, "STAR_TREE", 24, 20, level=lv)] for n, lv in levels.items()}
+    site.finished = {f"1.103.{n}": [31] for n, lv in levels.items() if lv == 4}
+    page = browser.open(**{"autozf.settings": {"goal": goal}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    stars = [e for e in site.did("remoteTrickTreating") if e["itemId"] == "STAR_FREE"]
+    taken = {p["user"] for p in site.packs if p["item"] == "@STAR_FREE"}
+    assert taken == {"1.103.34", "1.103.36"} and len(stars) == 3
+    assert sum("больше не берёт подарки" in line for line in log_of(page)) == 1
+    refused = page.evaluate("JSON.parse(localStorage['autozf.refused.1.103.777'] || '{}')")
+    assert "STAR_FREE" not in refused  # отказ одной ёлки не закрывает подарок целиком
+
+
+@pytest.mark.parametrize("goal", ["guests", "none"])
+def test_no_gifts_for_buildings_of_a_past_holiday(web, goal):
+    old = [
+        {"id": "OLD_TOWER", "type": "halloweenTower", "name": "Маяк", "material": "@OLD",
+         "objAnim": ["small"], "transformationDate": "1"},
+        {"id": "OLD_FREE", "type": "bellBox", "item": "@OLD"},
+    ]  # fmt: skip
+    browser = web(with_items(*event_items(), *old))
+    site, obj = browser.site, browser.site.obj
+    site.friends = [31, 32]
+    site.fest = {f"1.103.{n}": [obj(31, "OLD_TOWER", 24, 20)] for n in (31, 32)}
+    page = browser.open(**{"autozf.settings": {"goal": goal}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    given = {e["itemId"] for e in site.did("remoteTrickTreating")}
+    assert "PACK_FREE" in given and "OLD_FREE" not in given
 
 
 def test_goal_guests_stops_when_nothing_is_left_and_goes_on_later(web):

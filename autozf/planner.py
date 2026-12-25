@@ -1160,7 +1160,10 @@ def plan_visit(
                 events.append(item_event("remoteNewYear", objId=obj["id"], itemId=ref(gift)))
         elif item.get("type") == "halloweenTower" and config.knock_towers:
             pack = catalog.free_packs.get(ref(item.get("material", "")))
-            if pack and pack not in used:  # один бесплатный набор каждого вида на игрока
+            # в записях сервера набор, а с 25.12.2026 предмет из него
+            if (
+                pack and not {pack, ref(item["material"])} & used
+            ):  # один бесплатный набор каждого вида на игрока
                 used.add(pack)
                 events.append(item_event("remoteTrickTreating", objId=obj["id"], itemId=pack))
     # удобрить одно неудобренное плодовое дерево: дерево сервер выбирает сам

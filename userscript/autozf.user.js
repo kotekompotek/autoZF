@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.30.0
+// @version      1.30.1
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.30.0';
+  const VERSION = '1.30.1';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -524,12 +524,19 @@
   }
   async function send(events) {
     const r = await go({ type: 'EVT', events: events.map((e) => { if (e.action === 'remoteDig' || hunting()) sent.set(evId + 1, e); if (e.type === 'game') playedGame(e); return { ...e, id: ++evId }; }), time: now() });
-    for (const e of r.events || []) if (e && e.type === 'alert' && /^SERVER_[A-Z_]+$/.test(e.msg) && !/_(OK|BEGIN|SUCCESFULL|TREASURE_FOUND)$/.test(e.msg)) { // только код: текста игроков в нём нет
+    const from = evId - events.length + 1;
+    let cur = null; // событие, на которое отвечает сервер: у отказа номера нет, но он идёт следом за номером своего события
+    for (const e of r.events || []) {
+      if (e && e.id !== undefined && events[+e.id - from]) cur = events[+e.id - from];
+      if (e && e.type === 'alert' && /_FREE_BY_LIMIT$/.test(e.msg)) capKind(cur || events.find((x) => kindOf(x)));
+      if (e && e.msg === 'SERVER_NY_TREE_FINISHED' && cur) grownUp(cur);
+    }
+    for (const e of r.events || []) if (e && e.type === 'alert' && /^(SERVER|CANT)_[A-Z_]+$/.test(e.msg) && !/_(OK|BEGIN|SUCCESFULL|TREASURE_FOUND)$/.test(e.msg)) { // только код: текста игроков в нём нет
       refusals[e.msg] = (refusals[e.msg] || 0) + 1;
       const key = e.msg + ' ← ' + [...new Set(events.map(deedName))].slice(0, 6).join(', ');
-      if (!denied[key]) trace('отказ сервера: ' + key, !/STOLEN|GUARDED|NO_TRIES|TREASURE|_PIT_/.test(e.msg)); // чужой сундук и дневной предел — обычное дело, не новость
+      if (!denied[key]) trace('отказ сервера: ' + key, !/STOLEN|GUARDED|NO_TRIES|TREASURE|_PIT_|BY_LIMIT/.test(e.msg)); // чужой сундук и дневной предел — обычное дело, не новость
       denied[key] = (denied[key] || 0) + 1;
-      strike(events.at(-1), e.msg);
+      if (!/_BY_LIMIT$|_TREE_FINISHED$/.test(e.msg)) strike(events.at(-1), e.msg); // предел запоминает capKind(), а «ёлка закончена» относится к одной ферме
     }
     for (const e of events) { acts[e.action] = (acts[e.action] || 0) + 1; went.add(e); }
     if (settings.careful) {
@@ -2718,9 +2725,35 @@
   let accepted = 0; // сколько подарков сервер засчитал между двумя последними restart()
   const refused = () => store.get('refused.' + user, {}); // вид подарка → до какого времени сервер его не принимает; переживает обновление страницы
   const packOf = (it) => (items.find((i) => i.type === 'bellBox' && i.item && i.item === it.material && isFree(i)) || {}).id;
-  const givenOf = (kind) => (kind === 'pit' ? (S.remoteMonsterPit || []).length : kind === 'tree' ? (S.remoteNewYear || []).length : (S.remoteTrickTreating || []).filter((e) => bare(e.item) === kind).length);
-  const quota = (kind, spare = 0) => ((refused()[kind] || 0) > Date.now() ? 0 : (kind === 'tree' ? LIMIT.tree : LIMIT.kind) - givenOf(kind) - (spent[kind] || 0) - spare);
-  const gave = (u, kind, id) => (kind === 'pit' ? (S.remoteMonsterPit || []).some((e) => e.user === u) : kind === 'tree' ? (S.remoteNewYear || []).some((e) => e.user === u && String(e.treeId) === String(id)) : (S.remoteTrickTreating || []).some((e) => e.user === u && bare(e.item) === kind));
+  // В записях сервера был набор (@CAKE_PACK_DEFAULT), с 25.12.2026 там предмет из него (@CAKE). Понимаем оба вида.
+  const sameGift = (x, kind) => { const id = bare(x || ''); return id === kind || !!id && id === bare((IT[kind] || {}).item || ''); };
+  const kindOf = (e) => (e ? (e.action === 'remoteNewYear' ? 'tree' : e.action === 'remoteMonsterPit' ? 'pit' : e.action === 'remoteTrickTreating' ? bare(e.itemId) : '') : '');
+  const capped = new Set(); // о каких подарках сервер сам сказал, что дневной предел исчерпан
+  function capKind(e) { // больше такие сегодня не дарим; сутки в игре кончаются в 00:00 по Москве
+    const kind = kindOf(e);
+    if (!kind) return;
+    if (!((refused()[kind] || 0) > Date.now() && capped.has(kind))) say('сервер ответил, что бесплатные подарки на сегодня кончились: ' + kindName(kind) + '. До завтра их не дарю');
+    capped.add(kind); keep('refused', { ...refused(), [kind]: Date.parse(mskDay() + 'T21:00:00Z') });
+    spent[kind] = Math.max(0, (spent[kind] || 0) - 1);
+  }
+  // С 25.12.2026 достроенная ёлка подарков не берёт: SERVER_NY_TREE_FINISHED. С какого уровня, узнаём из самого отказа и до полуночи
+  // в такие не дарим; завтра проверим снова.
+  const aimed = new WeakMap(); // событие-подарок → постройка, в которую он шёл
+  let grown = null;
+  const grownBook = () => { if (!grown || grown.user !== user || grown.day !== mskDay()) { const old = store.get('towers.' + user, null); grown = old && old.day === mskDay() ? { ...old, user } : { user, day: mskDay(), by: {} }; } return grown; };
+  const isGrown = (o) => { const from = grownBook().by[bare(o.item)]; return from !== undefined && (o.level || 0) >= from; };
+  function grownUp(e) {
+    const o = aimed.get(e), kind = kindOf(e);
+    if (!o || !kind) return;
+    const id = bare(o.item), by = grownBook().by;
+    if (!isGrown(o)) say('сервер ответил, что «' + nm(id) + '» уровня ' + (o.level || 0) + ' больше не берёт подарки: сегодня в такие не дарю');
+    by[id] = Math.min(by[id] === undefined ? 99 : by[id], o.level || 0); keep('towers', grown);
+    spent[kind] = Math.max(0, (spent[kind] || 0) - 1);
+  }
+  const over = (kind) => kind !== 'tree' && kind !== 'pit' && !eventKinds().includes(kind); // праздник кончился у всех построек этого подарка
+  const givenOf = (kind) => (kind === 'pit' ? (S.remoteMonsterPit || []).length : kind === 'tree' ? (S.remoteNewYear || []).length : (S.remoteTrickTreating || []).filter((e) => sameGift(e.item, kind)).length);
+  const quota = (kind, spare = 0) => (over(kind) || (refused()[kind] || 0) > Date.now() ? 0 : (kind === 'tree' ? LIMIT.tree : LIMIT.kind) - givenOf(kind) - (spent[kind] || 0) - spare);
+  const gave = (u, kind, id) => (kind === 'pit' ? (S.remoteMonsterPit || []).some((e) => e.user === u) : kind === 'tree' ? (S.remoteNewYear || []).some((e) => e.user === u && String(e.treeId) === String(id)) : (S.remoteTrickTreating || []).some((e) => e.user === u && sameGift(e.item, kind)));
   // Праздник кончился — постройка закрыта: так решает и клиент (class_122, transformationDate).
   const closedAt = (it) => (+it.transformationDate > 0 && +it.transformationDate <= Date.now() ? +it.transformationDate : 0);
   const date = (t) => new Date(t).toLocaleDateString('ru');
@@ -2728,6 +2761,8 @@
   function whyNot(kind, spare = 0) {
     const max = kind === 'tree' ? LIMIT.tree : LIMIT.kind, had = givenOf(kind), sentNow = spent[kind] || 0, until = refused()[kind] || 0;
     if (had + sentNow >= max) return 'суточный лимит исчерпан, сервер засчитал ' + had + ' из ' + max + (sentNow ? ', ещё ' + sentNow + ' отправлено' : '');
+    if (over(kind)) return 'праздник кончился, такие постройки закрыты';
+    if (until > Date.now() && capped.has(kind)) return 'суточный лимит исчерпан: так ответил сервер';
     if (until > Date.now()) {
       const ends = items.filter((i) => i.type === 'halloweenTower' && packOf(i) === kind).map(closedAt);
       if (ends.length && ends.every(Boolean)) return 'праздник кончился ' + date(Math.max(...ends)) + ', постройка закрыта';
@@ -2789,10 +2824,11 @@
         const pack = packs.find((k) => !used.has(k) && !gave(u, k) && quota(k) > 0) || packs[0], what = { kind: 'tower', pack, gift: pack && nm(pack), lim: pack && [givenOf(pack) + (spent[pack] || 0), LIMIT.kind] };
         if (closedAt(it)) put('skip', 'праздник кончился ' + date(closedAt(it)) + ', постройка закрыта', { gift: '' });
         else if (!pack) put('skip', 'бесплатного подарка для неё нет', { gift: '' });
+        else if (isGrown(o)) put('skip', 'сервер больше не принимает подарки в достроенную', what);
         else if (used.has(pack)) put('have', 'этому игроку такой подарок уже положен в другую постройку', what);
         else if (gave(u, pack)) { used.add(pack); put('have', 'уже оставлен этому игроку', what); }
         else if (quota(pack) <= 0) put('skip', whyNot(pack), { ...what, wait: true });
-        else if (put('sent', '', what)) { used.add(pack); spent[pack] = (spent[pack] || 0) + 1; ev.push(item('remoteTrickTreating', { objId: o.id, itemId: pack })); }
+        else if (put('sent', '', what)) { used.add(pack); spent[pack] = (spent[pack] || 0) + 1; const e = item('remoteTrickTreating', { objId: o.id, itemId: pack }); aimed.set(e, o); ev.push(e); }
       } else if (it.type === 'valentineTower') { // Чудо-ель: подарков не берёт, сама даёт другу материал
         const was = cones().find((e) => e.user === u), what = { kind: 'cone', pack: bare(it.material || ''), gift: it.material ? nm(it.material).replace(/\*/g, '') : 'материал', lim: [cones().length, FEST.trees] };
         if (was && !(was.count > 0)) put('have', 'у этого игрока уже собрано', what);
@@ -2936,7 +2972,7 @@
   }
   const postBook = () => { if (!posts || posts.user !== user) posts = { user, list: store.get('posts.' + user, {}) }; return posts.list; };
   // Бесплатной лопатой копают, только пока яма открыта и не глубже первых 100 метров.
-  const openPit = (o, it) => o.state === 'DIGGING' && (o.users || []).reduce((a, q) => a + (q.depth || 0), 0) < (((it.instruments || [])[0] || {}).depth || 100);
+  const openPit = (o, it) => o.state === 'DIGGING' && !(o.endDate && o.endDate <= now()) && (o.users || []).reduce((a, q) => a + (q.depth || 0), 0) < (((it.instruments || [])[0] || {}).depth || 100);
   // Во что постучать на этой ферме; заодно запомнить её постройки.
   function knocks(u, objects, spare) {
     const ev = [], kinds = new Set(), trees = [];
@@ -2953,11 +2989,12 @@
         ev.push(item('remoteNewYear', { objId: o.id, itemId: treePack(it) }));
       } else if (it.type === 'halloweenTower') {
         const kind = packOf(it);
-        if (!kind || kinds.has(kind)) continue;
+        if (!kind || kinds.has(kind) || closedAt(it) || isGrown(o)) continue;
         kinds.add(kind);
         if (gave(u, kind) || quota(kind, spare) <= 0) continue;
         spent[kind] = (spent[kind] || 0) + 1;
-        ev.push(item('remoteTrickTreating', { objId: o.id, itemId: kind }));
+        const e = item('remoteTrickTreating', { objId: o.id, itemId: kind });
+        aimed.set(e, o); ev.push(e);
       } else if (it.type === 'monsterPit' && isFree(IT[PIT]) && !kinds.has('pit') && openPit(o, it)) {
         kinds.add('pit');
         if (gave(u, 'pit') || quota('pit', spare) <= 0) continue;
@@ -2974,7 +3011,7 @@
     accepted = 0;
     for (const [kind, [had, n]] of Object.entries(was)) {
       accepted += Math.min(n, Math.max(0, givenOf(kind) - had));
-      if (n && givenOf(kind) < had + n) list[kind] = Date.now() + (givenOf(kind) ? 1 : 6) * 36e5;
+      if (n && givenOf(kind) < had + n) list[kind] = Math.max(list[kind] || 0, Date.now() + (givenOf(kind) ? 1 : 6) * 36e5);
     }
     if (Object.keys(was).length) keep('refused', list);
   }
