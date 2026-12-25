@@ -83,8 +83,11 @@ class FakeSite:
         self.failing = (
             None  # (адрес, данные игры) → чем ответить вместо обычного; None: ответить как всегда
         )
+        self.batches = []  # события, пришедшие одним запросом
         self.lose = []  # «after»: принял, но ответ пропал; «before»: запрос не дошёл
         self.dug_out = {}  # когда соседа откопали
+        self.dig_now = False  # откапывает сразу, как на живой ферме 25.12.2026
+        self.dig_price = 0  # зомбаксов за то, чтобы откопаться самому
         self.bury_slots, self.bury_refusal = [], ""  # места для соседей; чем сервер отказывает
         self.stored, self.brains, self.buffs, self.pits = (
             [],
@@ -254,6 +257,7 @@ class FakeSite:
             }
             reply["params"] = {"event": place}
         else:
+            self.batches.append(body["events"])
             answers = [answer for e in body["events"] if (answer := self.event(e))]
             reply["events"] = [x for a in answers for x in (a if isinstance(a, list) else [a])]
         text = json.dumps(reply)
@@ -402,6 +406,14 @@ class FakeSite:
             ):  # откопанного пять минут не закопать
                 return {"id": event["id"], "type": "alert", "msg": "SERVER_TOO_FAST_BURY"}
             self.bury_slots[event["slot"]]["user"] = event["user"]
+        if action == "digOut" and event["user"] == ME:  # откопаться самому
+            assert self.extra["buriedBy"] and event["slot"] == -1
+            self.cash -= self.dig_price
+            if self.dig_now:
+                self.extra = {k: v for k, v in self.extra.items() if k != "buriedBy"}
+                return {"id": event["id"], "type": "buried", "user": ME, "buriedBy": None}
+            self.extra["buriedUntil"] = 9_000_000
+            return {"id": event["id"], "type": "alert", "msg": "SERVER_DIG_OUT_BEGIN"}
         if action == "digOut":
             self.dug_out[event["user"]] = time.time()
             next(x for x in self.bury_slots if x["user"] == event["user"])["user"] = None

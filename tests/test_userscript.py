@@ -445,6 +445,74 @@ def test_buried_player_does_not_bury_neighbours(web, buried, tries):
     log = str(state(page)["log"])
     assert ("вас закопал другой игрок" in log) == buried
     assert "сервер отказал" not in log and "1.103.555" not in log
+    assert [(e["user"], e["slot"]) for e in browser.site.did("digOut")] == (
+        [("1.103.777", -1)] if buried else []
+    )
+
+
+def test_buried_player_digs_out_once_and_then_buries_neighbours(web):
+    """Откапывание идёт не сразу: второй раз не просит, а когда закончилось, закапывает соседей."""
+    browser = web(SOURCE.replace("shared.nextAt = Date.now() + delay;",
+                               "delay = 1500; shared.nextAt = Date.now() + delay;"))  # fmt: skip
+    site = browser.site
+    site.bury_slots = [{"enabled": True, "user": None} for _ in range(2)]
+    site.extra = {"buriedBy": "1.103.555"}
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles >= 2")
+    assert len(site.did("digOut")) == 1 and not site.did("bury")
+    site.extra = {}
+    wait_state(page, "s.log.some((l) => l.text.includes('вы откопаны'))")
+    wait_state(page, f"s.cycles >= {state(page)['cycles'] + 1}")
+    assert len(site.did("bury")) == 2 and len(site.did("digOut")) == 1
+
+
+def test_rest_of_neighbours_does_not_depend_on_page_reload(web):
+    """Срок отдыха записала прежняя вкладка по своим часам: новую он не держит."""
+    browser = web()
+    browser.site.bury_slots = [{"enabled": True, "user": None} for _ in range(4)]
+    old = {f"1.103.b{n}": 2_700_000 for n in range(1, 11)}
+    fresh = {f"1.103.b{n}": int(time.time() * 1000) + 200_000 for n in range(1, 4)}
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day(),
+                           "autozf.bury.1.103.777": {"rest": old | fresh}})  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert [e["user"][6:] for e in browser.site.did("bury")] == ["b4", "b5", "b6", "b7"]
+
+
+def test_next_round_comes_soon_after_digging_out(web):
+    """Откопали сразу: закапывать соседей начинаем через минуту, а не через четверть часа."""
+    browser = web()
+    browser.site.dig_now, browser.site.extra = True, {"buriedBy": "1.103.555"}
+    browser.site.objects = [o for o in browser.site.objects if o["item"] != "@P_1"]
+    page = browser.open(
+        **{"autozf.settings": {"careful": False}, "autozf.guests.1.103.777": busy_day()}
+    )
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert len(browser.site.did("digOut")) == 1
+    assert state(page)["nextAt"] / 1000 - time.time() < 90
+
+
+def test_paid_dig_out_stops_everything(web):
+    """Если откопаться вдруг стоит зомбаксов, бот замечает это сразу и останавливается."""
+    browser = web()
+    browser.site.extra, browser.site.dig_price = {"buriedBy": "1.103.555"}, 2
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    page.wait_for_function("(localStorage['autozf.halt'] || '').includes('Зомбаксов стало меньше')")
+    assert len(browser.site.did("digOut")) == 1
+
+
+def test_switched_off_burying_does_not_dig_out(web):
+    browser = web()
+    browser.site.extra = {"buriedBy": "1.103.555"}
+    page = browser.open(
+        **{"autozf.settings": {"bury": False}, "autozf.guests.1.103.777": busy_day()}
+    )
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert not browser.site.did("digOut")
 
 
 def own_island(web, travel=None, stored=None):
@@ -1177,13 +1245,24 @@ def swap_with_form(number, give, want):
     return swap(number, give, want).replace("</div>", form + "</div>")
 
 
-@pytest.mark.parametrize("auto", [False, True])
-def test_trade_is_accepted_only_when_allowed(web, auto):
+@pytest.mark.parametrize(("chosen", "price", "taken"), [
+    ({}, "Лишнее", []),
+    ({"tradesAuto": True}, "Лишнее", [12]),
+    ({"tradesAuto": True}, "Звезда", []),  # вещи из коллекций и наборы без полного обмена не отдаём
+    ({"tradesAuto": True}, "Звёзды", []),
+    ({"tradesAuto": True, "allSets": True}, "Звезда", [12]),
+    ({"tradesAuto": True, "allSets": True}, "Тыква", []),  # Хэллоуин не отдаём никогда
+    ({"tradesAuto": True, "allSets": True}, "Хэллоуин", []),
+])  # fmt: skip
+def test_trade_is_accepted_only_when_allowed(web, chosen, price, taken):
     items = [
         {"id": "NEED", "name": "Нужное", "type": "storage"},
         {"id": "EXTRA", "name": "Лишнее", "type": "storage"},
         {"id": "KEEPER", "name": "Торговец", "type": "traderGrave", "objAnim": ["small"]},
-    ]
+        STARS | {"prizes": []}, STAR,
+        STARS | {"id": "C_29", "name": "Хэллоуин", "items": ["@C_29_1"], "prizes": []},
+        STAR | {"id": "C_29_1", "name": "Тыква"},
+    ]  # fmt: skip
     source = with_items(*items).replace(
         "return N;",
         """
@@ -1197,13 +1276,14 @@ def test_trade_is_accepted_only_when_allowed(web, auto):
     site.storage["EXTRA"] = 5
     site.objects.append(site.obj(30, "KEEPER", 60, 60))
     site.missions = [{"item": "@Q_T", "type": "gameMission", "tasks": {}}]
-    site.swaps = swap_with_form(11, [("Нужное", 1)], [("Лишнее", 9)])
-    site.swaps += swap_with_form(12, [("Нужное", 2)], [("Лишнее", 4)])
-    stored = {"autozf.settings": {"tradesAuto": auto}, "autozf.guests.1.103.777": busy_day()}
+    site.swaps = swap_with_form(11, [("Нужное", 1)], [(price, 9)])
+    site.swaps += swap_with_form(12, [("Нужное", 2)], [(price, 4)])
+    site.extra = {"collectionItems": {"C_1_1": 5, "C_29_1": 5}}
+    stored = {"autozf.settings": chosen, "autozf.guests.1.103.777": busy_day()}
     page = browser.open(**stored)
     launch(page)
     wait_state(page, "s.cycles === 1 && s.nextAt")
-    assert [p for p, _ in site.posts if "obmen" in p] == (["/obmen/12/accept"] if auto else [])
+    assert [p for p, _ in site.posts if "obmen" in p] == [f"/obmen/{no}/accept" for no in taken]
 
 
 def test_never_pays_to_skip_and_stops_if_cash_drops(web):
@@ -2463,6 +2543,58 @@ def test_story_can_never_sell_a_growing_bed(web):
     assert 12 not in sold and 13 not in sold  # последняя проверка перед отправкой
 
 
+def crowded_for_cook(web, row, soon=False, **settings):
+    """Ферма сплошь в грядках, задание просит повара 8×8, встать ему негде."""
+    cook = {"id": "SC_COOK_GRAVE", "type": "cookGrave", "name": "Повара", "brainsCount": 2,
+            "buyCoins": 50000, "level": 1, "objAnim": ["single"]}  # fmt: skip
+    house = building(HOUSE, needs(S_1=500), buyCoins=2000) | {"objAnim": ["single"]}
+    source = with_items(*crew_items(), cook, house, quest_of("Q_1", ("buy", "SC_COOK_GRAVE", 1)))
+    source = source.replace("leave: 100", "leave: 4")
+    if soon:
+        source = source.replace("shared.nextAt = Date.now() + delay;",
+                                "delay = 1500; shared.nextAt = Date.now() + delay;")  # fmt: skip
+    browser, site = clear_farm(web, bed_row(row), {}, brains=0, size=(16, 8), source=source)
+    site.coins, site.prices, site.missions = 90000, {"S_1": 22}, [OPEN]
+    allowed = {"goal": "story", "moreCooks": True, "cookPlots": True} | settings
+    page = browser.open(**{"autozf.settings": allowed, "autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt && !s.problem")
+    sold = sorted(e["objId"] for e in site.did("sell") if e.get("objId"))
+    return site, page, sold, [e for e in site.did("buy") if e["itemId"] == "SC_COOK_GRAVE"]
+
+
+@pytest.mark.parametrize("yards", [True, False])
+def test_story_clears_empty_beds_for_a_cook(web, yards):
+    """Разрешение под поваров своё, от разрешения под постройки не зависит."""
+    site, page, sold, cooks = crowded_for_cook(web, "GGPP", storyPlots=yards)
+    assert sold == [10, 11, 12, 13] and [(e["x"], e["y"]) for e in cooks] == [(0, 0)]
+    assert {o["id"] for o in site.objects if o["item"] == "@P_1"} >= {14, 15, 16, 17}
+    log = str(state(page)["log"])
+    assert "место для «Повара»" in log and "нет места на ферме" not in log
+
+
+@pytest.mark.parametrize("change", [
+    {"cookPlots": False}, {"cookPlots": False, "storyPlots": True}, {"moreCooks": False}, {"goal": "money"},
+])  # fmt: skip
+def test_beds_stay_without_permission_for_cooks(web, change):
+    _, _, sold, cooks = crowded_for_cook(web, "GGPP", **change)
+    assert not sold and not cooks
+
+
+def test_cook_waits_until_the_beds_are_empty(web):
+    """Растение не трогает; созрело и собрано — убирает грядки и ставит повара."""
+    site, page, sold, cooks = crowded_for_cook(web, "GPPP", soon=True)
+    assert not sold and not cooks
+    assert not [e for e in site.did("buy") if e.get("objId") in (10, 11)]
+    for o in site.objects:
+        if o["id"] in (12, 13):
+            o.update(jobFinishTime=-1)
+    wait_state(page, f"s.cycles >= {state(page)['cycles'] + 3}")
+    sold = sorted(e["objId"] for e in site.did("sell") if e.get("objId"))
+    cooks = [e for e in site.did("buy") if e["itemId"] == "SC_COOK_GRAVE"]
+    assert sold == [10, 11, 12, 13] and len(cooks) == 1
+
+
 def quest_of(name, *tasks, **extra):
     return {"id": name, "type": "gameMission", "name": name, **extra, "tasks": [
         {"id": f"T{n}", "type": kind, "count": count, **(more[0] if more else {}),
@@ -2988,10 +3120,66 @@ def test_story_waits_on_the_island_a_quest_names(web):
     assert not [e for e in site.did("remoteDig")]
 
 
+STARS = {"id": "C_1", "type": "collection", "name": "Звёзды", "items": ["@C_1_1"], "prizes": [{"item": "@PAINT"}]}  # fmt: skip
+STAR = {"id": "C_1_1", "type": "collectionItem", "name": "Звезда", "sellCoins": 5}
+SACRED = ("C_29", "C_42", "C_48", "C_51")  # Хэллоуин, Изумрудная, палача, Временная
+
+
+def sets_farm(web, chosen, asks=("C_1",), done=0, extra=()):
+    """Полные наборы C_1, C_2 и четырёх неприкосновенных, у всех приз, нужный постройке."""
+    ids = ("C_1", "C_2", *SACRED)
+    sets = [STARS | {"id": c, "name": "Набор " + c, "items": [f"@{c}_1"]} for c in ids]
+    things = [STAR | {"id": c + "_1", "name": "Вещь " + c} for c in ids]
+    quest = quest_of("Q_1", ("collect", "C_1", 2))
+    quest["tasks"][0]["item"] = ["@" + c for c in asks]
+    browser = web(with_items(*sets, *things, thing("PAINT"), building("HUT", needs(PAINT=1)), quest, *extra))  # fmt: skip
+    site = browser.site
+    site.objects.append(site.obj(50, "HUT", 50, 50, level=0))
+    site.missions = [OPEN | {"tasks": {quest["tasks"][0]["id"]: {"count": done}}}]
+    site.extra = {"wishlist": [None] * 5, "collectionItems": {c + "_1": 5 for c in ids}}
+    page = browser.open(**{"autozf.settings": chosen, "autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    return site, page, {e["itemId"]: e["count"] for e in site.did("collect")}
+
+
+@pytest.mark.parametrize(("chosen", "done", "gone"), [
+    ({}, 0, {"C_1": 2}),
+    ({}, 1, {"C_1": 1}),
+    ({"goal": "story"}, 0, {"C_1": 2}),
+    ({"goal": "money"}, 0, {"C_1": 2}),
+    ({"collections": False}, 0, {}),
+    ({"goal": "story", "collections": False}, 0, {}),
+    ({"goal": "guests"}, 0, {}),
+    ({"goal": "clear"}, 0, {}),
+])  # fmt: skip
+def test_collections_go_only_to_an_open_quest(web, chosen, done, gone):
+    """Просьба пользователя 25.12.2026: ровно столько, сколько не хватает заданию, и ничего сверх."""
+    assert sets_farm(web, chosen, done=done)[2] == gone
+
+
+@pytest.mark.parametrize("goal", ["none", "story", "money"])
+@pytest.mark.parametrize("full", [False, True])
+def test_four_collections_are_never_exchanged(web, goal, full):
+    """Хэллоуин, Изумрудная, палача и Временная: ни для задания, ни при полном обмене."""
+    _, page, gone = sets_farm(web, {"goal": goal, "allSets": full}, asks=SACRED)
+    assert not set(gone) & set(SACRED)
+    assert set(gone) == ({"C_1", "C_2"} if full else set())
+    told = [e["text"] for e in state(page)["log"] if "Бот её не меняет" in e["text"]]
+    assert len(told) == 1 and "«Набор C_29» (2)" in told[0]
+
+
+def test_full_exchange_is_off_until_chosen(web):
+    _, page, _ = sets_farm(web, {})
+    tab(page, "Что делать")
+    assert not page.get_by_label("Менять любые собранные коллекции").is_checked()
+    assert page.get_by_label("Менять коллекцию, когда этого просит задание").is_checked()
+
+
 @pytest.mark.parametrize(("goal", "chapter", "left"), [
     ("story", "chapter_love", 3), ("story", "chapter_sport", 5), ("none", "chapter_love", 5),
 ])  # fmt: skip
-def test_story_keeps_collections_for_its_later_quests(web, goal, chapter, left):
+def test_full_exchange_keeps_collections_for_later_story_quests(web, goal, chapter, left):
     """Обмен засчитывается, только пока задание открыто: два набора ждут, остальные идут в дело."""
     row = {"id": "C_1", "type": "collection", "name": "Звёзды", "items": ["@C_1_1"], "prizes": []}
     rows = [row, quest_of("Q_1", ("buy", "NONE", 1)),
@@ -3000,10 +3188,47 @@ def test_story_keeps_collections_for_its_later_quests(web, goal, chapter, left):
     site = browser.site
     site.missions = [OPEN, OPEN | {"item": "@Q_9", "disabled": True}]
     site.extra = {"wishlist": [None] * 5, "collectionItems": {"C_1_1": 5}}
-    page = browser.open(**{"autozf.settings": {"goal": goal}, "autozf.guests.1.103.777": busy_day()})  # fmt: skip
+    page = browser.open(**{"autozf.settings": {"goal": goal, "allSets": True}, "autozf.guests.1.103.777": busy_day()})  # fmt: skip
     launch(page)
     wait_state(page, "s.cycles === 1 && s.nextAt")
     assert site.did("collect")[0]["count"] == left
+
+
+ROGUE = {
+    "exchange": "item('collect', { itemId: 'C_1', count: 1 })",
+    "gift": "{ type: 'gift', action: 'sendGift', gift: { item: '@C_1_1', count: 1, user: '1.103.b1', msg: '' } }",
+    "gift_set": "{ type: 'gift', action: 'sendGift', gift: { item: '@C_1', count: 1, user: '1.103.b1', msg: '' } }",
+    "sell": "item('sell', { itemId: 'C_1_1', count: 1 })",
+    "trade": "{ type: 'trader', action: 'remoteExchange', objId: 1, give: [{ item: '@C_1_1', count: 1 }], want: [{ item: '@CR_44', count: 1 }] }",
+    "craft": "item('craft', { objId: 50, itemId: '7' })",
+    "upgrade": "item('upgrade', { objId: 50 })",
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("full", [False, True])
+@pytest.mark.parametrize("way", ROGUE)
+def test_last_check_stops_everything_that_spends_collections(web, way, full):
+    """Даже если в плане появится такое действие, последняя проверка его не выпустит."""
+    kept = "C_29" if full else "C_1"  # при полном обмене заперты только четыре коллекции
+    crafts = [{"id": "7", "level": 0, "result": "@CR_44", "materials": [{"item": f"@{kept}_1", "count": 1}]}]  # fmt: skip
+    hut = building("HUT", needs(**{kept: 1}), crafts=crafts)
+    source = with_items(STARS | {"id": kept, "items": [f"@{kept}_1"]}, STAR | {"id": kept + "_1"}, hut).replace(
+        "    if (ordinary()) setsNote(swaps);\n", f"    ev.push({ROGUE[way].replace('C_1', kept)}, item('sell', {{ itemId: 'CR_44', count: 1 }}));\n", 1)  # fmt: skip
+    assert "itemId: 'CR_44', count: 1 }));" in source
+    browser = web(source)
+    site = browser.site
+    site.storage["CR_44"] = 50
+    site.objects.append(site.obj(50, "HUT", 50, 50, level=0))
+    site.extra = {"wishlist": [None] * 5, "collectionItems": {kept + "_1": 5}}
+    page = browser.open(**{"autozf.settings": {"allSets": full, "upgrade": False, "craft": False, "craftSell": False}, "autozf.guests.1.103.777": busy_day()})  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert [
+        e for e in site.did("sell") if e.get("itemId") == "CR_44"
+    ]  # соседнее обычное действие ушло
+    for action in ("collect", "sendGift", "remoteExchange", "craft", "upgrade"):
+        assert site.did(action) == []
+    assert not [e for e in site.did("sell") if e.get("itemId") == kept + "_1"]
 
 
 @pytest.mark.parametrize(("hands", "cooked"), [(3, 1), (2, 0)])
@@ -3180,6 +3405,8 @@ TRADER_CASES = {
     "for_me": ({"user": "1.103.777"}, {}, 1),
     "too_dear": ({"want": [{"item": "@CR_44", "count": 51}]}, {}, 0),
     "useless": ({"give": [{"item": "@CR_44", "count": 1}]}, {}, 0),
+    "collection_item": ({"want": [{"item": "@C_1_1", "count": 1}]}, {}, 0),
+    "collection": ({"want": [{"item": "@C_1", "count": 1}]}, {}, 0),
 }
 
 
@@ -3190,10 +3417,11 @@ def test_trades_with_friends_trader_only_spare_for_needed(web, case):
            "upgrades": [{"materials": [{"item": "@PAINT", "count": 3}]}]}  # fmt: skip
     paint = {"id": "PAINT", "type": "storage", "name": "Краска"}
     shop = {"id": "SHOP", "type": "traderGrave", "name": "Торговец", "objAnim": ["small"]}
-    browser = web(with_items(hut, paint, shop))
+    browser = web(with_items(hut, paint, shop, STARS, STAR))
     site = browser.site
     site.friends = [20]
     site.storage["CR_44"] = 50
+    site.extra = {"collectionItems": {"C_1_1": 9}}
     site.objects.append(site.obj(50, "HUT", 50, 50, level=0))
     lot = {
         "started": True,
@@ -3881,11 +4109,17 @@ def parcel(page, done=True):
     return page.evaluate("JSON.parse(localStorage['autozf.parcel.1.103.777'] || 'null')")
 
 
+def sent_packs(site):
+    """Подарки, которые ушли одним запросом, вместе."""
+    packs = [[e["gift"]["item"] for e in q if e["action"] == "sendGift"] for q in site.batches]
+    return [p for p in packs if p]
+
+
 def sent_things(site):
     return [e["gift"]["item"] for e in site.did("sendGift")]
 
 
-def test_parcel_sends_every_copy_one_by_one_to_the_confirmed_player(web):
+def test_parcel_sends_whole_sets_then_the_rest_to_the_confirmed_player(web):
     browser, page = collector(web)
     site = browser.site
     row = page.locator(".tabs")
@@ -3894,12 +4128,14 @@ def test_parcel_sends_every_copy_one_by_one_to_the_confirmed_player(web):
     box = page.get_by_role("alertdialog")
     text = box.inner_text()
     assert "Lev" in text and "Уровень 39, ID 2683" in text and "к отправке: 7" in text
+    assert "уйдёт целиком: 1" in text
     assert "не даёт их передавать: 9" in text  # C_29 и вещь вне коллекций
     assert not site.did("sendGift")  # до подтверждения ничего не ушло
     confirm(page)
     run = parcel(page)
     assert (run["total"], run["sent"], run["skipped"], run["stop"]) == (7, 7, 0, "")
-    assert sent_things(site) == ["@C_1_1"] * 3 + ["@C_1_2", "@C_1_3"] + ["@C_2_1"] * 2
+    assert sent_packs(site) == [["@C_1_1", "@C_1_2", "@C_1_3"], ["@C_1_1"], ["@C_1_1"], ["@C_2_1"], ["@C_2_1"]]  # fmt: skip
+    assert run["sets"] == 1
     assert {e["gift"]["user"] for e in site.did("sendGift")} == {"1.103.2683"}
     assert {e["gift"]["count"] for e in site.did("sendGift")} == {1}
     assert site.extra["collectionItems"]["C_29_1"] == 4 and site.storage == {"S_1": 9, "GIFT": 3}
@@ -3913,6 +4149,30 @@ def test_parcel_sends_every_copy_one_by_one_to_the_confirmed_player(web):
     assert len(log) == 7 and all(x[2] == "ok" for x in log) and "Вещь C_1_1" in log[0][1]
     report = page.evaluate("localStorage['autozf.state'] + localStorage['autozf.trace']")
     assert "Lev" not in report and "2683" not in report  # получателя в журнале для отчётов нет
+
+
+def test_parcel_sends_every_complete_set_whole(web):
+    browser, page = collector(web, C_1_1=3, C_1_2=2, C_1_3=2, C_2_1=1, C_2_2=1, C_2_3=1, C_29_1=1, C_29_2=1)  # fmt: skip
+    offer_all(page)
+    confirm(page)
+    run = parcel(page)
+    one = ["@C_1_1", "@C_1_2", "@C_1_3"]
+    assert sent_packs(browser.site) == [one, one, ["@C_2_1", "@C_2_2", "@C_2_3"], ["@C_1_1"]]
+    assert (run["total"], run["sent"], run["sets"], run["stop"]) == (10, 10, 3, "")
+    shown = page.locator(".parcel").inner_text()
+    assert re.search(r"Из них целых коллекций\s*3", shown)
+
+
+def test_parcel_set_with_a_refused_item_goes_on_as_the_rest(web):
+    """Одну вещь набора сервер не принял: больше её не шлём, остальные уходят по одной."""
+    browser, page = collector(web, C_1_1=2, C_1_2=2, C_1_3=2)
+    browser.site.refusing = {"C_1_2": "SERVER_CANT_SEND"}
+    offer_all(page)
+    confirm(page)
+    run = parcel(page)
+    assert sent_packs(browser.site) == [["@C_1_1", "@C_1_2", "@C_1_3"], ["@C_1_1"], ["@C_1_3"]]
+    assert (run["sent"], run["sets"], run["skipped"]) == (4, 0, 2)
+    assert run["why"] == {"SERVER_CANT_SEND": 2} and run["stop"] == ""
 
 
 def test_parcel_search_never_picks_an_ambiguous_player(web):
@@ -3971,16 +4231,16 @@ def test_parcel_stops_at_a_limit_and_after_refusals_in_a_row(web):
     offer_all(page)
     confirm(page)
     run = parcel(page)
-    assert (run["sent"], run["skipped"]) == (3, 0) and "SERVER_GIFTS_LIMIT_REACHED" in run["stop"]
-    assert len(sent_things(browser.site)) == 4
+    assert (run["sent"], run["skipped"]) == (2, 0) and "SERVER_GIFTS_LIMIT_REACHED" in run["stop"]
+    assert len(sent_things(browser.site)) == 3  # после предела ни одного запроса
     things = {f"C_{g}_{n}": 2 for g in (1, 2) for n in (1, 2, 3)}
     browser, page = collector(web, **things)
     browser.site.refusing = dict.fromkeys(things, "SERVER_NO")
     offer_all(page)
     confirm(page)
     run = parcel(page)
-    assert run["sent"] == 0 and "5 раз подряд" in run["stop"]
-    assert len(sent_things(browser.site)) == 5
+    assert run["sent"] == 0 and "6 раз подряд" in run["stop"]
+    assert len(sent_packs(browser.site)) == 2
 
 
 @pytest.mark.parametrize("lost", ["after", "before"])

@@ -15,7 +15,7 @@ from autozf.config import Config
 from autozf.friends import Friends, parse_players
 from autozf.layout import Layout, LayoutError, parse_compositions, parse_world
 from autozf.memory import Memory
-from autozf.needs import Needs
+from autozf.needs import SACRED, Needs
 from autozf.planner import (
     Build,
     achievement_bonus,
@@ -687,19 +687,31 @@ def test_quest_decor_is_bought_for_coins_and_placed_far_from_plots():
 def test_collections_wait_for_their_quest():
     have = {"C_4_1": 2, "C_4_2": 3, "C_5_1": 4, "C_5_2": 4, "C_6_1": 9, "C_7_1": 5}
     idle = make_state([], collection=have, daily_from=900)
-    # без открытых заданий меняем всё: под далёкие задания не копим
+    # без открытых заданий ничего не меняем, пока не разрешён полный обмен
     assert plan(idle, CATALOG, Config())[0] == {"type": "dailyBonus", "action": "play"}
     everything = {"C_4": 2, "C_5": 4, "C_6": 9, "C_7": 5}
-    assert Needs(CATALOG).collection_plan(idle) == everything
+    assert Needs(CATALOG).collection_plan(idle) == {}
+    assert Needs(CATALOG).collection_plan(idle, True) == everything
     quest = {"item": "@QC", "type": "gameMission", "tasks": {"T1": {"count": 1}}}
     busy = make_state([], collection=have, missions=[quest])
     plan_now = Needs(CATALOG).collection_plan(busy)
+    assert plan_now == {"C_5": 2}
+    plan_now = Needs(CATALOG).collection_plan(busy, True)
     # заданию осталось 2 обмена: берём их из C_5; C_7 ждёт следующего задания
     assert plan_now == {"C_5": 2, "C_4": 2}
     finished = make_state([], collection=have, missions=[{**quest, "finished": True}])
-    assert Needs(CATALOG).collection_plan(finished) == everything
+    assert Needs(CATALOG).collection_plan(finished, True) == everything
     later = make_state([], collection=have, daily_from=1001)
     assert plan(later, CATALOG, Config(exchange_collections=False)) == []
+
+
+def test_four_collections_are_never_exchanged():
+    rows = [{"id": c, "type": "collection", "items": [f"@{c}_1"]} for c in sorted(SACRED)]
+    ask = [{"id": "T1", "type": "collect", "item": ["@" + r["id"] for r in rows], "count": 9}]
+    catalog = Catalog([*rows, {"id": "QS", "type": "gameMission", "tasks": ask}])
+    quest = {"item": "@QS", "type": "gameMission", "tasks": {}}
+    state = make_state([], collection={c + "_1": 5 for c in SACRED}, missions=[quest])
+    assert len(SACRED) == 4 and Needs(catalog).collection_plan(state, True) == {}
 
 
 def test_sales_keep_crops_we_cannot_grow_yet():

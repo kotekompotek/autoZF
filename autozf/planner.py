@@ -729,12 +729,14 @@ def plan_wishlist(state: State, catalog: Catalog, config: Config) -> list[Event]
 
 
 def plan_collections(state: State, config: Config, needs: Needs) -> list[Event]:
-    """Обменять коллекции: только те, что засчитаются открытому заданию или никому не нужны."""
-    if not config.exchange_collections:
+    """Обменять коллекции: для открытого задания, остальные только с разрешения."""
+    if not config.exchange_collections and not config.exchange_all_collections:
         return []
     return [
         item_event("collect", itemId=collection, count=count)
-        for collection, count in needs.collection_plan(state).items()
+        for collection, count in needs.collection_plan(
+            state, config.exchange_all_collections
+        ).items()
     ]
 
 
