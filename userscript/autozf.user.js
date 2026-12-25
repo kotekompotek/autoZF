@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.30.1
+// @version      1.30.2
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.30.1';
+  const VERSION = '1.30.2';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -414,15 +414,67 @@
     if ((e.action === 'sell' && e.itemId && setOf(e.itemId)) || (e.action === 'sendGift' && setOf((e.gift || {}).item))) return true; // не продаём и не дарим вовсе
     return [...(e.action === 'remoteExchange' ? e.give || [] : []), ...spent.flatMap((c) => c.materials || [])].some((x) => setOf(x.item) && !freeSet(x.item));
   }
+  // Зомбаксы (просьба 25.12.2026 «исключить все возможности траты»). У каждого действия своя проверка: что игра списывает за него, когда его шлёт сам игрок.
+  // Не нашли предмет или цену, действия нет ни здесь, ни в GRATIS, — не отправляем. Откуда известно: docs/client.md, «Где игра берёт зомбаксы».
+  const paidThing = (i) => !!(i.buyCash || i.saleBuyCash || i.buyReal || i.originalBuyReal), wantsCash = (list) => (list || []).some((m) => bare(m.item || '') === 'CASH');
+  let oldLook = {}; // прежний наряд игрока: вернуть его можно, он и так его
+  const GRATIS = new Set(['add', 'applyGift', 'applyNewYearGift', 'applyThanksgivingGift', 'bury', 'cancel', 'cancelGift', 'collect', 'digOut', 'gain', 'getInfo', 'move', 'moveToStorage', 'placeFromStorage', 'remoteDig', 'remoteFertilizeFruitTree', 'remoteFriendTransform', 'remoteValentineCollect', 'sell', 'sendFreeGifts', 'start', 'stop', 'trick']); // платы за них в игре нет
+  const PRICED = { // правда: действие может стоить зомбаксов
+    buy: (e, i) => !(i.buyCoins > 0) || paidThing(i) || !!i.buyItem || (i.openCash > 0 && (i.level || 0) > S.level), // openCash: открыть раньше своего уровня
+    craft: (e, i, it) => { const c = (it.crafts || []).find((x) => x.id === e.itemId); return !c || wantsCash(c.materials); },
+    upgrade: (e, i, it, o) => { const u = (it.upgrades || [])[o.level || 0]; return u ? wantsCash(u.materials) : !it.tts || !it.material || bare(it.material) === 'CASH'; },
+    cook: (e, i) => i.type !== 'recipe' || wantsCash(i.ingridients),
+    dig: (e, i, it) => !it.id || paidThing(it), // копка своей грядки в игре списывает цену того, что на ней стоит
+    pick: (e, i, it, o) => e.type !== 'pickup' && (!it.id || !!(it.openingPrice || o.openingPrice || []).length), // запертый сундук открывают за зомбаксы этим же действием
+    play: (e) => { const g = e.type === 'dailyBonus' ? S.dailyBonus : freeGames(scene.get(e.objId)).find((x) => x.id === e.extraId); return !g || !!(g.playCost || g.replayCost || g.unconditionalPlayCost); },
+    setPlayerSettings: (e) => { const had = S.playerSettings || {}, own = new Set((S.buyedClothing || []).map((x) => bare((x && (x.item || x.id)) || x))); return ['hatId', 'dressId'].some((k) => { const id = (e.playerSettings || {})[k]; return id && id !== had[k] && id !== oldLook[k] && !own.has(id) && paidThing(IT[id] || { buyCash: 1 }); }); },
+    sendGift: (e) => !IT[bare((e.gift || {}).item || '')], // есть ли вещь на складе, проверяет vet(): чего там нет, игра этим же действием покупает в магазине
+    fertilize: (e, i) => i.type !== 'fertilizer',
+    chop: (e) => !Object.keys(e.instruments || {}).length || Object.keys(e.instruments).some((id) => !IT[id]),
+    gameState: (e) => { const t = e.travelId != null && ((IT[bare((scene.get(e.objId) || {}).item || '')] || {}).travels || [])[e.travelId]; return !!t && wantsCash(t.materials); },
+    remoteExchange: (e) => wantsCash(e.give) || !(e.give || []).length,
+    remoteMonsterPit: (e, i) => !isFree(i), remoteNewYear: (e, i) => !isFree(i), remoteTrickTreating: (e, i) => !isFree(i), remoteThanksgiving: (e, i) => !isFree(i),
+  };
+  function costly(e) {
+    if (GRATIS.has(e.action)) return false;
+    const test = PRICED[e.action], o = scene.get(e.objId) || {};
+    return !test || !!test(e, IT[bare(e.itemId || '')] || {}, IT[bare(o.item || '')] || {}, o);
+  }
+  // Что действие берёт со склада: [вещь, сколько].
+  function uses(e) {
+    const o = scene.get(e.objId) || {}, it = IT[bare(o.item || '')] || {}, list = (a) => (a || []).map((m) => [bare(m.item || ''), m.count || 1]);
+    if (e.action === 'sendGift') return [[bare(e.gift.item), e.gift.count || 1]];
+    if (e.action === 'fertilize') return [[e.itemId, 1]];
+    if (e.action === 'chop') return Object.entries(e.instruments);
+    if (e.action === 'sell' && e.itemId) return [[e.itemId, e.count || 1]];
+    if (e.action === 'cook') return list(IT[e.itemId].ingridients);
+    if (e.action === 'craft') return list(it.crafts.find((c) => c.id === e.itemId).materials);
+    if (e.action === 'upgrade') { const u = (it.upgrades || [])[o.level || 0]; return u ? list(u.materials) : [[bare(it.material), it.tts[o.level || 0] || 0]]; }
+    if (e.action === 'remoteExchange') return list(e.give);
+    if (e.action === 'collect') return list((IT[e.itemId] || {}).items && IT[e.itemId].items.map((item) => ({ item, count: e.count })));
+    return [];
+  }
+  let drawn = { of: null, n: {} }; // сколько чего уже отправили после последнего чтения состояния: S об этом ещё не знает
+  // Всё, что уходит на сервер, проходит здесь. Подарок, которого уже нет на складе, игра купила бы сама, поэтому считаем вещь за вещью по порядку.
+  function vet(evs) {
+    if (drawn.of !== S) drawn = { of: S, n: {} };
+    const have = S ? stock() : {}, cut = {};
+    const out = evs.filter((e) => {
+      if (!harmless(e)) { if (IT && costly(e)) cut[e.action] = (cut[e.action] || 0) + 1; return false; }
+      const need = uses(e).filter(([id]) => !['COINS', 'XP'].includes(id)), own = (id) => (id in have ? have[id] : (S.collectionItems || {})[id] || 0) - (drawn.n[id] || 0);
+      if (need.some(([id, n]) => (e.action === 'sendGift' || paidThing(IT[id] || {})) && own(id) < n)) { cut[e.action] = (cut[e.action] || 0) + 1; return false; }
+      for (const [id, n] of need) drawn.n[id] = (drawn.n[id] || 0) + n;
+      return true;
+    });
+    for (const [action, n] of Object.entries(cut)) trace('не отправил: ' + action + (n > 1 ? ' (' + n + ')' : '') + ', за это игра могла бы взять зомбаксы');
+    return out;
+  }
   function harmless(e) { // последняя проверка перед отправкой: ничего за зомбаксы
     if (!ALLOWED.has(e.action)) return false;
     if (parcel) return ['gameState', 'getInfo'].includes(e.action) || (e.action === 'sendGift' && e.gift.user === parcel.uid && e.gift.count === 1 && parcel.ids.has(bare(e.gift.item)) && (S.collectionItems[bare(e.gift.item)] || 0) > 0);
-    if (takesSet(e)) return false;
+    if (takesSet(e) || costly(e)) return false;
     const i = IT[bare(e.itemId || '')];
     if (hunting() && (!HUNT_ONLY.has(e.action) || (e.action === 'remoteDig' && !((digsLeft(huntAt) || {}).now > 0)))) return false; // в этой цели только бесплатные действия гостя, лопаты только бесплатные
-    if (e.action === 'remoteMonsterPit') return isFree(i);
-    if (e.action === 'buy') return !!i && i.buyCoins > 0 && !i.buyCash && !i.buyReal;
-    if (e.action === 'remoteNewYear' || e.action === 'remoteTrickTreating' || e.action === 'remoteThanksgiving') return isFree(i);
     if (e.action === 'remoteExchange') return e.type === 'trader' && e.give.length > 0 && e.give.every((x) => spare(bare(x.item)) >= x.count);
     if (e.type === 'game') return freeGames(G.find((o) => o.id === e.objId)).some((g) => g.id === e.extraId);
     if (['stop', 'cancel', 'moveToStorage'].includes(e.action)) { const o = scene.get(e.objId); return e.type === 'item' && clearing() && homeward.has(e.objId) && (e.action === 'moveToStorage' ? canStore(o) : movable(o)); }
@@ -495,8 +547,25 @@
     return out;
   }
   const taken = new WeakSet(); // добыча, которую подобрали по ходу дела
+  // Цена в нашем справочнике могла устареть. Поэтому каждой вещи сначала покупаем (варим, изготавливаем) одну, сверяем зомбаксы и только потом берём остальные.
+  const TRIED = new Set(['buy', 'cook', 'craft']);
+  let proven = new Set(), asked1 = new Set(); // proven: цена проверена, asked1: отправлено, остаток ещё не прочитан
+  const deal = (e) => e.action + ' ' + e.itemId + (e.action === 'craft' ? ' ' + (scene.get(e.objId) || {}).item : '');
+  function trial(list) {
+    const out = new Set();
+    for (const e of list) if (TRIED.has(e.action) && !proven.has(deal(e)) && !asked1.has(deal(e))) {
+      asked1.add(deal(e));
+      for (const x of list) { if (x.objId !== undefined && x.objId === e.objId) out.add(x); if (x === e) break; } // семя на новую грядку: вместе с грядкой
+      out.add(e);
+    }
+    return out;
+  }
   async function act(evs) {
-    return share() ? walkThrough(evs.filter(harmless)) : rush(evs);
+    const list = vet(evs), run = (part) => (share() ? walkThrough(part) : rush(part)), first = trial(list);
+    if (!first.size || first.size === list.length) return run(list);
+    const out = await run(list.filter((e) => first.has(e)));
+    countCash((await start1()).state.cashMoney);
+    return [...out, ...(alive() ? await run(list.filter((e) => !first.has(e))) : [])];
   }
   // По одному действию, после каждого пауза на его время в игре.
   async function walkThrough(list) {
@@ -522,7 +591,18 @@
     if (long) doing(phase);
     return out;
   }
+  // Остаток зомбаксов сверяем после каждого чтения. sitting: наша игровая сессия; человек мог играть только между сессиями, новая выбивает прежнюю.
+  // По ключу это не узнать: сервер отдаёт один и тот же ключ во всех сессиях, и до 1.30.2 покупка самого игрока выглядела как трата бота.
+  let sitting = 0, purse = null, deeds = [];
+  function countCash(left = S.cashMoney) {
+    const was = purse && purse.user === user ? purse : null, mine = [...new Set(deeds)];
+    purse = { user, sitting, n: left }; deeds = [];
+    if (!was || !(left < was.n)) { for (const x of asked1) proven.add(x); asked1.clear(); return; }
+    if (was.sitting === sitting || mine.length) halt('Зомбаксов стало меньше: было ' + was.n + ', стало ' + left + '. ' + (mine.length ? 'Перед этим autoZF отправил: ' + mine.slice(-12).join(', ') + '. ' : '') + 'Если вы сами ничего не покупали, напишите автору.');
+    else say('зомбаксов стало меньше, пока autoZF не был в игре: было ' + was.n + ', стало ' + left + '. Сам он ничего не отправлял, значит, их потратили в игре');
+  }
   async function send(events) {
+    deeds.push(...events.filter((e) => !['gameState', 'getInfo'].includes(e.action)).map(deedName)); // до запроса: ответ может и не дойти
     const r = await go({ type: 'EVT', events: events.map((e) => { if (e.action === 'remoteDig' || hunting()) sent.set(evId + 1, e); if (e.type === 'game') playedGame(e); return { ...e, id: ++evId }; }), time: now() });
     const from = evId - events.length + 1;
     let cur = null; // событие, на которое отвечает сервер: у отказа номера нет, но он идёт следом за номером своего события
@@ -547,8 +627,8 @@
     }
     return r.events || [];
   }
-  async function rush(evs) { // «Турбо»: пачками по 20
-    const out = [], list = evs.filter(harmless);
+  async function rush(list) { // «Турбо»: пачками по 20
+    const out = [];
     for (let i = 0; i < list.length; i += 20) {
       const got = await send(list.slice(i, i + 20)), here = got.find((x) => x && x.type === 'gameState' && x.gameObjects);
       if (here) look(here.gameObjects, true); // скорость могут сменить на ходу
@@ -557,22 +637,21 @@
     return out;
   }
   const goTo = (u) => act([{ type: 'gameState', action: 'gameState', locationId: 'main', user: u, objId: null, travelId: null }]);
-  let cashKey = null; // в какой сессии последний раз считали зомбаксы
+  async function start1() {
+    const r = await go({ type: 'START', clientTime: now(), serverTime: Date.now(), lang: 'ru' });
+    if (!r.state) throw new Trouble('server', 'Сервер не прислал состояние игры.');
+    return r;
+  }
   async function restart(stay = false) { // stay: остаться на острове, где мы сейчас
     const start = async () => {
-      const r = await go({ type: 'START', clientTime: now(), serverTime: Date.now(), lang: 'ru' });
-      if (!r.state) throw new Trouble('server', 'Сервер не прислал состояние игры.');
+      const r = await start1();
       S = { storageItems: [], collectionItems: {}, allMissions: [], ...r.state }; G = r.params.event.gameObjects;
       place = (r.params.event.location || {}).id || 'main'; home = place === 'main';
       readAreas(r.params.event.location); look(G);
     };
     const was = S ? knockCount() : {};
-    const cash = S && S.cashMoney;
     await start();
-    if (key === cashKey && S.cashMoney < cash) { // та же сессия, человек в игру не заходил: значит, потратил скрипт
-      halt('Зомбаксов стало меньше: было ' + cash + ', стало ' + S.cashMoney + '. Такого быть не должно, напишите автору.');
-    }
-    cashKey = key;
+    countCash();
     if (!home && !stay) { await goTo(user); await start(); } // игру закрыли на другом острове
     const me = { level: S.level, xp: S.experience, coins: S.gameMoney };
     if (!shared.base || shared.base.user !== user) shared.base = { ...me, user, at: Date.now() };
@@ -1319,19 +1398,21 @@
     if (!FV.UID || !FV.auth) throw LOGIN();
     const who = FV.channelid + '.' + FV.siteid + '.' + FV.UID;
     if (who !== user) { user = who; friends = null; openBooks(); }
-    if (Date.now() - filesAt > 12 * 3600e3) await loadFiles();
-    key = null; reqId = 1;
+    if (Date.now() - filesAt > 12 * 3600e3 || filesOf !== (FV.items_hash || '')) await loadFiles();
+    key = null; reqId = 1; sitting++;
     const t = await go({ type: 'TIME', clientVersion: 1464934649 });
     reqId = t.time;
   }
   // Справочник весит 5 МБ, а сайт бывает медленным: держим копию в браузере, чтобы не качать её после каждого обновления страницы.
+  // После техработ и при новом номере справочника (его сообщает страница игры) цены могли стать другими: старая копия не годится.
+  let filesOf = '';
   async function catalog() {
-    const place = '/autozf-catalog', shelf = await caches.open('autozf').catch(() => null);
+    const hash = FV.items_hash || '', place = '/autozf-catalog', shelf = await caches.open('autozf').catch(() => null);
     const copy = shelf && (await shelf.match(place).catch(() => null)), age = copy ? Date.now() - Number(copy.headers.get('x-saved')) : Infinity;
     const list = (x) => { if (!Array.isArray(x) || !x.length) throw new Trouble('server', 'Сайт прислал пустой справочник игры.'); return x; };
-    if (age < 12 * 36e5) try { return list(await copy.json()); } catch (e) { /* копия испорчена: скачаем заново */ }
+    if (age < 12 * 36e5 && Date.now() - age > store.get('repairs', 0) && copy.headers.get('x-hash') === hash) try { return list(await copy.json()); } catch (e) { /* копия испорчена: скачаем заново */ }
     const text = await (await request('/zombiesp/items', { method: 'POST' }, 5 * 60e3)).text(), fresh = list(JSON.parse(text));
-    if (shelf) await shelf.put(place, new Response(text, { headers: { 'x-saved': String(Date.now()) } })).catch(() => {});
+    if (shelf) await shelf.put(place, new Response(text, { headers: { 'x-saved': String(Date.now()), 'x-hash': hash } })).catch(() => {});
     return fresh;
   }
   let landOf = async () => {};
@@ -1347,7 +1428,7 @@
     const ri = () => { const v = dv.getInt32(p); p += 4; return v; };
     for (let i = 0, n = ri(); i < n; i++) { let l = ri(), s = ''; while (l-- > 0) s += String.fromCharCode(soc[p++]); p++; const rect = [ri(), ri(), ri(), ri()]; const k = ri(); p += 12 * k; sizes[s] = rect; }
     const world = async (name) => { const w8 = await res(name + '.bin'), wd = new DataView(w8.buffer), cols = wd.getInt32(0), rows = wd.getInt32(4), map = []; for (let y = 0, q = 8; y < rows; y++) { const row = []; for (let x = 0; x < cols; x++, q += 4) row.push(wd.getInt32(q)); map.push(row); } return map; };
-    MAP = await world('world'); SOC = sizes; filesAt = Date.now();
+    MAP = await world('world'); SOC = sizes; filesAt = Date.now(); filesOf = FV.items_hash || ''; proven = new Set();
     landOf = async (loc) => { const f = (IT[loc] || {}).mapFile; if (lands[loc] || !f || !DG[f + '.bin']) return; try { lands[loc] = await world(f); } catch (e) { if (e.kind === 'stop') throw e; } }; // без карты на острове только собираем и сажаем
   }
 
@@ -1804,7 +1885,7 @@
       say('надеваю для задания: ' + nm(id));
       return [...ev, put(id)];
     }
-    if (was) { keep('look', null); if (was.hatId !== now1.hatId || was.dressId !== now1.dressId) ev.push({ type: 'settings', action: 'setPlayerSettings', playerSettings: { ...now1, ...was } }); }
+    if (was) { keep('look', null); oldLook = was; if (was.hatId !== now1.hatId || was.dressId !== now1.dressId) ev.push({ type: 'settings', action: 'setPlayerSettings', playerSettings: { ...now1, ...was } }); }
     return ev;
   }
   const isClothes = (i, budget) => i.type === 'clothes' && !i.buyCash && i.buyCoins > 0 && i.buyCoins <= budget && (i.level || 0) <= S.level && !i.startSellingDate && !i.endSellingDate && sold(i.id);
@@ -1840,7 +1921,7 @@
   let treeBoxes = null;
   const fromTree = (o) => {
     if (!treeBoxes || treeBoxes.of !== items) treeBoxes = { of: items, ids: new Set(items.filter((i) => ['woodTree', 'stone', 'fruitTree'].includes(i.type) && i.box).map((i) => bare(i.box))) };
-    return T(o) === 'pickupBox' && treeBoxes.ids.has(bare(o.item)) && isFree(IT[bare(o.item)]);
+    return T(o) === 'pickupBox' && treeBoxes.ids.has(bare(o.item)) && isFree(IT[bare(o.item)]) && !(IT[bare(o.item)].openingPrice || []).length; // запертый сундук тоже бывает от дерева
   };
   // Полив плодовых деревьев у друзей: как в игре, до 20 в сутки, у каждого раз, у соседей-ботов нельзя, созревшее не поливают.
   const WATER = 20, watered = () => S.remoteFertilizeFruitTree || [];
@@ -1869,7 +1950,7 @@
   }
   // Бесплатные игры в своих постройках. Платные (playCost) и те, что в конце меняют саму постройку (actions), не трогаем.
   const GAMES = ['roulette', 'oneHandBandit', 'fillToLimit'];
-  const freeGames = (o) => (o ? (IT[bare(o.item)] || {}).games || [] : []).filter((g) => GAMES.includes(g.type) && !g.playCost && !(g.actions || []).length && !(g.requirements || []).length && (o.level || 0) >= (g.level || 0));
+  const freeGames = (o) => (o ? (IT[bare(o.item)] || {}).games || [] : []).filter((g) => GAMES.includes(g.type) && !g.playCost && !g.replayCost && !g.unconditionalPlayCost && !(g.actions || []).length && !(g.requirements || []).length && (o.level || 0) >= (g.level || 0));
   // Срок даёт сервер (nextPlayTimes); свою запись держим, чтобы после отказа не повторять каждый круг.
   function playedGame(e) {
     const g = freeGames(G.find((o) => o.id === e.objId)).find((x) => x.id === e.extraId), list = store.get('played.' + user, {});
@@ -3685,6 +3766,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     if (shared.trouble && shared.trouble !== 'login') { shared.trouble = shared.problem = ''; publish(); } // новая попытка: прежняя ошибка уже не важна, в журнале она осталась
     if (key === null || Date.now() - connected > 12 * 60 * MINUTE) { doing('Открывает игру'); await connect(); connected = Date.now(); }
     await restart();
+    if (filesAt < store.get('repairs', 0)) { await loadFiles(); await restart(); }
     if (step && before && before.user === user) tally(step);
     step = ''; before = { user, xp: S.experience, coins: S.gameMoney };
   }
@@ -3694,6 +3776,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     const kind = e instanceof Trouble ? e.kind : 'bug', calmly = settings.careful;
     if (kind === 'bug') { console.error('autoZF:', e); store.set('errors', [...store.get('errors', []), { t: Date.now(), v: VERSION, phase: shared.phase, text: String(e.stack || e.message).replace(/https?:\/\/\S+?(?=:\d+:\d+)/g, '').slice(0, 600) }].slice(-10)); shareReport(60); }
     shared.trouble = kind;
+    if (kind === 'maint') store.set('repairs', Date.now());
     if (kind === 'halt') { shared.problem = e.message; return 0; } // причину halt() уже записал
     if (fine >= 30) fails = {}; // после прошлой беды долго всё шло хорошо: это не «подряд»
     fine = 0;

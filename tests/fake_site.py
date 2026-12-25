@@ -74,6 +74,8 @@ def form(kind, player):
 class FakeSite:
     def __init__(self):
         self.logged_in, self.csp, self.refuse = True, "", False
+        self.kicked, self.items_hash = False, None  # играют в другом окне; номер справочника
+        self.surprise = None  # что сервер вдруг стал продавать за зомбаксы: номер вещи → цена
         self.key, self.keys, self.events, self.posts, self.paths, self.other = 1, 0, [], [], [], []
         self.dug, self.missions, self.talk, self.news = [], [], [], ""
         self.swaps, self.level, self.wishes = "", 3, {}
@@ -144,8 +146,8 @@ class FakeSite:
         return [e for e in self.events if e.get("action") == action]
 
     def steal(self):
-        """Игру открыли в другом окне: прежний ключ больше не действует."""
-        self.key += 1
+        """Игру открыли в другом окне: прежняя сессия больше не действует. Ключ при этом не меняется."""
+        self.kicked = True
 
     # Страницы
 
@@ -209,6 +211,7 @@ class FakeSite:
         body = "<h1>Зомби Ферма</h1><p>Новости сайта.</p>"
         if path == "/play" and self.logged_in:
             values = {"channelid": "1", "siteid": "103", "UID": "777", "auth": "SECRET"}
+            values |= {"items_hash": self.items_hash} if self.items_hash else {}
             pairs = ",".join(
                 f"{k}: {json.dumps(v)}" for k, v in (values | {"digestVer": "v1"}).items()
             )
@@ -240,11 +243,11 @@ class FakeSite:
         body = json.loads(data)
         reply = {"cmd": body["type"], "id": str(body["id"])}
         if body["type"] == "TIME":
-            self.key += 1
+            self.kicked = False  # сам ключ на живом сервере во всех сессиях один и тот же
             start = f"{body['id']}SECRET"
             assert body["auth"] == md5(start + salt(start))
             reply |= {"key": f"zf:{self.key}", "time": 1000}
-        elif body["sig"] != md5(f"zf:{self.key}{body['id']}SECRETlocal"):
+        elif self.kicked or body["sig"] != md5(f"zf:{self.key}{body['id']}SECRETlocal"):
             reply = {"cmd": "ERR", "msg": "SERVER_OTHER_WINDOW"}
         elif body["type"] == "START":
             reply["state"] = {
@@ -325,6 +328,8 @@ class FakeSite:
         if self.isle != "main":
             self.abroad.append(event)
         action = event["action"]
+        if action in ("buy", "cook", "craft"):
+            self.cash -= (self.surprise or {}).get(event.get("itemId"), 0)
         if action in self.stubborn:
             return None
         ground = self.isles.get(self.isle, self.objects)
