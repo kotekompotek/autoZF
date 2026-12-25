@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.28.0
+// @version      1.28.1
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.28.0';
+  const VERSION = '1.28.1';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -868,7 +868,8 @@
     const held = (o) => (/^cook/.test(T(o)) && !o.isUp ? 0 : holds(o)); // повар с заказами, которого сервер остановил, мозга не держит
     let busy = G.reduce((a, o) => a + held(o), 0) + otherIslands().reduce((a, l) => a + (l.occupiedBrainsCount || 0), 0) + selfBrain(), waiting = 0;
     return {
-      take(o) { const after = busy - held(o) + brainCost(o); if (known && after > busy && after > total) { waiting++; return false; } busy = after; return true; },
+      // Работающих бывает больше, чем мозгов: купленный кончился или сосед откопался. Тогда лишних сервер отзывает сам, и снова их не отправить.
+      take(o) { const was = held(o), after = busy - was + brainCost(o); if (known && after > total) { waiting++; busy -= was; return false; } busy = after; return true; },
       get waiting() { return waiting; },
     };
   }
@@ -1858,6 +1859,7 @@
   }
   // Кладоискатель, Звездочёт, Рыбак: забрать мешки (materials здесь число) и отправить искать, если отдыхает.
   const isDigger = (o) => /^diggerGrave/.test(T(o));
+  let wasUnder = false; // был ли игрок закопан в прошлом круге
   let waitingBrains = 0; // скольким не хватило мозга в прошлом круге
   function diggers(desk) {
     return G.filter(isDigger).flatMap((o) => [
@@ -2272,8 +2274,10 @@
     for (const [u, at] of Object.entries(was.sent || {})) if (!buried.has(u) && at + BURY_REST > t) rest[u] = Math.max(rest[u] || 0, at + BURY_REST); // прошлый раз не лёг: сервер отказал
     const bots = Array.from({ length: 10 }, (_, i) => FV.channelid + '.' + FV.siteid + '.b' + (i + 1)).filter((u) => !buried.has(u) && !rest[u]);
     const bury = (slot) => { const u = bots.shift(); sentNow[u] = t; ev.push({ type: 'bury', action: 'bury', user: u, slot }); };
-    if (on('bury')) (S.burySlots || []).forEach((x, slot) => { if (x.enabled && !x.user && bots.length) bury(slot); });
-    if (on('bury') && goal() === 'story' && (S.playerStatus || {}).canBury !== false) { // места заняты своими же соседями-ботами: меняем их на отдохнувших
+    const under = !!S.buriedBy; // игрока самого закопали: закапывать соседей сервер не даёт (SERVER_CANT_DIG_WHILE_BURIED), и лишних мозгов не будет
+    if (on('bury') && under !== wasUnder) { wasUnder = under; if (under) say('вас закопал другой игрок: пока вы не откопаетесь в игре, соседей закапывать нельзя, и мозгов для рабочих меньше'); }
+    if (on('bury') && !under) (S.burySlots || []).forEach((x, slot) => { if (x.enabled && !x.user && bots.length) bury(slot); });
+    if (on('bury') && !under && goal() === 'story' && (S.playerStatus || {}).canBury !== false) { // места заняты своими же соседями-ботами: меняем их на отдохнувших
       const mine = (S.burySlots || []).map((x, slot) => ({ ...x, slot })).filter((x) => /\.b\d+$/.test(x.user || '')), n = Math.max(0, ...plotQuests().flatMap(undone).filter((x) => ['bury', 'digOut'].includes(x.t.type)).map((x) => x.left));
       let swapped = 0;
       for (const x of mine.slice(0, n)) {
@@ -2286,8 +2290,9 @@
     await placeWorkers();
     const desk = brainDesk(), kitchen = on('cook') ? cooks().filter((e) => e.action !== 'start' || desk.take(G.find((o) => o.id === e.objId))) : []; // повару мозг нужнее: он зарабатывает больше
     const busy = new Set(G.map((o) => o.target && o.target.id).filter(Boolean));
-    if (on('workers')) for (const g of route(G.filter(isWorker))) {
-      for (const mat of g.materials || []) ev.push(item('pick', { objId: g.id, itemId: mat.slice(1) }));
+    const crew = on('workers') ? route(G.filter(isWorker)) : [];
+    for (const g of crew) for (const mat of g.materials || []) ev.push(item('pick', { objId: g.id, itemId: mat.slice(1) })); // сначала у всех: пока добыча не забрана, рабочий держит мозг
+    for (const g of crew) {
       if (g.jobEndTime > t || (crewNow && !crewNow.has(g.id))) continue; // в «Очистке» работают только те, кто в плане
       const kind = T(g).startsWith('wood') ? 'woodTree' : 'stone', own = g.target && g.target.id;
       const c = G.filter((o) => T(o) === kind && o.materialCount > 0 && reachable(o) && (o.id === own || !busy.has(o.id)))

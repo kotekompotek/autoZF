@@ -411,6 +411,42 @@ def test_worker_waits_at_home_for_a_free_brain(web, brains, sent):
     assert "SERVER_NO_BRAINS" not in log and ("ждут свободного мозга" in log) == (sent < 2)
 
 
+@pytest.mark.parametrize(("brains", "sent"), [(3, 3), (2, 2), (1, 1)])
+def test_workers_the_server_called_back_are_not_sent_again(web, brains, sent):
+    """Все трое вернулись с добычей и держат мозг, а мозгов стало меньше: лишние остаются дома."""
+    browser = web(with_items(*kitchen()))
+    site = browser.site
+    site.objects += [site.obj(70 + n, "TREE", 70 + n * 3, 70, materialCount=5) for n in range(3)]
+    site.objects += [site.obj(60 + n, "WG", 60 + n * 3, 66, materials=["@S_19"], jobEndTime=-1,
+                              target={"id": 70 + n}) for n in range(3)]  # fmt: skip
+    site.brains, site.extra = brains, {"playerStatus": {"id": "PS", "useBrain": False}}
+    page = browser.open(
+        **{"autozf.settings": {"hire": False}, "autozf.guests.1.103.777": busy_day()}
+    )
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert len(site.did("gain")) == sent
+    acts = [e["action"] for e in site.events if e.get("objId") in (60, 61, 62)]
+    assert (
+        acts == ["pick"] * 3 + ["gain"] * sent
+    )  # добыча забирается у всех раньше, чем уходит первый
+
+
+@pytest.mark.parametrize(("buried", "tries"), [(True, 0), (False, 2)])
+def test_buried_player_does_not_bury_neighbours(web, buried, tries):
+    """Игрока закопал другой: сервер не даёт закапывать, и бот не пробует, а говорит почему."""
+    browser = web()
+    browser.site.bury_slots = [{"enabled": True, "user": None} for _ in range(2)]
+    browser.site.extra = {"buriedBy": "1.103.555"} if buried else {}
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert len(browser.site.did("bury")) == tries
+    log = str(state(page)["log"])
+    assert ("вас закопал другой игрок" in log) == buried
+    assert "сервер отказал" not in log and "1.103.555" not in log
+
+
 def own_island(web, travel=None, stored=None):
     """Свой остров с грядками и дровосеком, на него ведёт пристань."""
     pier = {"id": "PIER", "type": "pier", "name": "Пристань", "objAnim": ["small"],
