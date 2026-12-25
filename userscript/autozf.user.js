@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.28.1
+// @version      1.29.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.28.1';
+  const VERSION = '1.29.0';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -72,7 +72,8 @@
       ['hire', 'Нанимать новых', 'За монеты, пока хватает мозгов.', true],
       ['islands', 'Заходить на другие свои острова', 'Только туда, где вы уже были и куда проезд бесплатный: собрать урожай, посадить заново на готовых грядках, отправить рабочих. Ничего не строит и не покупает, кроме семян. Новое: вживую ещё не проверено.', false],
       ['moreCooks', 'Покупать поваров', '50 000 монет каждый, всего до четырёх, если на них хватает мозгов. Повар окупается меньше чем за сутки, но его два мозга заберёт у рабочих. Трёх поваров просит задание «Шопинг».', false],
-      ['bury', 'Закапывать соседей-ботов', 'Каждый даёт мозг для работника. Живых игроков скрипт не трогает.', true],
+      ['cookPlots', 'Убирать пустые грядки под поваров', 'Для цели «Сюжет» и только вместе с покупкой поваров. Когда повару негде встать, бот перестаёт сажать на нужном месте и убирает грядки, как только они опустеют. Растения не трогает, под одного повара убирает не больше 12, на ферме оставляет не меньше 100.', false],
+      ['bury', 'Закапывать соседей-ботов', 'Каждый даёт мозг для работника. Живых игроков скрипт не трогает. Если закопали вас, сам откапывается: пока вы в земле, закапывать соседей нельзя.', true],
     ]],
     ['Постройки', [
       ['upgrade', 'Улучшать постройки', 'Когда на складе есть всё нужное.', true],
@@ -936,7 +937,7 @@
     if (!plot || !wantsCook(budget)) return null;
     const spot = nearSpot(id, plot.x, plot.y, placed);
     if (spot) return item('buy', { objId, itemId: id, x: spot[0], y: spot[1] });
-    if (allowedNow('room' + id)) { banned.set('room' + id, Date.now() + 6 * 36e5); say('на повара монет хватает, но для него нет места на ферме', true); }
+    if (!(yard && yard.id === id) && allowedNow('room' + id)) { banned.set('room' + id, Date.now() + 6 * 36e5); say('на повара монет хватает, но для него нет места на ферме', true); }
     return null;
   }
 
@@ -976,13 +977,15 @@
     const it = o && typeof o.item === 'string' && IT[bare(o.item)];
     return !!it && ['ground', 'slag', 'seed'].includes(it.type) && it.sellCoins > 0 && Number.isInteger(o.id) && G.filter((x) => x.id === o.id).length === 1 && !!rectOf(o);
   }
+  let doomedFor = ''; // под что их удаляем: от этого зависит, чьё разрешение нужно
   let doomed = new Map(); // грядки, которые решено удалить: номер → какой она была при решении
-  const mayDestroy = (id) => { const o = scene.get(id), was = doomed.get(id); return (clearing() ? settings.clearPlots === true : yardAllowed() && T(o) === 'ground') && isBed(o) && !!was && was.item === o.item && was.x === o.x && was.y === o.y; };
+  const mayDestroy = (id) => { const o = scene.get(id), was = doomed.get(id); return (clearing() ? settings.clearPlots === true : yardAllowed(doomedFor) && T(o) === 'ground') && isBed(o) && !!was && was.item === o.item && was.x === o.x && was.y === o.y; };
   const isJunk = (id) => on('sellJunk') && T(scene.get(id) || { item: '' }) === 'decoration'; // украшения продаёт своя настройка
   // «Сюжет»: место под постройку из плана. Выбираем участок, где грядок меньше и урожай ближе, новое там не сажаем,
   // а когда все его грядки опустеют, убираем их. Растения не трогаем никогда.
   const YARD = { most: 12, leave: 100 }; // грядок под одну постройку; сколько грядок останется на ферме в любом случае
-  const yardAllowed = () => goal() === 'story' && !mask && settings.storyPlots === true && allowedNow('beds');
+  const COOK = 'SC_COOK_GRAVE';
+  const yardAllowed = (id) => goal() === 'story' && !mask && settings[id === COOK ? 'cookPlots' : 'storyPlots'] === true && allowedNow('beds'); // у построек и у поваров разрешения отдельные
   let yard = null; // { id, beds: номер → где стояла, done: место уже свободно и ждёт покупки }
   function findYard(id) {
     const c = SOC[((IT[id] || {}).objAnim || [])[0]], N = 128, beds = G.filter(isBed);
@@ -1003,9 +1006,8 @@
   }
   async function makeYard() { // раз за круг, перед посадкой; возвращает постройку, под которую место держим
     const money = S.gameMoney - settings.reserve - TILL;
-    if (!yardAllowed() || !on('build') || !home) { yard = null; return ''; }
-    const list = [...storyPlan().tight, ...storyPlan().buy], at = G.find(isPlot);
-    if (!at) return '';
+    const list = !home ? [] : [...(yardAllowed() && on('build') ? [...storyPlan().tight, ...storyPlan().buy] : []), ...(yardAllowed(COOK) && wantsCook(money) ? [COOK] : [])], at = G.find(isPlot);
+    if (!at || !list.length) { yard = null; return ''; }
     if (yard && (!list.includes(yard.id) || yard.done && !nearSpot(yard.id, at.x, at.y))) yard = null;
     if (yard && yard.done) return yard.id;
     if (yard && nearSpot(yard.id, at.x, at.y)) { banned.delete('room' + yard.id); storyMemo = null; yard = null; return ''; } // место нашлось и без этого: дерево срубили или ферму переставили
@@ -1164,8 +1166,8 @@
   async function removeBeds(list, forWhom) { // единственное место, где скрипт удаляет грядки
     await restart(); readSettings(); // состояние и настройка могли измениться, пока решали
     const now1 = list.map((o) => G.find((x) => x.id === o.id));
-    if (!(clearing() ? mayDig() : yardAllowed()) || now1.some((o, i) => !isBed(o) || o.item !== list[i].item || o.x !== list[i].x || o.y !== list[i].y)) { say('грядки не трогаю: ферма или настройка изменились'); return false; }
-    doomed = new Map(now1.map((o) => [o.id, { item: o.item, x: o.x, y: o.y }]));
+    if (!(clearing() ? mayDig() : yardAllowed(forWhom)) || now1.some((o, i) => !isBed(o) || o.item !== list[i].item || o.x !== list[i].x || o.y !== list[i].y)) { say('грядки не трогаю: ферма или настройка изменились'); return false; }
+    doomedFor = forWhom; doomed = new Map(now1.map((o) => [o.id, { item: o.item, x: o.x, y: o.y }]));
     const ripe1 = (o) => T(o) === 'seed' && o.jobFinishTime <= now(), full1 = now1.filter((o) => T(o) === 'seed');
     try { await take(await act(now1.flatMap((o) => [...(ripe1(o) ? [item('pick', { objId: o.id })] : []), item('sell', { objId: o.id })]))); } finally { doomed = new Map(); }
     await restart();
@@ -1791,7 +1793,7 @@
       if (IT[first].buyCoins > budget) quest.splice(0, quest.length, ...quest.filter((x) => IT[x].buyCoins <= budget / 10));
       quest.unshift(...next.filter((x) => !quest.includes(x)));
     }
-    if (yard && yard.done && !look) quest.splice(0, quest.length, yard.id);
+    if (yard && yard.done && yard.id !== COOK && !look) quest.splice(0, quest.length, yard.id);
     for (const id of quest) {
       const spot = canBuy(IT[id], budget) && nearSpot(id, plot.x, plot.y, placed);
       if (!spot && next.includes(id) && canBuy(IT[id], budget) && allowedNow('room' + id)) { banned.set('room' + id, Date.now() + 6 * 36e5); say('для постройки «' + nm(id) + '» нет места на ферме, 6 часов беру другие', true); }
@@ -2270,19 +2272,28 @@
     if (on('workers')) for (const o of route(G.filter(fromTree))) ev.push(item('pick', { objId: o.id })); // сундуки от срубленных деревьев и камней
     // закопать соседей-ботов в свободные слоты: каждый даёт мозг (настоящих игроков не трогаем)
     // Откопанного соседа сервер пять минут не даёт закопать снова (SERVER_TOO_FAST_BURY), поэтому на его место идёт другой
-    const buried = new Set((S.burySlots || []).map((x) => x.user).filter(Boolean)), was = store.get('bury.' + user, {}), rest = Object.fromEntries(Object.entries(was.rest || {}).filter(([, until]) => until > t)), sentNow = {};
-    for (const [u, at] of Object.entries(was.sent || {})) if (!buried.has(u) && at + BURY_REST > t) rest[u] = Math.max(rest[u] || 0, at + BURY_REST); // прошлый раз не лёг: сервер отказал
+    const real = Date.now(); // записи переживают перезагрузку страницы, а now() начинается с нуля: до 1.29.0 соседи из-за этого «отдыхали» лишние часы
+    const buried = new Set((S.burySlots || []).map((x) => x.user).filter(Boolean)), was = store.get('bury.' + user, {}), rest = Object.fromEntries(Object.entries(was.rest || {}).filter(([, until]) => until > real)), sentNow = {};
+    for (const [u, at] of Object.entries(was.sent || {})) if (!buried.has(u) && at + BURY_REST > real) rest[u] = Math.max(rest[u] || 0, at + BURY_REST); // прошлый раз не лёг: сервер отказал
     const bots = Array.from({ length: 10 }, (_, i) => FV.channelid + '.' + FV.siteid + '.b' + (i + 1)).filter((u) => !buried.has(u) && !rest[u]);
-    const bury = (slot) => { const u = bots.shift(); sentNow[u] = t; ev.push({ type: 'bury', action: 'bury', user: u, slot }); };
-    const under = !!S.buriedBy; // игрока самого закопали: закапывать соседей сервер не даёт (SERVER_CANT_DIG_WHILE_BURIED), и лишних мозгов не будет
-    if (on('bury') && under !== wasUnder) { wasUnder = under; if (under) say('вас закопал другой игрок: пока вы не откопаетесь в игре, соседей закапывать нельзя, и мозгов для рабочих меньше'); }
+    const bury = (slot) => { const u = bots.shift(); sentNow[u] = real; ev.push({ type: 'bury', action: 'bury', user: u, slot }); };
+    // Игрока самого закопали: закапывать соседей сервер не даёт (SERVER_CANT_DIG_WHILE_BURIED), и лишних мозгов не будет. Откапываемся сами,
+    // как кнопкой в игре. Обычно сразу; если сервер отложит, в состоянии есть buriedUntil. Зомбаксы при этом сторожит restart().
+    const under = !!S.buriedBy, digging = under && S.buriedUntil > t;
+    if (on('bury') && under && !digging && allowedNow('selfDig')) {
+      banned.set('selfDig', Date.now() + 30 * MINUTE);
+      ev.push({ type: 'bury', action: 'digOut', user, slot: -1 });
+      say('вас закопал другой игрок: откапываюсь. До этого соседей закапывать нельзя, и мозгов для рабочих меньше');
+    }
+    if (on('bury') && wasUnder && !under) say('вы откопаны: снова закапываю соседей ради мозгов');
+    wasUnder = under;
     if (on('bury') && !under) (S.burySlots || []).forEach((x, slot) => { if (x.enabled && !x.user && bots.length) bury(slot); });
     if (on('bury') && !under && goal() === 'story' && (S.playerStatus || {}).canBury !== false) { // места заняты своими же соседями-ботами: меняем их на отдохнувших
       const mine = (S.burySlots || []).map((x, slot) => ({ ...x, slot })).filter((x) => /\.b\d+$/.test(x.user || '')), n = Math.max(0, ...plotQuests().flatMap(undone).filter((x) => ['bury', 'digOut'].includes(x.t.type)).map((x) => x.left));
       let swapped = 0;
       for (const x of mine.slice(0, n)) {
         if (!bots.length) break; // сменить некем: пустое место отняло бы мозг у рабочих
-        ev.push({ type: 'bury', action: 'digOut', user: x.user, slot: -1 }); rest[x.user] = t + BURY_REST; bury(x.slot); swapped++;
+        ev.push({ type: 'bury', action: 'digOut', user: x.user, slot: -1 }); rest[x.user] = real + BURY_REST; bury(x.slot); swapped++;
       }
       if (swapped) say('откапываю соседей и закапываю других для задания: ' + swapped);
     }
@@ -2415,9 +2426,9 @@
     const hire = !on('hire') || buy.some((e) => e.itemId === 'D_FLOWER1') ? null : hirePlan(purse, placed, nextId);
     if (hire && !saving) budget -= IT[hire.itemId].buyCoins;
     if (hire) buy.push(hire);
-    const chef = saving ? null : cookPlan(budget, hire ? [...placed, { item: '@' + hire.itemId, x: hire.x, y: hire.y }] : placed, nextId + (hire ? 1 : 0));
+    const forChef = freed === COOK ? placed.filter((x) => !kept.includes(x)) : placed, chef = saving ? null : cookPlan(budget, hire ? [...forChef, { item: '@' + hire.itemId, x: hire.x, y: hire.y }] : forChef, nextId + (hire ? 1 : 0));
     if (chef) { budget -= IT[chef.itemId].buyCoins; buy.push(chef); }
-    const till = seedMoney(), spare = (story() ? TILL : till) + (!chef && !saving && wantsCook(Infinity) && allowedNow('roomSC_COOK_GRAVE') ? IT.SC_COOK_GRAVE.buyCoins : 0); // повар окупается быстрее постройки: сначала копим на него
+    const till = seedMoney(), spare = (story() ? TILL : till) + (!chef && !saving && wantsCook(Infinity) && (allowedNow('room' + COOK) || (yard && yard.id === COOK)) ? IT.SC_COOK_GRAVE.buyCoins : 0); // повар окупается быстрее постройки: сначала копим на него
     // одно улучшение постройки за цикл, если всё есть на складе и запас под задания цел (plan_upgrade)
     const have = Object.fromEntries(S.storageItems.map((x) => [bare(x.item), x.count]));
     const asks = new Set(story() ? storyPlan().focus.filter((x) => x.asked).map((x) => x.o) : []);
@@ -2435,7 +2446,7 @@
     }
     const [made, left] = on('craft') ? crafts(Math.max(0, budget - till)) : [[], Math.max(0, budget - till)];
     buy.push(...made); budget = Math.min(budget, left + till);
-    const taken = [hire, chef].filter(Boolean), house = !on('build') || buy.some((e) => e.itemId === 'D_FLOWER1') ? null : buildingPlan(budget - spare, [...placed.filter((x) => !kept.includes(x)), ...taken.map((e) => ({ item: '@' + e.itemId, x: e.x, y: e.y }))], nextId + taken.length);
+    const taken = [hire, chef].filter(Boolean), house = !on('build') || buy.some((e) => e.itemId === 'D_FLOWER1') ? null : buildingPlan(budget - spare, [...placed.filter((x) => freed === COOK || !kept.includes(x)), ...taken.map((e) => ({ item: '@' + e.itemId, x: e.x, y: e.y }))], nextId + taken.length);
     if (house) buy.push(house);
     if (!saving) { buy.push(...questDecor(budget - spare - (house ? IT[house.itemId].buyCoins : 0), [...placed, ...[house, hire, chef].filter(Boolean).map((e) => ({ item: '@' + e.itemId, x: e.x, y: e.y }))], nextId + taken.length + 1)); buy.push(...dress(budget - spare)); }
     // подарить со склада то, что просят задания; получатель — сосед-бот (plan_quest_gifts)
@@ -3683,7 +3694,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     refusalNote(); fails = {}; shared.cycles++; goalNote();
     // пока обходили друзей, урожай мог созреть: тогда следующий круг через минуту
     const t = now();
-    const times = ripe() || idleCook() ? [t] : G.map((o) => o.jobFinishTime || o.jobEndTime).filter((x) => x > t), signed = (n) => (n >= 0 ? '+' : '−') + Math.abs(n).toLocaleString('ru');
+    const times = ripe() || idleCook() || (wasUnder && !S.buriedBy) /* только что откопались: пора закапывать соседей */ ? [t] : [...G.map((o) => o.jobFinishTime || o.jobEndTime), S.buriedBy ? S.buriedUntil : 0].filter((x) => x > t), signed = (n) => (n >= 0 ? '+' : '−') + Math.abs(n).toLocaleString('ru');
     say('круг закончен: опыт ' + signed(S.experience - was.xp) + ', монеты ' + signed(S.gameMoney - was.coins));
     const daily = (touring() || hunting()) && !walkLeft, [least, most] = settings.careful ? [15, 60] : [1, 15], back = settings.careful && WALKS[goal()] && walkLeft, ready1 = back ? 0 : times.length ? Math.min(...times) - t : most * MINUTE;
     const wait = daily ? Math.max(began + DAY - Date.now(), MINUTE) : Math.min(Math.max(ready1 + 5e3, least * MINUTE), most * MINUTE);
@@ -3939,7 +3950,7 @@ const walk = guests().walk; // у кого не было мест или лим�
       if (pending) { const name = pending; pending = ''; await perform(name); if (!alive()) break; }
       let delay = hurry ? 0 : walkRest();
       hurry = false;
-      const wish = () => JSON.stringify([settings.goal, settings.clearFirst, settings.clearPlots, settings.storyPlots]), asked1 = wish();
+      const wish = () => JSON.stringify([settings.goal, settings.clearFirst, settings.clearPlots, settings.storyPlots, settings.cookPlots]), asked1 = wish();
       if (!delay) try { delay = await full(); if (wish() !== asked1) delay = Math.min(delay, 1000); /* цель сменили посреди круга: новый круг сразу */ } catch (e) { delay = trouble(e, true); }
       if (!alive() || pending) continue;
       shared.phase = ''; shared.nextAt = Date.now() + delay;

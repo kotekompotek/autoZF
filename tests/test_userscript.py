@@ -445,6 +445,74 @@ def test_buried_player_does_not_bury_neighbours(web, buried, tries):
     log = str(state(page)["log"])
     assert ("вас закопал другой игрок" in log) == buried
     assert "сервер отказал" not in log and "1.103.555" not in log
+    assert [(e["user"], e["slot"]) for e in browser.site.did("digOut")] == (
+        [("1.103.777", -1)] if buried else []
+    )
+
+
+def test_buried_player_digs_out_once_and_then_buries_neighbours(web):
+    """Откапывание идёт не сразу: второй раз не просит, а когда закончилось, закапывает соседей."""
+    browser = web(SOURCE.replace("shared.nextAt = Date.now() + delay;",
+                               "delay = 1500; shared.nextAt = Date.now() + delay;"))  # fmt: skip
+    site = browser.site
+    site.bury_slots = [{"enabled": True, "user": None} for _ in range(2)]
+    site.extra = {"buriedBy": "1.103.555"}
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles >= 2")
+    assert len(site.did("digOut")) == 1 and not site.did("bury")
+    site.extra = {}
+    wait_state(page, "s.log.some((l) => l.text.includes('вы откопаны'))")
+    wait_state(page, f"s.cycles >= {state(page)['cycles'] + 1}")
+    assert len(site.did("bury")) == 2 and len(site.did("digOut")) == 1
+
+
+def test_rest_of_neighbours_does_not_depend_on_page_reload(web):
+    """Срок отдыха записала прежняя вкладка по своим часам: новую он не держит."""
+    browser = web()
+    browser.site.bury_slots = [{"enabled": True, "user": None} for _ in range(4)]
+    old = {f"1.103.b{n}": 2_700_000 for n in range(1, 11)}
+    fresh = {f"1.103.b{n}": int(time.time() * 1000) + 200_000 for n in range(1, 4)}
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day(),
+                           "autozf.bury.1.103.777": {"rest": old | fresh}})  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert [e["user"][6:] for e in browser.site.did("bury")] == ["b4", "b5", "b6", "b7"]
+
+
+def test_next_round_comes_soon_after_digging_out(web):
+    """Откопали сразу: закапывать соседей начинаем через минуту, а не через четверть часа."""
+    browser = web()
+    browser.site.dig_now, browser.site.extra = True, {"buriedBy": "1.103.555"}
+    browser.site.objects = [o for o in browser.site.objects if o["item"] != "@P_1"]
+    page = browser.open(
+        **{"autozf.settings": {"careful": False}, "autozf.guests.1.103.777": busy_day()}
+    )
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert len(browser.site.did("digOut")) == 1
+    assert state(page)["nextAt"] / 1000 - time.time() < 90
+
+
+def test_paid_dig_out_stops_everything(web):
+    """Если откопаться вдруг стоит зомбаксов, бот замечает это сразу и останавливается."""
+    browser = web()
+    browser.site.extra, browser.site.dig_price = {"buriedBy": "1.103.555"}, 2
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    page.wait_for_function("(localStorage['autozf.halt'] || '').includes('Зомбаксов стало меньше')")
+    assert len(browser.site.did("digOut")) == 1
+
+
+def test_switched_off_burying_does_not_dig_out(web):
+    browser = web()
+    browser.site.extra = {"buriedBy": "1.103.555"}
+    page = browser.open(
+        **{"autozf.settings": {"bury": False}, "autozf.guests.1.103.777": busy_day()}
+    )
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert not browser.site.did("digOut")
 
 
 def own_island(web, travel=None, stored=None):
@@ -2461,6 +2529,58 @@ def test_story_can_never_sell_a_growing_bed(web):
     wait = ("if (beds.some((o) => T(o) !== 'ground')) return ''; // ещё растёт", "")
     _, _, sold = crowded_story(web, "GPPP", broken=wait)
     assert 12 not in sold and 13 not in sold  # последняя проверка перед отправкой
+
+
+def crowded_for_cook(web, row, soon=False, **settings):
+    """Ферма сплошь в грядках, задание просит повара 8×8, встать ему негде."""
+    cook = {"id": "SC_COOK_GRAVE", "type": "cookGrave", "name": "Повара", "brainsCount": 2,
+            "buyCoins": 50000, "level": 1, "objAnim": ["single"]}  # fmt: skip
+    house = building(HOUSE, needs(S_1=500), buyCoins=2000) | {"objAnim": ["single"]}
+    source = with_items(*crew_items(), cook, house, quest_of("Q_1", ("buy", "SC_COOK_GRAVE", 1)))
+    source = source.replace("leave: 100", "leave: 4")
+    if soon:
+        source = source.replace("shared.nextAt = Date.now() + delay;",
+                                "delay = 1500; shared.nextAt = Date.now() + delay;")  # fmt: skip
+    browser, site = clear_farm(web, bed_row(row), {}, brains=0, size=(16, 8), source=source)
+    site.coins, site.prices, site.missions = 90000, {"S_1": 22}, [OPEN]
+    allowed = {"goal": "story", "moreCooks": True, "cookPlots": True} | settings
+    page = browser.open(**{"autozf.settings": allowed, "autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt && !s.problem")
+    sold = sorted(e["objId"] for e in site.did("sell") if e.get("objId"))
+    return site, page, sold, [e for e in site.did("buy") if e["itemId"] == "SC_COOK_GRAVE"]
+
+
+@pytest.mark.parametrize("yards", [True, False])
+def test_story_clears_empty_beds_for_a_cook(web, yards):
+    """Разрешение под поваров своё, от разрешения под постройки не зависит."""
+    site, page, sold, cooks = crowded_for_cook(web, "GGPP", storyPlots=yards)
+    assert sold == [10, 11, 12, 13] and [(e["x"], e["y"]) for e in cooks] == [(0, 0)]
+    assert {o["id"] for o in site.objects if o["item"] == "@P_1"} >= {14, 15, 16, 17}
+    log = str(state(page)["log"])
+    assert "место для «Повара»" in log and "нет места на ферме" not in log
+
+
+@pytest.mark.parametrize("change", [
+    {"cookPlots": False}, {"cookPlots": False, "storyPlots": True}, {"moreCooks": False}, {"goal": "money"},
+])  # fmt: skip
+def test_beds_stay_without_permission_for_cooks(web, change):
+    _, _, sold, cooks = crowded_for_cook(web, "GGPP", **change)
+    assert not sold and not cooks
+
+
+def test_cook_waits_until_the_beds_are_empty(web):
+    """Растение не трогает; созрело и собрано — убирает грядки и ставит повара."""
+    site, page, sold, cooks = crowded_for_cook(web, "GPPP", soon=True)
+    assert not sold and not cooks
+    assert not [e for e in site.did("buy") if e.get("objId") in (10, 11)]
+    for o in site.objects:
+        if o["id"] in (12, 13):
+            o.update(jobFinishTime=-1)
+    wait_state(page, f"s.cycles >= {state(page)['cycles'] + 3}")
+    sold = sorted(e["objId"] for e in site.did("sell") if e.get("objId"))
+    cooks = [e for e in site.did("buy") if e["itemId"] == "SC_COOK_GRAVE"]
+    assert sold == [10, 11, 12, 13] and len(cooks) == 1
 
 
 def quest_of(name, *tasks, **extra):
