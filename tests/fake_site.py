@@ -393,6 +393,8 @@ class FakeSite:
         elif action == "remoteThanksgiving":
             self.tables.append({"user": self.here})
         if action == "bury":
+            if self.extra.get("buriedBy"):
+                return {"id": event["id"], "type": "alert", "msg": "SERVER_CANT_DIG_WHILE_BURIED"}
             if self.bury_refusal:
                 return {"id": event["id"], "type": "alert", "msg": self.bury_refusal}
             if (
