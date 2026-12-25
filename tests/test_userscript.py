@@ -112,7 +112,7 @@ class Browser:
     def open(self, path="/", allowed=True, **stored):
         """Открыть вкладку. allowed: человек пользовался скриптом до 1.23.0 и подтвердил, что поддержка ему разрешила."""
         if allowed and not self.context.pages:
-            stored = {"autozf.schema": 1, **stored}
+            stored = {"autozf.schema": 1, "autozf.seeds.1.103.777": [], **stored}
         if allowed:
             stored = {"autozf.allowed": True, **stored}
         page = self.context.new_page()
@@ -370,19 +370,23 @@ def test_secret_treasure_is_dug_in_one_place(web):
     assert "нашёл секретный клад" in log and "сервер отказал" not in log
 
 
-@pytest.mark.parametrize("spades", [0, 5])
-def test_unfinished_treasure_takes_spades_or_waits_for_tomorrow(web, spades):
+@pytest.mark.parametrize(("spades", "before", "allowed"), [
+    (0, 0, False), (5, 0, False), (5, 5, False), (5, 5, True), (5, 3, False),
+])  # fmt: skip
+def test_unfinished_treasure_takes_spades_or_waits_for_tomorrow(web, spades, before, allowed):
+    """Суперлопаты, которые были у игрока до бота, остаются на складе."""
     browser, day = digging(web, FENCES)
     site = browser.site
     site.klads, site.storage = {"1.103.20": (53, 6)}, {"SHOVEL_EXTRA": spades}
     known = {"1.103.20": {"id": 53, "item": "FENCE", "n": 0, "at": 0}}
-    page = browser.open(**{"autozf.guests.1.103.777": day})
+    page = browser.open(**{"autozf.guests.1.103.777": day, "autozf.settings": {"oldStock": allowed},
+                           "autozf.before.1.103.777": {"SHOVEL_EXTRA": before}})  # fmt: skip
     page.evaluate("k => { for (const u in k) k[u].at = Date.now(); localStorage['autozf.klads.1.103.777'] = JSON.stringify(k); }", known)  # fmt: skip
     launch(page)
     wait_state(page, "s.cycles === 1 && s.nextAt")
     dug = dug_at(site)
     saved = page.evaluate("JSON.parse(localStorage['autozf.klads.1.103.777'])")
-    if spades:  # пять бесплатных и две супер-лопаты: на седьмой клад кончился
+    if allowed or spades - before >= 2:  # на седьмой копке клад кончился
         assert dug == [53] * 7 and saved == {}
     else:
         assert dug == [53] * 5 and saved["1.103.20"]["n"] == 5
@@ -2538,6 +2542,90 @@ def test_story_keeps_coins_for_the_quest_before_other_buildings(web, asked, buil
     site, _ = play_goal(web, "story", *rows, objects=[("B_OTHER", {"level": 0})], coins=21000,
                         missions=[OPEN] if asked else [])  # fmt: skip
     assert len(site.did("upgrade")) == built
+
+
+GIVE = quest_of("Q_1", ("giveItems", "S_1", 50), chapter="@chapter_love")
+
+
+@pytest.mark.parametrize("goal", ["none", "story", "money", "helper"])
+@pytest.mark.parametrize(("coins", "sold"), [(0, True), (500, False)])
+def test_empty_beds_are_worth_more_than_the_quest_stock(web, goal, coins, sold):
+    """Копия фермы новичка 24.12.2026: урожай отложен заданию, монет ноль, грядки сутки пустые."""
+    site, page = play_goal(web, goal, GIVE, storage={"S_1": 20}, coins=coins, missions=[OPEN])
+    crop = [e for e in site.did("sell") if e.get("itemId") == "S_1"]
+    assert bool(crop) == sold
+    assert len({e["objId"] for e in site.did("buy") if e["itemId"] == "P_1"}) >= 3
+    if sold:  # только на семена, а не весь запас
+        assert sum(e["count"] for e in crop) <= 4
+        assert any("из запаса" in x["text"] for x in state(page)["log"])
+
+
+@pytest.mark.parametrize(("extra", "coins"), [({"reserve": 100}, 0), ({"sellCrops": False}, 0)])
+def test_quest_stock_is_not_sold_against_the_settings(web, extra, coins):
+    site, _ = play_goal(web, "none", GIVE, storage={"S_1": 20}, coins=coins, missions=[OPEN],
+                        **extra)  # fmt: skip
+    assert not site.did("sell")
+
+
+@pytest.mark.parametrize(("coins", "built"), [(3000, 0), (3400, 1)])
+def test_seed_money_is_left_after_an_upgrade(web, coins, built):
+    """Постройка не забирает монеты, на которые засевают поле."""
+    site, _ = play_goal(web, "none", building(HOUSE, needs(COINS=3000)), coins=coins, plots=False,
+                        objects=[(HOUSE, {"level": 0})])  # fmt: skip
+    assert len(site.did("upgrade")) == built
+
+
+@pytest.mark.parametrize("goal", ["none", "money", "helper"])
+@pytest.mark.parametrize(("newcomer", "allowed", "sold"), [
+    (True, False, 2), (True, True, 22), (False, False, 22),
+])  # fmt: skip
+def test_what_the_player_had_before_the_bot_is_not_sold(web, goal, newcomer, allowed, sold):
+    """Игрок запустил бота с полным складом: продаются только два собранных ботом клевера."""
+    browser = web()
+    site = browser.site
+    site.prices, site.storage = {"S_1": 22}, {"S_1": 20}
+    known = {"autozf.seeds.1.103.777": None} if newcomer else {}
+    page = browser.open(**{"autozf.settings": {"goal": goal, "oldStock": allowed}, **known,
+                           "autozf.guests.1.103.777": busy_day()})  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt && !s.problem")
+    assert sum(e["count"] for e in site.did("sell") if e.get("itemId") == "S_1") == sold
+    told = [x["text"] for x in state(page)["log"] if "до меня" in x["text"]]
+    assert bool(told) == (newcomer and not allowed)
+    if not allowed:  # урожай прибавился: запас уже известен и от этого не растёт
+        site.storage["S_1"] = 35
+    page.reload()
+    wait_state(page, "s.cycles === 2 && s.nextAt && !s.problem")
+    kept = page.evaluate("JSON.parse(localStorage['autozf.before.1.103.777'])")
+    assert kept.get("S_1", 0) == (20 if newcomer and not allowed else 0)
+
+
+@pytest.mark.parametrize(("closed", "bought"), [(False, 1), (True, 0)])
+def test_flowers_are_bought_only_for_an_open_quest(web, closed, bought):
+    """Закрытое задание покупок не считает: бот брал бы букет за 5000 каждый круг."""
+    flower = {"id": "D_FLOWER1", "type": "decoration", "name": "Букет", "buyCoins": 5000,
+              "level": 1, "objAnim": ["small"]}  # fmt: skip
+    quest = {"id": "Q1_1", "type": "gameMission", "name": "Цветы", "tasks": [
+        {"id": "Q1_1_T3", "type": "buy", "item": ["@D_FLOWER1"], "count": 3}]}  # fmt: skip
+    mine = {"item": "@Q1_1", "type": "gameMission", "finished": False, "disabled": closed,
+            "tasks": {}}  # fmt: skip
+    site, _ = play_goal(web, "none", flower, quest, coins=20000, missions=[mine])
+    assert len([e for e in site.did("buy") if e["itemId"] == "D_FLOWER1"]) == bought
+
+
+def test_half_of_a_poor_field_grows_for_sale(web):
+    """Монет меньше, чем на одно поле: заданию не больше половины грядок."""
+    rows = [
+        {"id": "P_2", "type": "seed", "name": "Мак", "level": 1, "buyCoins": 10, "xp": 0,
+         "harvestTime": 36000, "storageItem": "@S_2", "objAnim": ["ground"]},
+        {"id": "S_2", "type": "storage", "name": "Мак", "sellCoins": 11},
+        quest_of("Q_1", ("pick", "S_2", 50)),
+    ]  # fmt: skip
+    for coins, quest, beds in ((900, 6, 6), (0, 2, 4)):  # два собранных клевера дают 44 монеты
+        site, _ = play_goal(web, "none", *rows, objects=[("GROUND", {})] * 3, coins=coins,
+                            missions=[OPEN], plots=False)  # fmt: skip
+        sown = [e["itemId"] for e in site.did("buy")]
+        assert (sown.count("P_2"), len(sown)) == (quest, beds)
 
 
 @pytest.mark.parametrize(("stock", "built"), [(3, 0), (5, 1)])

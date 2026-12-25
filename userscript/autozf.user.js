@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.27.0
+// @version      1.28.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.27.0';
+  const VERSION = '1.28.0';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -60,7 +60,8 @@
     ['Грядки и урожай', [
       ['crops', 'Собирать урожай и сажать', 'Сначала то, что просят задания, потом самое прибыльное.', true],
       ['sow', 'Что сажать', '', 'auto', { hidden: true }],
-      ['sellCrops', 'Продавать лишний урожай', 'Нужное заданиям остаётся на складе.', true],
+      ['sellCrops', 'Продавать лишний урожай', 'Нужное заданиям остаётся на складе. Если не хватает монет даже на семена, часть этого запаса продаётся.', true],
+      ['oldStock', 'Тратить и то, что лежало на складе до бота', 'Урожай, блюда и суперлопаты. Без галочки бот продаёт только то, что вырастил и приготовил сам. Запас, с которым вы его запустили, он бережёт: заданиям и постройкам отдаст, а продаст, только если не хватит монет на семена.', false],
       ['plots', 'Докупать грядки', 'За монеты, рядом с имеющимися.', true],
       ['pack', 'Самому расставлять ферму плотнее', 'Когда не хватает места новым грядкам, работникам или постройкам. Двигает грядки, работников, постройки и украшения: бесплатно, посевы сохраняются.', true],
       ['maxPlots', 'Грядок не больше', '', 200, { min: 1, max: 500 }],
@@ -105,7 +106,7 @@
       ['visits', 'Раз в день обходить друзей и соседей', '', true],
       ['boxes', 'Открывать у них сундуки', '', true],
       ['digs', 'Копать клады', 'До 5 у каждого друга, до 100 в день.', true],
-      ['shovels', 'Тратить суперлопаты', 'Те, что лежат на складе, когда бесплатные копки кончились.', true],
+      ['shovels', 'Тратить суперлопаты', 'Когда бесплатные копки кончились. Те, что были у вас до бота, он бережёт.', true],
       ['order', 'К кому идти раньше', 'Бесплатных стуков на всех не хватает, поэтому порядок важен. Кого сегодня уже обошли, скрипт помнит.', 'guests', { options: { guests: 'К тем, кто стучит к вам', level: 'По уровню, с самого высокого' } }],
       ['treats', 'Стучать в праздничные постройки и ёлки', 'Весь день, пока сервер принимает бесплатные подарки. Сначала к тем, кто стучит к вам.', true],
       ['besedka', 'Отвечать на просьбы в Беседке', 'Друзьям: постучать, удобрить деревья, подарить то, что просят, если это бесплатно. Записей и комментариев скрипт не пишет.', true],
@@ -188,7 +189,7 @@
   // «Подробнее» под целью: [заголовок, что именно]. Правишь поведение цели — поправь и здесь.
   const OFTEN = 'Круг начинается, когда что-то созрело или рабочий вернулся. В аккуратном режиме раз в 15–60 минут, без него раз в 1–15 минут.';
   const ABOUT = {
-    helper: [['По шагам', ['Собирает созревший урожай и сажает новый: то, что выбрано ниже в «Что сажать».', 'Продаёт лишний урожай, а нужный заданиям оставляет на складе.', 'Забирает брёвна и камни у рабочих и отправляет их снова.', 'Принимает подарки, ежедневный бонус и подарки гостей.']],
+    helper: [['По шагам', ['Собирает созревший урожай и сажает новый: то, что выбрано ниже в «Что сажать».', 'Продаёт лишний урожай, а нужный заданиям оставляет на складе. То, что лежало там до бота, не продаёт.', 'Забирает брёвна и камни у рабочих и отправляет их снова.', 'Принимает подарки, ежедневный бонус и подарки гостей.']],
       ['На что тратит', ['Монеты только на семена.']],
       ['Чего не делает', ['Не строит, не улучшает, не варит, не нанимает рабочих, не докупает грядки, ничего не дарит и не ходит к друзьям.']], ['Как часто', [OFTEN]]],
     none: [['По шагам', ['Своя ферма: урожай, посадка, рабочие, повара, постройки, задания, коллекции.', 'Гости: принимает их подарки и заходит в ответ.', 'Беседка, новости с промокодами, обмены, бесплатный подарок каждому другу раз в день.', 'Обход друзей: праздничные постройки и ёлки, сундуки, клады, удобрения. Каждый друг один раз в день.']],
@@ -693,14 +694,28 @@
     if (plan && story()) for (const [id, n] of Object.entries(storyPlan().hold)) keep[id] = (keep[id] || 0) + n;
     return keep;
   }
+  // Запас, с которым игрок впервые запустил бота. 24.12.2026 на копии бот в первый же круг продал всё, что игрок накопил.
+  // У тех, кто играл с ботом раньше, лишнее давно продано: им запоминать нечего.
+  function firstStock() { // раз за круг, до урожая: что потратили задания, того больше не ждём
+    const have = stock(), was = store.get('before.' + user) || (store.get('seeds.' + user) ? {} : have);
+    if (!store.get('before.' + user) && !settings.oldStock && Object.keys(was).some((id) => (IT[id] || {}).sellCoins > 0)) say('урожай и блюда, которые лежали на складе до меня, продавать не буду, и ваши суперлопаты не трону. Разрешить можно в настройках, раздел «Грядки и урожай»');
+    keep('before', Object.fromEntries(Object.entries(was).map(([id, n]) => [id, Math.min(n, have[id] || 0)]).filter(([, n]) => n > 0)));
+  }
+  function unsold() { // чего не продавать: запас для заданий и то, что было у игрока до бота
+    const out = reserve();
+    if (!settings.oldStock) for (const [id, n] of Object.entries(store.get('before.' + user, {}))) out[id] = Math.max(out[id] || 0, n);
+    return out;
+  }
   const profit = (i) => (((IT[bare(i.storageItem)] || {}).sellCoins || 0) - i.buyCoins) * 3600 / i.harvestTime;
   let seedMemo = { of: null, list: [] };
   const seeds = () => { if (seedMemo.of !== items) seedMemo = { of: items, list: [...new Map(items.filter((i) => i.type === 'seed').map((i) => [i.id, i])).values()] }; return seedMemo.list.slice(); };
   // Открытые задания, которые сейчас не закрыть: продукт для блюда ещё не по уровню (stuck_missions) или его неоткуда взять, как Вишню без своего дерева.
   // Под них ничего не откладываем: 24.12.2026 «День 3» с джемом забирал весь Бамбук, и Ёлка не росла.
+  let waysMemo = { S: null, n: 0, from: null }; // «откуда берётся» дорого считать, а внутри одного состояния фермы ответ тот же
+  const waysNow = () => { if (waysMemo.S !== S || waysMemo.n !== G.length) waysMemo = { S, n: G.length, from: ways() }; return waysMemo.from; };
   function stuckMissions() {
     const out = new Set(), have = stock(); let from = null;
-    const nowhere = (id) => !(from = from || ways()).has(id) && !G.some((o) => T(o) === 'fruitTree' && bare((IT[bare(o.item)] || {}).storageItem) === id);
+    const nowhere = (id) => !(from = from || waysNow()).has(id) && !G.some((o) => T(o) === 'fruitTree' && bare((IT[bare(o.item)] || {}).storageItem) === id);
     for (const q of activeMissions()) for (const t of needs().missions[bare(q.item)].tasks) {
       const d = (q.tasks || {})[t.id] || {};
       if (t.type !== 'cook' || d.finished) continue;
@@ -744,19 +759,20 @@
   }
   function pickTasks() {
     const out = questCrops(), have = stock();
-    const dish = saleDish(), need = pantry(dish), hold = dish ? reserve() : {};
+    const dish = saleDish(), need = pantry(dish), hold = dish ? unsold() : {};
     if (dish) for (const x of dish.parts) { // продукты для блюда на продажу: их доля поля, остальное заданиям
       const ids = new Set(seeds().filter((i) => bare(i.storageItem) === x.id).map((i) => i.id));
       const { beds, keep } = need[x.id], left = (have[x.id] || 0) - (hold[x.id] || 0) >= keep ? 0 : beds - G.filter((o) => ids.has(bare(o.item))).length;
       if (left > 0) out.push({ seeds: new Set([x.seed.id]), left, of: beds, food: true });
     }
-    const lot = saleLot(), spare = lot && !dish ? reserve() : hold;
+    const lot = saleLot(), spare = lot && !dish ? unsold() : hold;
     if (lot) for (const x of lot.parts) {
       const left = x.count + (spare[x.id] || 0) + (need[x.id] || { keep: 0 }).keep - (have[x.id] || 0) - G.filter((o) => (IT[bare(o.item)] || {}).type === 'seed' && bare(IT[bare(o.item)].storageItem) === x.id).length;
       if (left > 0) out.push({ seeds: new Set([x.seed.id]), left, of: x.count, lot: true });
     }
     return out;
   }
+  let lean = null; // монет не хватает засеять всё поле: { beds, sale, quest } — сколько грядок пусто и сколько уже засеяно на продажу и под задания
   function chooseSeed(budget, tasks) {
     if (goal() === 'crops') return plannedSeed(budget);
     if (sowWish() === 'wait') return null; // игрок хочет выбрать сам
@@ -764,6 +780,12 @@
     if (sowWish() !== 'auto') return ok.find((i) => i.id === settings.sow) || null; // выбранное игроком и ничего другого
     const wanted = new Set(tasks.filter((t) => t.left > 0 && !t.food && !t.lot).flatMap((t) => [...t.seeds]));
     const best = (list, key) => list.reduce((a, b) => { if (!a) return b; const x = key(b), y = key(a); return x[0] > y[0] || (x[0] === y[0] && x[1] > y[1]) ? b : a; }, null);
+    if (lean && lean.sale <= lean.quest) { // монет меньше, чем на одно поле: не меньше половины грядок под то, что сразу продадим
+      const gain = ok.filter((i) => profit(i) > 0), each = budget / Math.max(1, lean.beds - lean.sale - lean.quest);
+      const pick = best(gain.filter((i) => i.buyCoins <= each), (i) => [profit(i), -i.buyCoins]) || best(gain, (i) => [profit(i) / i.buyCoins, -i.buyCoins]);
+      if (pick) { lean.sale++; return pick; }
+    }
+    if (lean) lean.quest++;
     const quest = ok.filter((i) => wanted.has(i.id));
     // сначала задание, которому осталось меньше всего: короткие закрываются и открывают следующие
     const left = (i) => Math.min(...tasks.filter((t) => t.left > 0 && !t.food && !t.lot && t.seeds.has(i.id)).map((t) => t.left));
@@ -881,6 +903,26 @@
   }
 
   const TILL = 5000; // на семена и заготовки: краска требует по тысяче монет вперёд
+  // Сколько монет не трогаем покупками, кроме семян и грядок: хватит один раз засеять всё поле самым выгодным, но не больше TILL.
+  function seedPrice() { // почём засеять грядку: самое дешёвое из почти самых прибыльных. Самое прибыльное бывает по 550 монет ради 50
+    const own = sowWish() !== 'auto' && IT[settings.sow], list = own ? [own] : seeds().filter((i) => canBuy(i, Infinity) && i.harvestTime > 0 && profit(i) > 0), top = Math.max(0, ...list.map(profit));
+    return Math.min(...list.filter((i) => own || profit(i) >= top * 0.8).map((i) => i.buyCoins), TILL);
+  }
+  const seedMoney = () => Math.min(TILL, G.filter(isPlot).length * seedPrice());
+  // Грядки пусты, а монет на семена нет. Тогда запас для заданий и поваров не бережём: без семян не будет ни монет, ни запаса.
+  // На копии фермы новичка 24.12.2026 бот отложил весь урожай, остался с нулём монет и стоял так сутки.
+  function rescueCrops(sell, crops) { // продать из отложенного столько, чтобы хватило засеять пустые грядки
+    const idle = G.filter((o) => ['ground', 'slag'].includes(T(o))).length, money = S.gameMoney - settings.reserve, gone = {};
+    if (!on('crops') || !on('sellCrops') || !idle || money < 0 || ['wait'].includes(sowWish())) return [];
+    for (const e of sell) gone[e.itemId] = (gone[e.itemId] || 0) + e.count;
+    let short = idle * seedPrice() - money - sell.reduce((a, e) => a + (e.itemId ? ((IT[e.itemId] || {}).sellCoins || 0) * e.count : 0), 0);
+    const out = [], grow = (id) => Math.min(...seeds().filter((i) => bare(i.storageItem) === id && canBuy(i, Infinity)).map((i) => i.harvestTime)); // быстрее вырастет заново — раньше продаём
+    for (const { id, n } of S.storageItems.filter((x) => crops.has(x.item)).map((x) => ({ id: bare(x.item), n: x.count - (gone[bare(x.item)] || 0) })).filter((x) => x.n > 0 && Number.isFinite(grow(x.id)) && !HUMAN_KEEP[x.id]).sort((a, b) => grow(a.id) - grow(b.id))) {
+      const each = (IT[id] || {}).sellCoins || 0, count = short > 0 && each > 0 ? Math.min(n, Math.ceil(short / each)) : 0;
+      if (count) { out.push(item('sell', { itemId: id, count })); short -= count * each; }
+    }
+    return out;
+  }
   function wantsCook(budget) { // повара за монеты: только с разрешения игрока
     const offer = IT.SC_COOK_GRAVE;
     if (!on('moreCooks') || !offer || !canBuy(offer, budget) || G.filter(isCook).length >= 4) return false;
@@ -1636,7 +1678,7 @@
     for (const g of graves) for (const r of [g.currentRecipe, ...(g.pendingRecipes || [])]) if (r) coming[bare(r)] = (coming[bare(r)] || 0) + 1;
     const orders = openTasks('cook').map((t) => { const r = needs().recipe[t.items[0]]; return r && { r, left: t.left - (coming[r.id] || 0) }; }).filter(Boolean);
     for (const [d, n] of Object.entries(partChain().dishes)) { const r = needs().recipe[d]; orders.push({ r, left: n - (coming[r.id] || 0) }); }
-    const dish = saleDish(), hold = dish ? reserve() : {};
+    const dish = saleDish(), hold = dish ? unsold() : {};
     if (dish) orders.push({ r: dish.r, left: Infinity, hold }); // последним: сначала задания, и их продукты не трогаем
     for (const g of graves) {
       for (const m of g.materials || []) ev.push(item('pick', { objId: g.id, itemId: bare(m) }));
@@ -1867,7 +1909,7 @@
     const money = S.gameMoney - settings.reserve, have = stock(), hold = reserve(), goals = [];
     const plots = G.filter((o) => ['seed', 'slag', 'ground'].includes(T(o))), at = plots[0];
     const rate = 0.7 * plots.length * Math.max(0, ...seeds().filter((i) => canBuy(i, Infinity) && i.harvestTime > 0).map(profit)); // часть времени грядки ждут
-    const add = (name, cost, first) => { if (cost > money && rate > 0) goals.push({ name, lack: cost - money, hours: (cost - money) / rate, first }); };
+    const add = (name, price, first) => { const cost = price + (first ? 0 : seedMoney()); if (cost > money && rate > 0) goals.push({ name, lack: cost - money, hours: (cost - money) / rate, first }); };
     if (wantsTrader()) add(nm(TRADER), TRADER_PRICE, true);
     if (wantsDigger()) add(nm(DIGGER), DIGGER_PRICE, true);
     if (on('land')) add('участок «За забором»', LAND_PRICE, true);
@@ -1926,10 +1968,16 @@
     const lists = {}, list = (w, h) => lists[w + 'x' + h] || (lists[w + 'x' + h] = (() => { const l = []; for (let x = 0; x < N; x++) for (let y = 0; y < N; y++) if (every(land, x, y, w, h)) l.push([x, y]); return l; })());
     const plots = things.filter((t) => t.plot), big = things.filter((t) => !t.plot), pick = (l) => l[Math.floor(Math.random() * l.length)];
     const orders = Array.from({ length: 8 }, (_, i) => { const a = i * Math.PI / 4 + 0.1; return list(P, Q).slice().sort((p, q) => Math.cos(a) * (p[0] - q[0]) + Math.sin(a) * (p[1] - q[1])); });
+    const cells = orders.map((l) => Int32Array.from(l, (p) => p[0] * N + p[1])), bed = Int32Array.from({ length: P * Q }, (_, n) => Math.floor(n / Q) * N + n % Q); // те же места номерами клеток: перебираем их миллионы раз
     const fill = (at, k) => { // сколько грядок влезет вокруг такой расстановки крупного
-      const f = land.slice(), out = [];
+      const f = land.slice(), out = [], from = cells[k], size = bed.length;
       for (const b of at) paint(f, b.x, b.y, b.w, b.h, 0);
-      for (const p of orders[k]) if (every(f, p[0], p[1], P, Q)) { paint(f, p[0], p[1], P, Q, 0); out.push(p); }
+      next: for (let n = 0; n < from.length; n++) {
+        const c = from[n];
+        for (let j = 0; j < size; j++) if (!f[c + bed[j]]) continue next;
+        for (let j = 0; j < size; j++) f[c + bed[j]] = 0;
+        out.push(orders[k][n]);
+      }
       return out;
     };
     const clash = (at, i) => at.some((b, j) => j !== i && at[i].x < b.x + b.w && b.x < at[i].x + at[i].w && at[i].y < b.y + b.h && b.y < at[i].y + at[i].h);
@@ -2203,6 +2251,7 @@
   const BURY_REST = 315e3; // живой замер 24.12.2026: через 295 с сервер ещё отказал, через 306 с принял
   async function field() { // своя ферма: всё, что включено в настройках
     await restart();
+    firstStock();
     if (on('digger')) await friendIds(); // покупка требует 30 друзей
     const t = now(), ev = [], reap = [];
     step = 'crops';
@@ -2269,14 +2318,14 @@
 
     // урожай, который сами ещё не вырастим (мухоморы, кактусы из коллекций), не продаём: он редкий и нужен для рецептов
     const crops = new Set(items.filter((i) => ((i.type === 'seed' && (i.level || 0) <= S.level) || (i.type === 'fruitTree' && G.some((o) => bare(o.item) === i.id))) && i.storageItem).map((i) => i.storageItem));
-    const hold = reserve(); // запас под задания: продукты для блюд, то, что попросят отдать или продать
+    const hold = unsold(), late = reserve(); // запас под задания: продукты для блюд, то, что попросят отдать или продать
     const dish = saleDish();
-    for (const [id, n] of Object.entries(pantry(dish))) hold[id] = (hold[id] || 0) + n.keep;
+    for (const [id, n] of Object.entries(pantry(dish))) for (const h of [hold, late]) h[id] = (h[id] || 0) + n.keep;
     const lot = saleLot();
     if (lot) {
       const have = stock(), n = Math.min(...lot.parts.map((x) => Math.floor(((have[x.id] || 0) - (hold[x.id] || 0)) / x.count)));
       if (n > 0) await craftForSale(lot.w, n);
-      for (const x of lot.parts) hold[x.id] = (hold[x.id] || 0) + x.count; // остальное копим на следующую партию
+      for (const x of lot.parts) for (const h of [hold, late]) h[x.id] = (h[x.id] || 0) + x.count; // остальное копим на следующую партию
     }
     const sell = !on('sellCrops') ? [] : S.storageItems.filter((s) => crops.has(s.item) && s.count > (hold[bare(s.item)] || 0))
       .map((s) => item('sell', { itemId: bare(s.item), count: s.count - (hold[bare(s.item)] || 0) }));
@@ -2294,6 +2343,8 @@
       if (n > 0 && dish.into && S.gameMoney - settings.reserve >= dish.into.coins && Math.floor(n / dish.into.from[id]) > 0) await craftForSale(dish.into, Math.floor(n / dish.into.from[id])); // остаток уйдёт в следующем круге
       else if (n > 0 && !(dish.into && n < dish.into.from[id])) { sell.push(item('sell', { itemId: id, count: n })); say('продал блюда: ' + nm(id) + ' (' + n + '), на ' + (n * IT[id].sellCoins).toLocaleString('ru') + ' монет'); }
     }
+    const rescue = rescueCrops(sell, crops);
+    if (rescue.length) { sell.push(...rescue); say('монет не хватает даже на семена: продаю из запаса ' + rescue.map((e) => nm(e.itemId) + ' (' + e.count + ')').join(', ')); }
     if (on('sellJunk')) {
       const old = junk();
       if (old.length) say('продаю украшения с поля: ' + old.map((o) => nm(o.item)).join(', '));
@@ -2312,6 +2363,7 @@
     const saving = !!shared.mode && shared.mode.name === 'coins';
     const tasks = pickTasks(), buy = [], sownNow = {};
     sowing = {};
+    lean = budget < seedMoney() ? { beds: G.filter((o) => T(o) === 'ground').length, sale: 0, quest: 0 } : null;
     if (on('crops')) for (const o of route(G.filter((x) => x.item === '@GROUND' && !(yard && yard.beds.has(x.id))))) {
       const seed = chooseSeed(budget, tasks);
       if (!seed) break;
@@ -2319,9 +2371,9 @@
       budget -= seed.buyCoins; planted++; sownNow[seed.id] = (sownNow[seed.id] || 0) + 1;
       buy.push(item('buy', { itemId: seed.id, objId: o.id, x: o.x, y: o.y }));
     }
-    const quest = (S.allMissions || []).find((q) => q.item === '@Q1_1' && !q.finished);
+    const quest = activeMissions().find((q) => q.item === '@Q1_1'); // закрытое задание покупок не считает: брали бы по букету каждый круг
     const flowers = quest && on('build') && IT.D_FLOWER1 ? 3 - (((quest.tasks || {}).Q1_1_T3 || {}).count || 0) : 0;
-    if (flowers > 0 && budget >= IT.D_FLOWER1.buyCoins + 300 && S.level >= IT.D_FLOWER1.level) { // по одному цветку за цикл
+    if (flowers > 0 && budget >= IT.D_FLOWER1.buyCoins + Math.max(300, seedMoney()) && S.level >= IT.D_FLOWER1.level) { // по одному цветку за цикл
       const spot = farSpot();
       if (spot) buy.push(item('buy', { objId: topId() + 1, itemId: 'D_FLOWER1', x: spot[0], y: spot[1] }));
     }
@@ -2360,24 +2412,24 @@
     if (hire) buy.push(hire);
     const chef = saving ? null : cookPlan(budget, hire ? [...placed, { item: '@' + hire.itemId, x: hire.x, y: hire.y }] : placed, nextId + (hire ? 1 : 0));
     if (chef) { budget -= IT[chef.itemId].buyCoins; buy.push(chef); }
-    const spare = (story() ? TILL : 0) + (!chef && !saving && wantsCook(Infinity) && allowedNow('roomSC_COOK_GRAVE') ? IT.SC_COOK_GRAVE.buyCoins : 0); // повар окупается быстрее постройки: сначала копим на него
+    const till = seedMoney(), spare = (story() ? TILL : till) + (!chef && !saving && wantsCook(Infinity) && allowedNow('roomSC_COOK_GRAVE') ? IT.SC_COOK_GRAVE.buyCoins : 0); // повар окупается быстрее постройки: сначала копим на него
     // одно улучшение постройки за цикл, если всё есть на складе и запас под задания цел (plan_upgrade)
-    const have = Object.fromEntries(S.storageItems.map((x) => [bare(x.item), x.count])), late = hold;
+    const have = Object.fromEntries(S.storageItems.map((x) => [bare(x.item), x.count]));
     const asks = new Set(story() ? storyPlan().focus.filter((x) => x.asked).map((x) => x.o) : []);
-    const aim = story() ? storyPlan().focus.filter((x) => x.o && !x.o.loc && !Object.keys(x.lack).length).map((x) => x.o) : [], base = aim.length ? reserve(false, false) : hold; // то, что строим сейчас, берёт детали первым
+    const aim = story() ? storyPlan().focus.filter((x) => x.o && !x.o.loc && !Object.keys(x.lack).length).map((x) => x.o) : [], base = aim.length ? reserve(false, false) : late; // то, что строим сейчас, берёт детали первым
     if (on('upgrade')) for (const o of [...aim, ...G.filter((x) => goal() !== 'money' && !aim.includes(x))]) { // постройки, пристани и мосты
       const hold = aim.includes(o) ? base : late, ups = (IT[bare(o.item)] || {}).upgrades || [], next = ups[o.level || 0];
       if (!next) continue;
       const need = Object.fromEntries((next.materials || []).map((m) => [bare(m.item), m.count])), coins = need.COINS || 0;
       delete need.COINS;
-      if (need.CASH || coins > budget - (coins && story() && !asks.has(o) ? storyPlan().due : 0) || !Object.entries(need).every(([i, n]) => (have[i] || 0) - (hold[i] || 0) >= n)) continue;
+      if (need.CASH || coins > budget - (coins ? till : 0) - (coins && story() && !asks.has(o) ? storyPlan().due : 0) || !Object.entries(need).every(([i, n]) => (have[i] || 0) - (hold[i] || 0) >= n)) continue;
       budget -= coins;
       buy.push(item('upgrade', { objId: o.id }));
       say('улучшаю ' + nm(o.item) + ' до ' + ((o.level || 0) + 1) + '-го уровня');
       break;
     }
-    const [made, left] = on('craft') ? crafts(budget) : [[], budget];
-    buy.push(...made); budget = left;
+    const [made, left] = on('craft') ? crafts(Math.max(0, budget - till)) : [[], Math.max(0, budget - till)];
+    buy.push(...made); budget = Math.min(budget, left + till);
     const taken = [hire, chef].filter(Boolean), house = !on('build') || buy.some((e) => e.itemId === 'D_FLOWER1') ? null : buildingPlan(budget - spare, [...placed.filter((x) => !kept.includes(x)), ...taken.map((e) => ({ item: '@' + e.itemId, x: e.x, y: e.y }))], nextId + taken.length);
     if (house) buy.push(house);
     if (!saving) { buy.push(...questDecor(budget - spare - (house ? IT[house.itemId].buyCoins : 0), [...placed, ...[house, hire, chef].filter(Boolean).map((e) => ({ item: '@' + e.itemId, x: e.x, y: e.y }))], nextId + taken.length + 1)); buy.push(...dress(budget - spare)); }
@@ -3206,7 +3258,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     const all = Object.entries(today.plan).flatMap(([u, l]) => l.map((s) => ({ ...s, u }))).sort((a, b) => b.v - a.v);
     // Остаток бесплатных копок знает сервер: 100 в день и 5 у друга, копки руками и супер-лопатами мы сами верно не посчитаем.
     const used = Object.fromEntries((S.remoteTreasure || []).map((x) => [x.user, 5 - x.count])), own = (u) => Math.max(0, 5 - (used[u] || 0));
-    const left = { mine: 0, free: S.remoteTreasure ? Math.max(0, Math.min(100, 100 - Object.values(used).reduce((n, x) => n + x, 0))) : Math.max(0, 100 - today.digs), spades: !on('shovels') ? 0 : (S.storageItems.find((x) => x.item === '@SHOVEL_EXTRA') || {}).count || 0 };
+    const left = { mine: 0, free: S.remoteTreasure ? Math.max(0, Math.min(100, 100 - Object.values(used).reduce((n, x) => n + x, 0))) : Math.max(0, 100 - today.digs), spades: !on('shovels') ? 0 : Math.max(0, (stock().SHOVEL_EXTRA || 0) - (settings.oldStock ? 0 : store.get('before.' + user, {}).SHOVEL_EXTRA || 0)) }; // свои, что были до бота, игрок бережёт
     const byUser = {}, pick = [], room = { ...left };
     for (const s of all) {
       const list = (byUser[s.u] || []).length;
