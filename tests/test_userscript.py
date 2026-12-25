@@ -2923,8 +2923,10 @@ def test_story_sows_for_a_building_before_the_dish_for_sale(web, goal):
     rows = [*kitchen(), reed, thing("S_REED"), building(HOUSE, needs(S_REED=2))]
     site, _ = play_goal(web, goal, *rows, objects=[(HOUSE, {"level": 0}), ("COOK", {})], coins=90000)  # fmt: skip
     sown = [e["itemId"] for e in site.did("buy") if e["itemId"] in ("REED", "P_1")]
-    assert sown[:2] == (["REED"] * 2 if goal == "story" else ["P_1"] * 2)
-    assert sown.count("REED") <= 2 and "P_1" in sown
+    assert (
+        sown[0] == ("REED" if goal == "story" else "P_1") and "P_1" in sown
+    )  # дальше по одной каждого вида: проверка цены
+    assert sown.count("REED") == 2 if goal == "story" else sown.count("REED") <= 2
 
 
 @pytest.mark.parametrize(("goal", "count"), [("story", 3), ("none", 0)])
@@ -3564,8 +3566,8 @@ def test_goal_guests_does_not_call_a_refusal_a_limit(web):
     assert "лимит исчерпан" not in text
 
 
-@pytest.mark.parametrize("goal, sent", [("guests", 0), ("none", 1)])
-def test_closed_building_is_named_as_closed(web, goal, sent):
+@pytest.mark.parametrize("goal", ["guests", "none"])
+def test_closed_building_is_named_as_closed(web, goal):
     old = {"id": "OLD", "type": "halloweenTower", "name": "Дом Страха", "material": "@BELL",
            "transformationDate": 1700000000000, "objAnim": ["small"]}  # fmt: skip
     bell = {"id": "BELL_FREE", "type": "bellBox", "item": "@BELL", "name": "Колокольчик"}
@@ -3576,7 +3578,7 @@ def test_closed_building_is_named_as_closed(web, goal, sent):
     page = browser.open(**{"autozf.settings": {"goal": goal}})
     launch(page)
     wait_state(page, "s.cycles === 1 && s.nextAt")
-    assert len([e for e in site.did("remoteTrickTreating") if e["itemId"] == "BELL_FREE"]) == sent
+    assert "BELL_FREE" not in {e["itemId"] for e in site.did("remoteTrickTreating")}
     if goal == "guests":
         text = skipped(page, "пропущено")
         assert re.search(r"Дом Страха: праздник кончился 1[45]\.11\.2023, постройка закрыта", text)
@@ -3658,6 +3660,87 @@ def test_goal_guests_one_spent_gift_does_not_stop_the_others(web):
     assert [e["itemId"] for e in site.did("remoteTrickTreating")] == ["STAR_FREE"] * 2
     text = skipped(page, "пропущено")
     assert "суточный лимит исчерпан, сервер засчитал 100 из 100 (друзей: 2)" in text
+
+
+@pytest.mark.parametrize("goal", ["guests", "none", "story"])
+def test_gifts_are_counted_when_the_server_names_the_thing_inside(web, goal):
+    """25.12.2026 в записях вместо @PACK_FREE стало @CAKE, и бот стучал после предела."""
+    browser = web(with_items(*festive()))
+    site = browser.site
+    site.friends, site.by_thing, site.says_limit = [31, 32], True, True
+    site.packs = [{"item": "@CAKE", "user": f"1.103.{900 + n}"} for n in range(100)]
+    page = browser.open(**{"autozf.settings": {"goal": goal}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert not site.did("remoteTrickTreating")
+
+
+@pytest.mark.parametrize("careful", [True, False])
+@pytest.mark.parametrize("goal", ["guests", "none"])
+def test_gifts_stop_at_the_first_word_about_the_limit(web, goal, careful):
+    """Записи могут снова смениться: ответа сервера о пределе достаточно, и он помнится до полуночи."""
+    browser = web(with_items(*festive()))
+    site = browser.site
+    site.friends, site.limit, site.says_limit = list(range(31, 40)), 0, True
+    chosen = {"goal": goal, "careful": careful, "turbo": not careful}
+    page = browser.open(**{"autozf.settings": chosen})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert len(site.did("remoteTrickTreating")) == 1
+    assert sum("на сегодня кончились" in line for line in log_of(page)) == 1
+    until = page.evaluate("JSON.parse(localStorage['autozf.refused.1.103.777']).PACK_FREE")
+    assert until % (24 * HOUR) == 21 * HOUR and 0 < until - page.evaluate("Date.now()") <= 24 * HOUR
+
+
+@pytest.mark.parametrize(("goal", "left", "digs"), [("none", -1, 0), ("none", 9e7, 1)])
+def test_a_pit_past_its_time_is_left_alone(web, goal, left, digs):
+    """Срок раскопок вышел, а в записи всё ещё DIGGING: SERVER_MONSTER_PIT_INCORRECT_INSTRUMENT."""
+    browser = web(with_items(*festive()))
+    site = browser.site
+    site.friends, site.pit_owners = [31], {"1.103.31"}
+    site.pit = {"state": "DIGGING", "users": [{"user": "x", "depth": 7}], "endDate": left}
+    page = browser.open(**{"autozf.settings": {"goal": goal}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert len(site.did("remoteMonsterPit")) == digs
+
+
+@pytest.mark.parametrize("goal", ["guests", "none"])
+def test_a_finished_tree_is_asked_once_a_day(web, goal):
+    """Достроенная ёлка подарков не берёт; другие уровни и другие подарки идут как шли."""
+    browser = web(with_items(*event_items()))
+    site, obj = browser.site, browser.site.obj
+    site.friends = list(range(31, 37))
+    levels = {31: 4, 32: 4, 33: 4, 34: 2, 35: 4, 36: 2}
+    site.fest = {f"1.103.{n}": [obj(31, "STAR_TREE", 24, 20, level=lv)] for n, lv in levels.items()}
+    site.finished = {f"1.103.{n}": [31] for n, lv in levels.items() if lv == 4}
+    page = browser.open(**{"autozf.settings": {"goal": goal}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    stars = [e for e in site.did("remoteTrickTreating") if e["itemId"] == "STAR_FREE"]
+    taken = {p["user"] for p in site.packs if p["item"] == "@STAR_FREE"}
+    assert taken == {"1.103.34", "1.103.36"} and len(stars) == 3
+    assert sum("больше не берёт подарки" in line for line in log_of(page)) == 1
+    refused = page.evaluate("JSON.parse(localStorage['autozf.refused.1.103.777'] || '{}')")
+    assert "STAR_FREE" not in refused  # отказ одной ёлки не закрывает подарок целиком
+
+
+@pytest.mark.parametrize("goal", ["guests", "none"])
+def test_no_gifts_for_buildings_of_a_past_holiday(web, goal):
+    old = [
+        {"id": "OLD_TOWER", "type": "halloweenTower", "name": "Маяк", "material": "@OLD",
+         "objAnim": ["small"], "transformationDate": "1"},
+        {"id": "OLD_FREE", "type": "bellBox", "item": "@OLD"},
+    ]  # fmt: skip
+    browser = web(with_items(*event_items(), *old))
+    site, obj = browser.site, browser.site.obj
+    site.friends = [31, 32]
+    site.fest = {f"1.103.{n}": [obj(31, "OLD_TOWER", 24, 20)] for n in (31, 32)}
+    page = browser.open(**{"autozf.settings": {"goal": goal}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    given = {e["itemId"] for e in site.did("remoteTrickTreating")}
+    assert "PACK_FREE" in given and "OLD_FREE" not in given
 
 
 def test_goal_guests_stops_when_nothing_is_left_and_goes_on_later(web):
@@ -5105,3 +5188,140 @@ def test_hunt_names_the_sweeper_who_guards_the_traps(web):
     site, page = hunt(web, (31,), source, fest=fest_hunt(), refusing={"trap": "SWEEPER_GUARD_SERVER"})  # fmt: skip
     assert site.did("remoteFriendTransform") and hunt_sum(page)["trap"] == 0
     assert "ловушки охраняет Дворник" in hunt_log(page, "Друг31")
+
+
+# ---------------------------------------------------------------- зомбаксы (просьба 25.12.2026: исключить все возможности траты)
+
+
+def again(page):
+    """Остановить и запустить снова, не перезагружая страницу."""
+    page.locator(".panel .big").click()
+    wait_state(page, "!s.active")
+    page.locator(".panel .big").click()
+
+
+CASH3 = {"item": "@CASH", "count": 3}
+PAID = {
+    "chest": ("item('pick', { objId: 50 })", {"id": "X", "type": "pickupBox", "openingPrice": [CASH3]}),
+    "dig": ("item('dig', { objId: 50 })", {"id": "X", "type": "seed", "buyCash": 9, "harvestTime": 9}),
+    "buy": ("item('buy', { objId: 51, itemId: 'X', x: 9, y: 9 })", {"id": "X", "type": "decoration", "buyCash": 9}),
+    "buy_both": ("item('buy', { objId: 51, itemId: 'X', x: 9, y: 9 })", {"id": "X", "type": "decoration", "buyCash": 9, "buyCoins": 9}),
+    "buy_early": ("item('buy', { objId: 51, itemId: 'X', x: 9, y: 9 })", {"id": "X", "type": "decoration", "buyCoins": 9, "openCash": 4, "level": 9}),
+    "buy_unknown": ("item('buy', { objId: 51, itemId: 'NEW', x: 9, y: 9 })", {"id": "X", "type": "decoration"}),
+    "craft": ("item('craft', { objId: 50, itemId: '7' })", {"id": "X", "type": "building", "crafts": [{"id": "7", "level": 0, "result": "@CR_44", "materials": [CASH3]}]}),
+    "upgrade": ("item('upgrade', { objId: 50 })", {"id": "X", "type": "building", "upgrades": [{"materials": [CASH3]}]}),
+    "cook": ("item('cook', { objId: 50, itemId: 'X' })", {"id": "X", "type": "recipe", "result": "@CR_44", "ingridients": [CASH3]}),
+    "game": ("{ type: 'game', action: 'play', objId: 50, extraId: 'g' }", {"id": "X", "type": "building", "games": [{"id": "g", "type": "roulette", "replayCost": CASH3}]}),
+    "clothes": ("{ type: 'settings', action: 'setPlayerSettings', playerSettings: { hatId: 'X' } }", {"id": "X", "type": "clothes", "hat": True, "buyCash": 9}),
+    "gift": ("{ type: 'gift', action: 'sendGift', gift: { item: '@X', count: 1, user: '1.103.b1', msg: '' } }", {"id": "X", "type": "storage", "buyCash": 2}),
+    "fertilizer": ("item('fertilize', { objId: 1, itemId: 'X' })", {"id": "X", "type": "fertilizer", "buyCash": 2}),
+    "wands": ("{ type: 'chop', action: 'chop', instruments: { X: 1 }, objId: 5 }", {"id": "X", "type": "storage", "buyCash": 2}),
+    "knock": ("item('remoteTrickTreating', { objId: 7, itemId: 'PACK_PAID' })", {"id": "X", "type": "storage"}),
+    "skip": ("item('skipWait', { objId: 50 })", {"id": "X", "type": "storage"}),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("way", PAID)
+def test_nothing_that_may_cost_zombucks_is_sent(web, way):
+    """Каждый способ, которым игра берёт зомбаксы: даже попав в план, действие не уходит на сервер."""
+    event, row = PAID[way]
+    source = with_items({"name": "Ловушка", "objAnim": ["small"]} | row).replace(
+        "    if (ordinary()) setsNote(swaps);\n", f"    ev.push({event}, item('sell', {{ itemId: 'CR_44', count: 1 }}));\n", 1)  # fmt: skip
+    assert "itemId: 'CR_44', count: 1 }));" in source
+    browser = web(source)
+    site = browser.site
+    site.storage["CR_44"] = 50
+    site.objects.append(site.obj(50, "X", 50, 50, level=0, jobFinishTime=9_000_000))
+    page = browser.open(**{"autozf.settings": {"upgrade": False, "craft": False, "craftSell": False}, "autozf.guests.1.103.777": busy_day()})  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert [
+        e for e in site.did("sell") if e.get("itemId") == "CR_44"
+    ]  # обычное действие рядом ушло
+    name = re.search(r"action: '(\w+)'|item\('(\w+)'", event)
+    action = name.group(1) or name.group(2)
+    marks = {50, "X", "NEW", "@X", "PACK_PAID"}
+    for e in site.did(action):
+        assert not marks & {e.get("objId"), e.get("itemId"), (e.get("gift") or {}).get("item")}, e
+        assert action not in ("chop", "setPlayerSettings", "skipWait")
+    assert site.cash == 7
+
+
+def test_gift_is_never_bought_in_the_shop(web):
+    """Чего нет на складе, игра тем же действием покупает в магазине: второй подарок из одной вещи не уходит."""
+    gift = PAID["gift"][0]
+    source = with_items(thing("X") | {"buyCash": 2}).replace(
+        "    if (ordinary()) setsNote(swaps);\n", f"    ev.push({gift}, {gift});\n", 1
+    )
+    browser = web(source)
+    site = browser.site
+    site.storage |= {"X": 1, "GIFT": 5}  # поддельный сервер списывает подарок с GIFT
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert len([e for e in site.did("sendGift") if e["gift"]["item"] == "@X"]) == 1
+
+
+def test_every_action_has_its_own_zombuck_check():
+    """Новое действие без ответа на вопрос «сколько это стоит» не пройдёт ни проверку, ни тесты."""
+    names = lambda text: set(re.findall(r"'(\w+)'", text))
+    allowed = names(re.search(r"const ALLOWED = new Set\(\[(.*?)\]\)", SOURCE).group(1))
+    gratis = names(re.search(r"const GRATIS = new Set\(\[(.*?)\]\)", SOURCE).group(1))
+    priced = re.search(r"const PRICED = \{(.*?)\n  \};", SOURCE, re.DOTALL).group(1)
+    priced = set(re.findall(r"(\w+): \(e", priced))
+    assert allowed == gratis | priced and not gratis & priced
+
+
+@pytest.mark.parametrize("turbo", [False, True])
+def test_new_price_costs_one_piece_at_most(web, turbo):
+    """Семена вдруг стали стоить зомбаксов: бот купил одно, увидел остаток и остановился."""
+    browser = web()
+    site = browser.site
+    site.surprise = {"P_1": 1}
+    page = browser.open(**{"autozf.settings": {"careful": not turbo, "turbo": turbo}, "autozf.guests.1.103.777": busy_day()})  # fmt: skip
+    launch(page)
+    wait_halt(page)
+    assert len([e for e in site.did("buy") if e["itemId"] == "P_1"]) == 1 and site.cash == 6
+    why = saved(page, "halt")["why"]
+    assert "было 7, стало 6" in why and "buy Клевер" in why
+
+
+def test_spending_by_the_player_does_not_stop_the_bot(web):
+    """Игрок сам зашёл в игру и что-то купил: ключ сессии тот же, но бот тут ни при чём."""
+    browser = web()
+    page, site = browser.open(**{"autozf.guests.1.103.777": busy_day()}), browser.site
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    site.steal()
+    site.cash = 2
+    again(page)
+    wait_state(
+        page, "s.cycles === 1 && s.nextAt && !s.trouble"
+    )  # новый запуск считает круги заново
+    assert any(
+        "пока autoZF не был в игре: было 7, стало 2" in e["text"] for e in state(page)["log"]
+    )
+    assert not saved(page, "halt")
+
+
+@pytest.mark.parametrize("why", ["maintenance", "hash"])
+def test_prices_are_read_again_when_they_may_have_changed(web, why):
+    browser = web()
+    site = browser.site
+    site.items_hash = "aaa"
+    page = browser.open("/about", **QUIET)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert site.paths.count("/zombiesp/items") == 1
+    if why == "maintenance":
+        site.failing = lambda url, data: {"json": {"status": "maintenance"}} if data else None
+        again(page)
+        wait_state(page, "s.trouble === 'maint' && s.nextAt")
+        site.failing = None
+        page.get_by_role("button", name="Продолжить сейчас").click()
+        wait_state(page, "s.cycles === 1 && !s.trouble")
+    else:
+        site.items_hash = "bbb"
+        page.reload()
+        wait_state(page, "s.cycles === 2 && !s.trouble")
+    assert site.paths.count("/zombiesp/items") == 2
