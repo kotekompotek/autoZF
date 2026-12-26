@@ -411,6 +411,74 @@ def test_worker_waits_at_home_for_a_free_brain(web, brains, sent):
     assert "SERVER_NO_BRAINS" not in log and ("ждут свободного мозга" in log) == (sent < 2)
 
 
+def cook_shift(web, brains, cooks, workers, food):
+    """Повара и рабочие делят мозги: повар держит два, рабочий в пути один. Урожай на грядках не растёт."""
+    browser = web(with_items(*kitchen(), {"id": "COOK2", "type": "cookGrave", "name": "Повара", "brainsCount": 2, "sellCoins": 5000, "objAnim": ["small"]}))  # fmt: skip
+    site = browser.site
+    site.objects = [o for o in site.objects if o["item"] not in ("@P_1", "@GROUND", "@SLAG")]
+    site.objects += [site.obj(80 + n, "TREE", 70 + n * 3, 70, materialCount=5) for n in range(6)]
+    site.objects += [site.obj(60 + n, "COOK2", 60 + n * 3, 60, isUp=up) for n, up in enumerate(cooks)]  # fmt: skip
+    site.objects += [
+        site.obj(70 + n, "WG", 60 + n * 3, 66, **({"jobEndTime": end, "target": {"id": 80 + n}} if end else {}))
+        for n, end in enumerate(workers)
+    ]  # fmt: skip
+    site.storage, site.coins = {"S_1": food}, 0
+    site.brains, site.extra = brains, {"playerStatus": {"id": "PS", "useBrain": False}}
+    page = browser.open(
+        **{"autozf.settings": {"hire": False, "crops": False, "plots": False},
+           "autozf.guests.1.103.777": busy_day()}
+    )  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert "SERVER_NO_BRAINS" not in str(state(page)["log"])
+    return [(e["action"], e["objId"]) for e in site.events if e["action"] in ("stop", "start", "cook", "gain")]  # fmt: skip
+
+
+def test_idle_cook_goes_home_and_gives_brains_to_workers(web):
+    """26.12.2026 повар простоял на ногах 14 часов без заказов, а рабочие ждали его мозгов."""
+    acts = cook_shift(web, 2, [True], [0, 0], food=0)
+    assert acts[0] == ("stop", 60) and sorted(acts[1:]) == [("gain", 70), ("gain", 71)]
+
+
+def test_cook_with_food_stays_at_work(web):
+    acts = cook_shift(web, 2, [True], [0, 0], food=4)
+    assert acts == [("cook", 60)] * 2
+
+
+def test_cook_takes_brains_back_from_workers_who_just_left(web):
+    """Рабочий ходит без остановки и сам мозг не отдаст. Отзываем тех, кому идти дольше всех; один остаётся."""
+    acts = cook_shift(web, 3, [False], [5_000_000, 8_000_000, 7_000_000], food=4)
+    assert (
+        acts[-1] == ("start", 60) and acts.count(("cook", 60)) == 2
+    )  # встаёт, когда мозги уже свободны
+    assert [a for a in acts if a[0] in ("stop", "gain")] == [("stop", 71), ("stop", 72)]
+
+
+def test_last_workers_are_not_called_back(web):
+    acts = cook_shift(web, 2, [False], [5_000_000, 8_000_000], food=4)
+    assert acts == []  # и продукты не заперты в очереди повара, которому не встать
+
+
+def test_second_cook_is_not_raised_for_a_dish_on_sale(web):
+    """Ради блюда на продажу хватит одного повара: остальные продукты дождутся его."""
+    acts = cook_shift(web, 5, [True, False], [5_000_000, 8_000_000, 7_000_000], food=40)
+    assert {n for _, n in acts} == {60} and ("stop", 60) not in acts
+
+
+def test_neighbour_who_climbed_out_is_not_buried_at_once(web):
+    """Сосед выбрался сам: пять минут сервер его не примет, на его место идёт другой."""
+    browser = web()
+    site = browser.site
+    site.bury_slots = [{"enabled": True}]
+    page = browser.open(
+        **{"autozf.bury.1.103.777": {"rest": {}, "sent": {}, "held": ["1.103.b1"]},
+           "autozf.guests.1.103.777": busy_day()}
+    )  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert [e["user"] for e in site.did("bury")] == ["1.103.b2"]
+
+
 @pytest.mark.parametrize(("brains", "sent"), [(3, 3), (2, 2), (1, 1)])
 def test_workers_the_server_called_back_are_not_sent_again(web, brains, sent):
     """Все трое вернулись с добычей и держат мозг, а мозгов стало меньше: лишние остаются дома."""
