@@ -103,7 +103,11 @@ class FakeSite:
         self.guarded, self.opened = set(), set()  # у кого сторож; у кого открывали сундуки
         self.orchards, self.ripe, self.watered = set(), set(), []  # сады; созревшие; кого полили
         self.fest, self.extra = {}, {}  # что ещё стоит у друга; добавка к состоянию игрока
-        self.areas, self.islands = [], []  # купленные участки; другие острова игрока
+        self.areas, self.islands, self.track_home_brains = (
+            [],
+            [],
+            False,
+        )  # участки; острова; мозги дома
         self.world = None  # своя карта, если нужна тесная ферма
         self.cash, self.thief = 7, False  # thief: зомбаксы пропадают сами
         self.stubborn = set()  # какие действия сервер молча не выполняет
@@ -250,12 +254,22 @@ class FakeSite:
         elif self.kicked or body["sig"] != md5(f"zf:{self.key}{body['id']}SECRETlocal"):
             reply = {"cmd": "ERR", "msg": "SERVER_OTHER_WINDOW"}
         elif body["type"] == "START":
+            infos = list(self.islands)
+            if self.track_home_brains and self.isle != "main":
+                used = sum(
+                    2 if o["item"].endswith(("2", "COOK")) else 1
+                    for o in self.objects
+                    if o["item"].startswith(("@WG", "@SG", "@COOK"))
+                )
+                infos = [x for x in infos if x.get("locationId") != "main"] + [
+                    {"locationId": "main", "occupiedBrainsCount": used, "maxGameObjectId": 300}
+                ]
             reply["state"] = {
                 "gameMoney": self.coins, "cashMoney": self.cash, "experience": self.xp, "level": self.level,
                 "storageItems": [{"item": f"@{k}", "count": n} for k, n in self.storage.items()],
                 "remoteNewYear": self.trees, "remoteTrickTreating": self.packs,
                 "remoteValentineCollect": self.cones, "remoteThanksgiving": self.tables,
-                "locationInfos": self.islands, "storageGameObjects": self.stored, "brainsCount": self.brains,
+                "locationInfos": infos, "storageGameObjects": self.stored, "brainsCount": self.brains,
                 "burySlots": self.bury_slots, "remoteFertilizeFruitTree": self.watered,
                 "buffs": {"list": self.buffs}, "remoteMonsterPit": self.pits, "allMissions": self.missions, "gifts": self.gifts, "collectionItems": {},
             } | self.extra  # fmt: skip
@@ -449,7 +463,7 @@ class FakeSite:
             row = next(x for x in self.stored if x["item"] == f"@{event['itemId']}")
             row["count"] -= 1
             self.stored = [x for x in self.stored if x["count"] > 0]
-            self.objects.append(self.obj(event["objId"], event["itemId"], event["x"], event["y"]))
+            ground.append(self.obj(event["objId"], event["itemId"], event["x"], event["y"]))
         if action in ("stop", "cancel") and target:  # «домой» и «отменить», как в игре
             for key in ("jobEndTime", "target", "currentRecipe"):
                 target.pop(key, None)
@@ -466,7 +480,7 @@ class FakeSite:
                 return {"type": "alert", "msg": "SERVER_NO_BRAINS"}
             target |= {"jobEndTime": 9_000_000, "target": {"id": event["extraId"]}}
         if action == "moveToStorage":
-            self.objects.remove(target)
+            ground.remove(target)
             row = next((x for x in self.stored if x["item"] == target["item"]), None)
             if row:
                 row["count"] += 1

@@ -5438,3 +5438,158 @@ def test_prices_are_read_again_when_they_may_have_changed(web, why):
         page.reload()
         wait_state(page, "s.cycles === 2 && !s.trouble")
     assert site.paths.count("/zombiesp/items") == 2
+
+
+def love_island_items():
+    return [
+        *workers(),
+        {
+            "id": "PIER_LOVE",
+            "type": "pier",
+            "name": "На остров Любви",
+            "objAnim": ["small"],
+            "travels": [{"id": 0, "location": "isle_01", "level": 2}],
+        },
+        {"id": "isle_01", "type": "location", "name": "Остров Любви", "mapFile": "world"},
+    ]
+
+
+def test_clear_island_menu_shows_open_and_blocks_closed(web):
+    extra = [
+        *love_island_items(),
+        {
+            "id": "PIER_SAND",
+            "type": "pier",
+            "name": "Пристань Песочная",
+            "objAnim": ["small"],
+            "travels": [{"id": 0, "location": "isle_sand", "level": 2}],
+        },
+        {"id": "isle_sand", "type": "location", "name": "Песочный", "mapFile": "world"},
+        {
+            "id": "PIER_PAID",
+            "type": "pier",
+            "name": "Автобус",
+            "objAnim": ["small"],
+            "travels": [
+                {
+                    "id": 0,
+                    "location": "isle_paid",
+                    "level": 1,
+                    "materials": [{"item": "@S_1", "count": 1}],
+                }
+            ],
+        },
+        {"id": "isle_paid", "type": "location", "name": "Платный"},
+        {
+            "id": "PIER_FAR",
+            "type": "pier",
+            "name": "Мост",
+            "objAnim": ["small"],
+            "travels": [{"id": 0, "location": "isle_far", "level": 1}],
+        },
+        {"id": "isle_far", "type": "location", "name": "Далёкий"},
+    ]
+    browser = web(with_items(*extra))
+    site = browser.site
+    site.objects += [
+        site.obj(90, "PIER_LOVE", 90, 90, level=2),
+        site.obj(91, "PIER_SAND", 92, 90, level=1),
+        site.obj(92, "PIER_PAID", 94, 90, level=1),
+    ]
+    page = browser.open(**{"autozf.settings": {"goal": "clear"}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    opts = page.locator("select[aria-label='Остров для очистки'] option").evaluate_all(
+        "els => els.map(e => ({v: e.value, d: e.disabled, t: e.textContent}))"
+    )
+    by_id = {x["v"]: x for x in opts}
+    assert by_id["main"]["d"] is False
+    assert by_id["isle_01"]["d"] is False and "пристань готова" in by_id["isle_01"]["t"]
+    assert by_id["isle_sand"]["d"] is True and "закрыт" in by_id["isle_sand"]["t"]
+    assert by_id["isle_paid"]["d"] is True and "платный" in by_id["isle_paid"]["t"]
+    assert by_id["isle_far"]["d"] is True and "нет пристани" in by_id["isle_far"]["t"]
+
+
+@pytest.mark.parametrize("case", ["unfinished", "missing", "paid", "materials"])
+def test_clear_never_flies_to_closed_or_paid_island(web, case):
+    items = love_island_items()
+    if case == "paid":
+        items[-1]["paid"] = True
+    elif case == "materials":
+        items[-2]["travels"][0]["materials"] = [{"item": "@S_1", "count": 5}]
+    browser = web(with_items(*items))
+    site = browser.site
+    if case == "unfinished":
+        site.objects.append(site.obj(90, "PIER_LOVE", 90, 90, level=1))
+    elif case in ("paid", "materials"):
+        site.objects.append(site.obj(90, "PIER_LOVE", 90, 90, level=2))
+    site.isles = {"isle_01": [site.obj(201, "TREE", 40, 40, materialCount=5)]}
+    page = browser.open(**{"autozf.settings": {"goal": "clear", "clearIsland": "isle_01"}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert all(e["locationId"] == "main" for e in site.did("gameState"))
+    assert site.isle == "main"
+    assert any("закрыт" in line["text"] or "платный" in line["text"] for line in state(page)["log"])
+
+
+def test_clear_selected_island_places_stored_workers_and_chops(web):
+    browser = web(with_items(*love_island_items()))
+    site = browser.site
+    site.objects = [o for o in site.objects if o["item"] not in ("@TREE", "@WG")]
+    site.objects.append(site.obj(90, "PIER_LOVE", 90, 90, level=2))
+    site.isles = {
+        "isle_01": [
+            site.obj(201, "TREE", 40, 40, materialCount=5),
+            site.obj(202, "TREE", 44, 40, materialCount=5),
+            site.obj(203, "TREE", 48, 40, materialCount=5),
+        ]
+    }
+    site.stored = [{"item": "@WG2", "count": 1}, {"item": "@WG", "count": 2}]
+    site.brains = 3
+    page = browser.open(**{"autozf.settings": {"goal": "clear", "clearIsland": "isle_01"}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    trip = next(e for e in site.did("gameState") if e["locationId"] == "isle_01")
+    assert (trip["user"], trip["objId"], trip["travelId"]) == (None, 90, 0)
+    assert [e["itemId"] for e in site.did("placeFromStorage")] == ["WG2", "WG"]
+    assert all(
+        o["item"] not in ("@WG2", "@WG") for o in site.objects
+    )  # на домашнем ничего не ставили
+    assert {o["item"] for o in site.isles["isle_01"]} >= {"@WG2", "@WG"}
+    assert len(site.did("gain")) == 2
+    assert not site.did("buy")
+    assert "Остров «Остров Любви». Осталось: деревьев 3, камней 0" in (
+        page.locator(".panel").inner_text()
+    )
+
+
+def test_clear_remote_island_stores_home_workers_for_brains(web):
+    cook = {
+        "id": "COOK",
+        "type": "cookGrave",
+        "name": "Повар",
+        "brainsCount": 2,
+        "sellCoins": 5000,
+        "objAnim": ["small"],
+    }
+    browser = web(with_items(*love_island_items(), cook))
+    site = browser.site
+    site.track_home_brains = True
+    site.objects = [o for o in site.objects if o["item"] not in ("@TREE", "@WG")]
+    site.objects += [
+        site.obj(90, "PIER_LOVE", 90, 90, level=2),
+        site.obj(95, "COOK", 50, 50, currentRecipe="@RECIPE_1", isUp=True),
+    ]
+    site.isles = {"isle_01": [site.obj(201, "TREE", 40, 40, materialCount=5)]}
+    site.stored = [{"item": "@WG2", "count": 1}]
+    site.brains = 2
+    page = browser.open(**{"autozf.settings": {"goal": "clear", "clearIsland": "isle_01"}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert all(
+        o["item"] != "@COOK" for o in site.objects
+    )  # домашний повар убран на склад ради мозгов
+    assert any(x["item"] == "@COOK" for x in site.stored)
+    assert [e["itemId"] for e in site.did("placeFromStorage")] == ["WG2"]
+    assert any(o["item"] == "@WG2" for o in site.isles["isle_01"])
+    assert len(site.did("gain")) == 1
