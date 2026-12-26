@@ -5593,3 +5593,76 @@ def test_clear_remote_island_stores_home_workers_for_brains(web):
     assert [e["itemId"] for e in site.did("placeFromStorage")] == ["WG2"]
     assert any(o["item"] == "@WG2" for o in site.isles["isle_01"])
     assert len(site.did("gain")) == 1
+
+
+def test_clear_super_mining_prefers_singles_and_replaces_pair(web):
+    browser = web(with_items(*workers()))
+    site = browser.site
+    site.objects = [o for o in site.objects if o["item"] != "@WG"]
+    site.objects += [
+        site.obj(61, "WG2", 60, 60),
+        site.obj(70, "TREE", 70, 70, materialCount=5),
+        site.obj(71, "TREE", 73, 70, materialCount=5),
+    ]
+    site.stored = [{"item": "@WG", "count": 2}]
+    site.brains = 2
+    page = browser.open(**{"autozf.settings": {"goal": "clear", "clearSuper": True}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert all(o["item"] != "@WG2" for o in site.objects)  # пара убрана на склад
+    assert [e["itemId"] for e in site.did("placeFromStorage")] == ["WG", "WG"]
+    assert len(site.did("gain")) == 2
+
+
+def test_clear_super_mining_uses_pairs_when_singles_run_out(web):
+    browser = web(with_items(*workers()))
+    site = browser.site
+    site.objects = [o for o in site.objects if o["item"] != "@WG"]
+    site.objects += [
+        site.obj(70, "TREE", 70, 70, materialCount=5),
+        site.obj(71, "TREE", 73, 70, materialCount=5),
+    ]
+    site.stored = [{"item": "@WG", "count": 1}, {"item": "@WG2", "count": 1}]
+    site.brains = 3
+    page = browser.open(**{"autozf.settings": {"goal": "clear", "clearSuper": True}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert [e["itemId"] for e in site.did("placeFromStorage")] == ["WG", "WG2"]
+    assert len(site.did("gain")) == 2
+
+
+def test_clear_super_mining_hybrid_balances_singles(web):
+    browser = web(with_items(*workers()))
+    site = browser.site
+    site.objects = [o for o in site.objects if o["item"] != "@WG"]
+    site.objects += [
+        site.obj(70, "TREE", 70, 70, materialCount=5),
+        site.obj(71, "ROCK", 74, 70, materialCount=5),
+    ]
+    site.stored = [
+        {"item": "@WG2", "count": 1},
+        {"item": "@WG", "count": 2},
+        {"item": "@SG", "count": 2},
+    ]
+    site.brains = 2
+    page = browser.open(
+        **{"autozf.settings": {"goal": "clear", "clearFirst": "both", "clearSuper": True}}
+    )
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert sorted(e["itemId"] for e in site.did("placeFromStorage")) == ["SG", "WG"]
+
+
+def test_clear_super_mining_checkbox_is_off_by_default_and_remembered(web):
+    browser = web()
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    page.locator(".pill").click()
+    panel = page.locator(".panel")
+    panel.get_by_label("Цель", exact=True).select_option("clear")
+    box = panel.get_by_label("Супер добыча (приоритет одиночных рабочих)")
+    assert not box.is_checked()
+    box.check()
+    assert page.evaluate("JSON.parse(localStorage.getItem('autozf.settings')).clearSuper") is True
+    page.reload()
+    page.locator(".pill").click()
+    assert panel.get_by_label("Супер добыча (приоритет одиночных рабочих)").is_checked()

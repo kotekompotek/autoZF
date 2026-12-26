@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.32.0
+// @version      1.33.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.32.0';
+  const VERSION = '1.33.0';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -54,6 +54,7 @@
       ['goal', 'Цель', '', 'helper', { hidden: true, options: { helper: '', none: '', story: '', money: '', clear: '', crops: '', guests: '', treasure: '' } }],
       ['clearIsland', 'Остров для очистки', '', 'main', { hidden: true }],
       ['clearFirst', 'Что вырубать сначала', '', 'both', { hidden: true, options: { both: '', wood: '', stone: '' } }],
+      ['clearSuper', 'Супер добыча (приоритет одиночных рабочих)', '', false, { hidden: true }],
       ['clearPlots', 'Разрешить удаление грядок, в том числе с растениями', '', false, { hidden: true }],
       ['storyPlots', 'Разрешить убирать пустые грядки под постройки', '', false, { hidden: true }],
       ['questStones', 'Продавать камни и брёвна, если просит задание', 'Для цели «Сюжет». Задание «Бездна» просит продать 100 камней, без этого дальше не пройти. Без галочки скрипт их не продаёт никогда.', false],
@@ -206,7 +207,7 @@
     money: [['По шагам', ['Сажает то, что приносит больше монет, и докупает грядки.', 'Варит блюда и изготавливает вещи на продажу, когда это выгоднее самого урожая.', 'Продаёт урожай, блюда и изготовленное.', 'Улучшает только Маяк: в нём Клеверхелл становится краской, а она дороже.', 'Остальное, что включено в настройках, делает как в обычной игре: друзья, гости, подарки.']],
       ['На что тратит', ['Монеты: семена, грядки, рабочие, изготовление и улучшение Маяка.']],
       ['Чего не делает', ['Не покупает постройки, не сажает ради заданий и не дарит вещи со склада. Задания закрываются, только если сошлось само.']], ['Как часто', [OFTEN]]],
-    clear: [['По шагам', ['Выбираете остров: Домашний или уже открытый бесплатный остров (либо тот, к которому достроена бесплатная пристань). Закрытые и платные острова выбрать нельзя.', 'Смотрит, что осталось на выбранном острове: деревья, камни или и то и другое, по режиму ниже.', 'Ставит рабочих со склада, сначала пары: они быстрее.', 'Рабочих, которые этому режиму не нужны, отправляет домой, забирает у них готовое и убирает на склад.', 'Повара и других (в том числе с домашнего острова, если чистится другой) убирает, только если не хватает мозгов или места. Продукты начатых блюд возвращаются.', 'Собирает брёвна и камни, сразу открывает найденные сундуки и отправляет рабочих снова.']],
+    clear: [['По шагам', ['Выбираете остров: Домашний или уже открытый бесплатный остров (либо тот, к которому достроена бесплатная пристань). Закрытые и платные острова выбрать нельзя.', 'Смотрит, что осталось на выбранном острове: деревья, камни или и то и другое, по режиму ниже.', 'Ставит рабочих со склада: обычно сначала пары (они быстрее), а при включённой галочке «Супер добыча» — сначала одиночных (под бонусом два одиночных за 2 мозга рубят вдвое больше пары).', 'Рабочих, которые этому режиму не нужны, отправляет домой, забирает у них готовое и убирает на склад.', 'Повара и других (в том числе с домашнего острова, если чистится другой) убирает, только если не хватает мозгов или места. Продукты начатых блюд возвращаются.', 'Собирает брёвна и камни, сразу открывает найденные сундуки и отправляет рабочих снова.']],
       ['На что тратит', ['Ни на что: ничего не покупает и не продаёт брёвна и камни.']],
       ['Чего не делает', ['Не сажает и не собирает урожай, к друзьям не ходит.', 'Ничего не удаляет с поля. Исключение одно: грядки, если вы поставили галочку ниже.']], ['Как часто', [OFTEN, 'Когда рубить больше нечего, напишет «Готово».']]],
     crops: [['По шагам', ['Собирает всё созревшее.', 'Сажает растения из вашего списка: по кругу поровну или каждое до нужного количества.', 'Считает, сколько посажено, и показывает это под целью.']],
@@ -1176,7 +1177,7 @@
     const W = (map[0] || []).length * 2 || 128, H = map.length * 2 || 128;
     const cells = new Array(W * H).fill(null), wall = { price: Infinity };
     const mark = (o, value) => { const [x, y, w, h] = rectOf(o); for (let i = Math.max(0, x); i < Math.min(W, x + w); i++) for (let j = Math.max(0, y); j < Math.min(H, y + h); j++) cells[i * H + j] = cells[i * H + j] ? wall : value; };
-    const pair = /Double$/.test(IT[itemId].type), yields = (o) => pair && T(o) === kind + 'Grave' && movable(o);
+    const pair = /Double$/.test(IT[itemId].type), yields = (o) => !settings.clearSuper && pair && T(o) === kind + 'Grave' && movable(o);
     const price = (o) => (yields(o) ? 1e8 : !isWorker(o) && movable(o) ? (atHome(o) ? 1 : 10) : !beds || !isBed(o) ? Infinity : T(o) !== 'seed' ? 1e2 : o.jobFinishTime <= now() ? 1e4 : 1e6);
     for (let i = 0; i < W; i++) for (let j = 0; j < H; j++) if (!isOpen(i, j)) cells[i * H + j] = wall;
     for (const o of G) if (!gone.has(o.id)) mark(o, { o, price: price(o) });
@@ -1195,17 +1196,18 @@
     }
     return best;
   }
-  // Кто работает: по очереди виду, у которого пока меньше сил, внутри вида сначала пары. Мозгов больше, чем есть, не занимаем.
+  // Кто работает: по очереди виду, у которого пока меньше сил; обычно внутри вида сначала пары, а при «Супер добыче» — сначала одиночные. Мозгов больше, чем есть, не занимаем.
   function chooseCrew(units, limit, room) {
     const kinds = Object.keys(room).filter((k) => room[k] > 0), force = { wood: 0, stone: 0 }, count = { wood: 0, stone: 0 }, crew = [];
-    const rest = [...units].sort((a, b) => b.pair - a.pair || a.cost - b.cost || a.rank - b.rank);
+    const singlesFirst = settings.clearSuper === true;
+    const rest = [...units].sort((a, b) => (singlesFirst ? a.pair - b.pair : b.pair - a.pair) || a.cost - b.cost || a.rank - b.rank);
     const next = (k) => count[k] < room[k] && rest.find((u) => u.kind === k && u.cost <= limit);
     for (;;) {
       const k = kinds.filter(next).sort((a, b) => force[a] - force[b] || (next(a).rank > 1) - (next(b).rank > 1) || room[b] - room[a])[0];
       if (!k) return { crew, spare: limit, count };
       const u = next(k);
       rest.splice(rest.indexOf(u), 1); crew.push(u);
-      limit -= u.cost; force[k] += u.pair ? 2 : 1; count[k]++;
+      limit -= u.cost; force[k] += singlesFirst ? 1 : (u.pair ? 2 : 1); count[k]++;
     }
   }
   const banned = new Map(); // чего сервер не принял: час не повторяем
@@ -1257,7 +1259,7 @@
   const tallyUp = (list) => Object.entries(list.reduce((a, id) => ({ ...a, [id]: (a[id] || 0) + 1 }), {})).map(([id, n]) => nm(id) + ' (' + n + ')').join(', ') || 'нет';
   const teams = (list) => ['wood', 'stone'].map((k) => { const n = (pair) => list.filter((u) => u.kind === k && u.pair === pair).length; return (k === 'wood' ? 'дровосеки' : 'камнетёсы') + ': пар ' + n(true) + ', одиночных ' + n(false); }).join('; ');
   function planText(p) {
-    return 'очистка' + (home ? '' : ' («' + nm(place) + '»)') + ': режим «' + CUTS[settings.clearFirst] + '», удаление грядок ' + (settings.clearPlots ? 'разрешено' : 'запрещено') + '. Мозги: всего ' + p.total + (p.temporary ? ' (временных ' + p.temporary + ')' : '') + (selfBrain() ? ', занят персонажем 1' : '') + ', у других рабочих ' + p.others + ', очистке можно отдать до ' + p.limit + '. На поле ' + teams(p.field) + '. На складе ' + teams(p.shelf);
+    return 'очистка' + (home ? '' : ' («' + nm(place) + '»)') + ': режим «' + CUTS[settings.clearFirst] + '»' + (settings.clearSuper ? ', супер добыча (сначала одиночные)' : '') + ', удаление грядок ' + (settings.clearPlots ? 'разрешено' : 'запрещено') + '. Мозги: всего ' + p.total + (p.temporary ? ' (временных ' + p.temporary + ')' : '') + (selfBrain() ? ', занят персонажем 1' : '') + ', у других рабочих ' + p.others + ', очистке можно отдать до ' + p.limit + '. На поле ' + teams(p.field) + '. На складе ' + teams(p.shelf);
   }
   function whyNoMore(p) { // только то, что бот посчитал сам
     const why = [], left = p.shelf.filter((u) => p.room[u.kind] > 0), n = {};
@@ -1349,7 +1351,7 @@
       if (G.some((o) => o.id === me || (bare(o.item) === u.item && o.x === spot.x && o.y === spot.y))) { put.push(u); spare -= u.cost; }
       else { banned.set(u.item, Date.now() + 36e5); say('не удалось поставить «' + nm(u.item) + '»: сервер его не поставил. Час не пробую', true); }
     }
-    if (put.length) say('поставил со склада: ' + tallyUp(put.map((u) => u.item)) + '. Причина: ' + [...new Set(put.map((u) => u.item))].map((x) => nm(x) + ' делает ходку за ' + Math.round((IT[x].gainTime || 0) / 60) + ' мин, занимает мозгов ' + brainCost({ item: '@' + x })).join('; '));
+    if (put.length) say('поставил со склада: ' + tallyUp(put.map((u) => u.item)) + '. Причина: ' + [...new Set(put.map((u) => u.item))].map((x) => nm(x) + (settings.clearSuper ? ' — супер добыча (1 мин)' : ' делает ходку за ' + Math.round((IT[x].gainTime || 0) / 60) + ' мин') + ', занимает мозгов ' + brainCost({ item: '@' + x })).join('; '));
     if (!alive()) return say('расстановка рабочих прервана, продолжу её при следующем запуске', true);
     // 3. Итог по тому, что получилось.
     p = clearPlan();
@@ -4816,13 +4818,15 @@ const walk = guests().walk; // у кого не было мест или лим�
     }
     const isle = h('select', { ariaLabel: 'Остров для очистки' });
     const first = h('select', { ariaLabel: 'Режим очистки' }, ...['wood', 'stone', 'both'].map((k) => option(k, CUTS[k])));
+    const superMine = h('input', { type: 'checkbox' });
     const plots = h('input', { type: 'checkbox' });
-    const clear = h('div', {}, h('label', {}, 'Остров', isle), h('p', { className: 'soft', textContent: 'Выбрать можно только Домашний или бесплатный остров (уже открыт или достроена пристань). Закрытые острова показаны для справки и выбрать их нельзя. Если чистится не домашний остров и не хватает мозгов, бот может убрать на склад рабочих с домашнего острова.' }), h('label', {}, 'Режим', first), h('label', { className: 'tick' }, plots, 'Разрешить удаление грядок, в том числе с растениями'), h('p', { className: 'soft', textContent: 'Только если рабочему со склада не хватает места: столько грядок, сколько он займёт, сначала пустые. Растущий урожай на них пропадёт. Другие объекты не удаляются никогда.' })), crops = h('div', { className: 'plan' });
+    const clear = h('div', {}, h('label', {}, 'Остров', isle), h('p', { className: 'soft', textContent: 'Выбрать можно только Домашний или бесплатный остров (уже открыт или достроена пристань). Закрытые острова показаны для справки и выбрать их нельзя. Если чистится не домашний остров и не хватает мозгов, бот может убрать на склад рабочих с домашнего острова.' }), h('label', {}, 'Режим', first), h('label', { className: 'tick' }, superMine, 'Супер добыча (приоритет одиночных рабочих)'), h('p', { className: 'soft', textContent: 'Включайте на время бонуса «Супер добыча»: все рабочие рубят за минуту, поэтому два одиночных за 2 мозга добывают вдвое больше пары. Приоритет переходит на одиночных (пары могут быть убраны на склад ради мозгов).' }), h('label', { className: 'tick' }, plots, 'Разрешить удаление грядок, в том числе с растениями'), h('p', { className: 'soft', textContent: 'Только если рабочему со склада не хватает места: столько грядок, сколько он займёт, сначала пустые. Растущий урожай на них пропадёт. Другие объекты не удаляются никогда.' })), crops = h('div', { className: 'plan' });
     const yards = h('input', { type: 'checkbox' }), story1 = h('div', {}, h('label', { className: 'tick' }, yards, 'Разрешить убирать пустые грядки под постройки'), h('p', { className: 'soft', textContent: 'Когда новой постройке негде встать. Грядки с растениями не трогает, под одну постройку убирает не больше ' + YARD.most + ', на ферме оставляет не меньше ' + YARD.leave + '.' }));
     const go = () => { if (working() && !shared.phase) resume(); };
     yards.onchange = () => { setting('storyPlots', yards.checked); go(); };
     isle.onchange = () => { setting('clearIsland', isle.value); go(); };
     first.onchange = () => { setting('clearFirst', first.value); go(); };
+    superMine.onchange = () => { setting('clearSuper', superMine.checked); go(); };
     plots.onchange = () => { setting('clearPlots', plots.checked); go(); };
     pick.onchange = () => { setting('goal', pick.value); go(); };
     const who = () => store.get('user', ''), save = (p) => { store.set('plan.' + who(), p); store.set('grown.' + who(), {}); draw(); go(); };
@@ -4852,7 +4856,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     }
     views.push(() => {
       const g = goal(), me = who(), p = cropPlan(me), list = store.get('seeds.' + me, []), islesList = store.get('clearIsles.' + me, []), now1 = store.get('goalNow.' + me, {}), done = store.get('grown.' + me, {}), name = (id) => (list.find((x) => x.id === id) || {}).name || id;
-      pick.value = g; first.value = settings.clearFirst; plots.checked = settings.clearPlots; yards.checked = settings.storyPlots; story1.hidden = g !== 'story'; hint.textContent = GOALS[g].hint; drawAbout(g); now2.hidden = !(WALKS[g] && working() && wanted() && shared.nextAt && !shared.trouble); clear.hidden = g !== 'clear'; crops.hidden = g !== 'crops';
+      pick.value = g; first.value = settings.clearFirst; superMine.checked = settings.clearSuper; plots.checked = settings.clearPlots; yards.checked = settings.storyPlots; story1.hidden = g !== 'story'; hint.textContent = GOALS[g].hint; drawAbout(g); now2.hidden = !(WALKS[g] && working() && wanted() && shared.nextAt && !shared.trouble); clear.hidden = g !== 'clear'; crops.hidden = g !== 'crops';
       const isleMark = JSON.stringify([me, islesList, settings.clearIsland]);
       if (isleMark !== drawnIsles) { drawnIsles = isleMark; drawClearIsles(islesList, settings.clearIsland); }
       const mark = JSON.stringify([me, p, list]);
