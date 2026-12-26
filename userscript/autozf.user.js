@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.31.0
+// @version      1.32.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.31.0';
+  const VERSION = '1.32.0';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -52,6 +52,7 @@
     ]],
     ['Цель', [
       ['goal', 'Цель', '', 'helper', { hidden: true, options: { helper: '', none: '', story: '', money: '', clear: '', crops: '', guests: '', treasure: '' } }],
+      ['clearIsland', 'Остров для очистки', '', 'main', { hidden: true }],
       ['clearFirst', 'Что вырубать сначала', '', 'both', { hidden: true, options: { both: '', wood: '', stone: '' } }],
       ['clearPlots', 'Разрешить удаление грядок, в том числе с растениями', '', false, { hidden: true }],
       ['storyPlots', 'Разрешить убирать пустые грядки под постройки', '', false, { hidden: true }],
@@ -145,6 +146,7 @@
   const LIMITS = Object.fromEntries(GROUPS.flatMap(([, list]) => list.map(([name, , , , extra]) => [name, extra || {}])));
   function cleaned(name, value) { // значение нужного вида и в пределах, иначе обычное
     if (name === 'sow') return /^(auto|wait|[A-Z]\w{0,40})$/.test(value) ? value : 'auto';
+    if (name === 'clearIsland') return /^[a-zA-Z0-9_]{1,40}$/.test(value) ? value : 'main';
     const options = LIMITS[name].options;
     if (options) return Object.hasOwn(options, value) ? value : DEFAULTS[name];
     const usual = DEFAULTS[name], { min, max } = LIMITS[name];
@@ -184,7 +186,7 @@
     none: { title: 'Обычная игра', hint: 'Всё, что включено на вкладке «Что делать».' },
     story: { title: 'Сюжет', usual: true, hint: 'Идёт вперёд: выполняет задания, строит то, что для них нужно, улучшает постройки, открывает новые острова, готовит всё, чтобы стать человеком. Начинает с построек, которые делают детали для остальных. Попутно зарабатывает как обычно. Монеты тратит, зомбаксы нет.', must: ['crops', 'plots', 'workers', 'cook', 'craft', 'upgrade', 'build', 'questGifts', 'wishlist', 'takeGifts', 'islands'], off: [] },
     money: { title: 'Больше монет', usual: true, hint: 'Растит, варит и изготавливает то, что выгоднее продать. Из построек улучшает только Маяк: в нём Клеверхелл становится краской, а она дороже. Задания выполняет, только если они закрываются сами.', must: ['crops', 'sellCrops', 'plots', 'cook', 'cookSell', 'craft', 'craftSell', 'upgrade', 'takeGifts', 'wishlist'], off: ['build', 'questGifts'] },
-    clear: { title: 'Очистка острова', hint: 'Ставит со склада рабочих под выбранный режим, сначала пары, а ненужных отправляет домой, собирает их продукцию и убирает на склад. Собирает материалы и сразу открывает сундуки. Ничего не покупает.', must: ['workers', 'place'], may: ['bury', 'games', 'takeGifts', 'bonus'] },
+    clear: { title: 'Очистка острова', hint: 'Чистит выбранный остров (Домашний или открытый бесплатный, например Остров Любви): ставит со склада рабочих под режим, сначала пары, лишних убирает на склад, собирает материалы и сразу открывает сундуки. Ничего не покупает.', must: ['workers', 'place'], may: ['bury', 'games', 'takeGifts', 'bonus'] },
     crops: { title: 'Растить урожай', hint: 'Собирает и сажает то, что вы выбрали. Урожай остаётся на складе. Подходит для «Супер-урожая»: включаете его вы сами, скрипт бонусы не тратит.', must: ['crops'], may: ['games', 'takeGifts', 'bonus'] },
     guests: { title: 'Ходить в гости', hint: 'Один раз обходит всех друзей от старшего уровня к младшему: оставляет бесплатные подарки в ивентовых постройках и собирает шишки с Чудо-ели. Обычные ёлки, которые стоят круглый год, не трогает. Записывает, кто стучал к вам, и показывает, кому из них достался ваш подарок. Идёт раз в 24 часа, ферму не трогает.', must: ['host', 'treats', 'visits'], may: [] },
     treasure: { title: 'Ходить в гости и копать клады', hint: 'Раз в сутки обходит всех персонажей игры, потом всех друзей от старшего уровня к младшему. Копает клады бесплатными лопатами, забирает сундуки и мешки без сторожа, кладёт бесплатные пряники под обычные ёлки, поливает деревья, помогает копать ямы, собирает шишки с Чудо-ели, кладёт подарки на праздничные столы, трогает ловушки и сугробы. Ничего не покупает и не тратит, ферму не трогает.', must: ['visits', 'digs', 'boxes', 'treats', 'fertilize'], may: [] },
@@ -204,7 +206,7 @@
     money: [['По шагам', ['Сажает то, что приносит больше монет, и докупает грядки.', 'Варит блюда и изготавливает вещи на продажу, когда это выгоднее самого урожая.', 'Продаёт урожай, блюда и изготовленное.', 'Улучшает только Маяк: в нём Клеверхелл становится краской, а она дороже.', 'Остальное, что включено в настройках, делает как в обычной игре: друзья, гости, подарки.']],
       ['На что тратит', ['Монеты: семена, грядки, рабочие, изготовление и улучшение Маяка.']],
       ['Чего не делает', ['Не покупает постройки, не сажает ради заданий и не дарит вещи со склада. Задания закрываются, только если сошлось само.']], ['Как часто', [OFTEN]]],
-    clear: [['По шагам', ['Смотрит, что осталось: деревья, камни или и то и другое, по режиму ниже.', 'Ставит рабочих со склада, сначала пары: они быстрее.', 'Рабочих, которые этому режиму не нужны, отправляет домой, забирает у них готовое и убирает на склад.', 'Повара и других убирает, только если не хватает их мозгов или места. Продукты начатых блюд возвращаются.', 'Собирает брёвна и камни, сразу открывает найденные сундуки и отправляет рабочих снова.']],
+    clear: [['По шагам', ['Выбираете остров: Домашний или уже открытый бесплатный остров (либо тот, к которому достроена бесплатная пристань). Закрытые и платные острова выбрать нельзя.', 'Смотрит, что осталось на выбранном острове: деревья, камни или и то и другое, по режиму ниже.', 'Ставит рабочих со склада, сначала пары: они быстрее.', 'Рабочих, которые этому режиму не нужны, отправляет домой, забирает у них готовое и убирает на склад.', 'Повара и других (в том числе с домашнего острова, если чистится другой) убирает, только если не хватает мозгов или места. Продукты начатых блюд возвращаются.', 'Собирает брёвна и камни, сразу открывает найденные сундуки и отправляет рабочих снова.']],
       ['На что тратит', ['Ни на что: ничего не покупает и не продаёт брёвна и камни.']],
       ['Чего не делает', ['Не сажает и не собирает урожай, к друзьям не ходит.', 'Ничего не удаляет с поля. Исключение одно: грядки, если вы поставили галочку ниже.']], ['Как часто', [OFTEN, 'Когда рубить больше нечего, напишет «Готово».']]],
     crops: [['По шагам', ['Собирает всё созревшее.', 'Сажает растения из вашего списка: по кругу поровну или каждое до нужного количества.', 'Считает, сколько посажено, и показывает это под целью.']],
@@ -920,13 +922,14 @@
   // Участок карты под точкой: 1 открыт с начала, остальные нужно купить. На закрытом игра не даёт ни строить, ни рубить, и бот туда не ходит.
   let openCells = new Set([1]);
   function readAreas(location) {
+    const id = (location || {}).id || place || 'main';
     const names = new Set(((location || {}).openedAreas || []).map((a) => (a && a.name) || a));
-    openCells = new Set([1, ...((IT.main || {}).areas || []).filter((a) => names.has(a.name)).flatMap((a) => a.cells || [])]);
+    openCells = new Set([1, ...((IT[id] || IT.main || {}).areas || []).filter((a) => names.has(a.name)).flatMap((a) => a.cells || [])]);
   }
   const lands = {}; // остров → его карта
   const cellAt = (x, y) => ((home ? MAP : lands[place] || [])[y >> 1] || [])[x >> 1];
   const isOpen = (x, y) => openCells.has(cellAt(x, y)) && [1, 2, 4].includes(cellAt(x, y)); // строят только на суше: 3 и 8 — берег, 5 и 7 — вода
-  const reachable = (o) => { if (!home) return true; const [x, y] = rectOf(o) || [o.x, o.y]; return openCells.has(cellAt(x, y)); }; // как в игре: клетка под левым верхним углом
+  const reachable = (o) => { if (!home && !lands[place]) return true; const [x, y] = rectOf(o) || [o.x, o.y]; return openCells.has(cellAt(x, y)); }; // как в игре: клетка под левым верхним углом
   // Другие острова игрока: мозги на всех общие, а номера новых объектов должны быть больше всех имеющихся.
   const otherIslands = () => (S.locationInfos || []).filter((l) => l && l.locationId !== place);
   const topId = () => Math.max(0, ...G.map((o) => o.id), ...otherIslands().map((l) => l.maxGameObjectId || 0));
@@ -1168,21 +1171,22 @@
   // Если и этого мало, пара встаёт на место одиночных своего вида, но только если работает быстрее, чем они вместе.
   const speed = (id) => 1 / ((IT[id] || {}).gainTime || Infinity);
   function roomFor(itemId, kind, gone, placed, beds) {
-    const c = SOC[((IT[itemId] || {}).objAnim || [])[0]], N = 128, near = targets(kind)[0] || { x: 64, y: 64 };
-    if (!home || !c || !(c[2] > 0) || G.some((o) => !rectOf(o))) return null;
-    const cells = new Array(N * N).fill(null), wall = { price: Infinity };
-    const mark = (o, value) => { const [x, y, w, h] = rectOf(o); for (let i = Math.max(0, x); i < Math.min(N, x + w); i++) for (let j = Math.max(0, y); j < Math.min(N, y + h); j++) cells[i * N + j] = cells[i * N + j] ? wall : value; };
+    const map = home ? MAP : lands[place], c = SOC[((IT[itemId] || {}).objAnim || [])[0]], near = targets(kind)[0] || { x: 64, y: 64 };
+    if (!map || !c || !(c[2] > 0) || !allows(IT[itemId] || {}, place) || G.some((o) => !rectOf(o))) return null;
+    const W = (map[0] || []).length * 2 || 128, H = map.length * 2 || 128;
+    const cells = new Array(W * H).fill(null), wall = { price: Infinity };
+    const mark = (o, value) => { const [x, y, w, h] = rectOf(o); for (let i = Math.max(0, x); i < Math.min(W, x + w); i++) for (let j = Math.max(0, y); j < Math.min(H, y + h); j++) cells[i * H + j] = cells[i * H + j] ? wall : value; };
     const pair = /Double$/.test(IT[itemId].type), yields = (o) => pair && T(o) === kind + 'Grave' && movable(o);
     const price = (o) => (yields(o) ? 1e8 : !isWorker(o) && movable(o) ? (atHome(o) ? 1 : 10) : !beds || !isBed(o) ? Infinity : T(o) !== 'seed' ? 1e2 : o.jobFinishTime <= now() ? 1e4 : 1e6);
-    for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) if (!isOpen(i, j)) cells[i * N + j] = wall;
+    for (let i = 0; i < W; i++) for (let j = 0; j < H; j++) if (!isOpen(i, j)) cells[i * H + j] = wall;
     for (const o of G) if (!gone.has(o.id)) mark(o, { o, price: price(o) });
     for (const o of placed) mark(o, wall);
     let best = null;
-    for (let x = 0; x < N; x++) for (let y = 0; y < N; y++) {
+    for (let x = 0; x < W; x++) for (let y = 0; y < H; y++) {
       let sum = (Math.abs(x - near.x) + Math.abs(y - near.y)) / 1000;
       const inWay = new Set();
       for (let i = x + c[0]; i < x + c[0] + c[2] && sum < (best ? best.sum : Infinity); i++) for (let j = y + c[1]; j < y + c[1] + c[3]; j++) {
-        const cell = i < 0 || j < 0 || i >= N || j >= N ? wall : cells[i * N + j];
+        const cell = i < 0 || j < 0 || i >= W || j >= H ? wall : cells[i * H + j];
         if (cell && !inWay.has(cell)) { inWay.add(cell); sum += cell.price; }
       }
       if (!(sum < (best ? best.sum : Infinity))) continue;
@@ -1248,24 +1252,25 @@
       noRoom.set(bad.item, keepN);
       stock = stock.filter((u) => u.item !== bad.item || keepN-- > 0);
     }
-    return { room, field, shelf, limit, total, temporary: b.temporary, others: fixed + sum(soft) - selfBrain(), soft, pinned, evict, ...picked, fresh, leaving, noRoom };
+    return { room, field, ours, shelf, limit, total, temporary: b.temporary, others: fixed + sum(soft) - selfBrain(), soft, pinned, evict, ...picked, fresh, leaving, noRoom };
   }
   const tallyUp = (list) => Object.entries(list.reduce((a, id) => ({ ...a, [id]: (a[id] || 0) + 1 }), {})).map(([id, n]) => nm(id) + ' (' + n + ')').join(', ') || 'нет';
   const teams = (list) => ['wood', 'stone'].map((k) => { const n = (pair) => list.filter((u) => u.kind === k && u.pair === pair).length; return (k === 'wood' ? 'дровосеки' : 'камнетёсы') + ': пар ' + n(true) + ', одиночных ' + n(false); }).join('; ');
   function planText(p) {
-    return 'очистка: режим «' + CUTS[settings.clearFirst] + '», удаление грядок ' + (settings.clearPlots ? 'разрешено' : 'запрещено') + '. Мозги: всего ' + p.total + (p.temporary ? ' (временных ' + p.temporary + ')' : '') + (selfBrain() ? ', занят персонажем 1' : '') + ', у других рабочих ' + p.others + ', очистке можно отдать до ' + p.limit + '. На поле ' + teams(p.field) + '. На складе ' + teams(p.shelf);
+    return 'очистка' + (home ? '' : ' («' + nm(place) + '»)') + ': режим «' + CUTS[settings.clearFirst] + '», удаление грядок ' + (settings.clearPlots ? 'разрешено' : 'запрещено') + '. Мозги: всего ' + p.total + (p.temporary ? ' (временных ' + p.temporary + ')' : '') + (selfBrain() ? ', занят персонажем 1' : '') + ', у других рабочих ' + p.others + ', очистке можно отдать до ' + p.limit + '. На поле ' + teams(p.field) + '. На складе ' + teams(p.shelf);
   }
   function whyNoMore(p) { // только то, что бот посчитал сам
     const why = [], left = p.shelf.filter((u) => p.room[u.kind] > 0), n = {};
     for (const u of p.fresh) n[u.item] = (n[u.item] || 0) + 1;
     const rest = left.filter((u) => !(n[u.item]-- > 0));
     if (!rest.length) why.push('на складе больше нет подходящих рабочих');
+    if (rest.length && !home && !lands[place]) why.push('карта острова не загрузилась');
     const odd = [...new Set(G.filter((o) => !rectOf(o)).map((o) => nm(o.item)))];
     if (rest.length && odd.length) why.push('место не посчитать, неизвестны размеры: ' + odd.join(', '));
     for (const id of new Set(rest.map((u) => u.item))) {
       const u = rest.find((x) => x.item === id);
       if (!allowedNow(id)) why.push(nm(id) + ': сервер не поставил, повтор через час');
-      else if (p.noRoom.has(id)) why.push(nm(id) + ': нет места' + (!settings.clearPlots ? ', удаление грядок запрещено' : mayDig() ? ' даже с удалением грядок' : ''));
+      else if (p.noRoom.has(id)) why.push(nm(id) + (!allows(IT[id] || {}, place) ? ': на этом острове ставить нельзя' : ': нет места' + (!settings.clearPlots ? ', удаление грядок запрещено' : mayDig() ? ' даже с удалением грядок' : '')));
       else if (u.cost > p.spare) why.push(nm(id) + ': нужно мозгов ' + u.cost + ', свободно ' + p.spare);
       else if (p.count[u.kind] >= p.room[u.kind]) why.push(nm(id) + ': ' + (u.kind === 'wood' ? 'деревьев' : 'камней') + ' не больше, чем рабочих');
     }
@@ -1273,9 +1278,9 @@
     if (idle.length) why.push('стоят без работы: ' + tallyUp(idle.map((u) => u.item)) + (idle.every((u) => u.cost > p.spare) ? ', мозгов свободно ' + p.spare : ''));
     return why.join('; ');
   }
-  let crewNow = null, toldPlan = '', toldSum = '', roomNote = ''; // crewNow: кому давать работу; null: всем, это не «Очистка»
+  let crewNow = null, toldPlan = '', toldSum = '', roomNote = '', clearErr = '', toldClearErr = ''; // crewNow: кому давать работу; null: всем, это не «Очистка»
   // Как это делает игрок: собрать готовое, отправить домой, забрать то, что осталось, и пустого убрать на склад.
-  async function storeAway(list, why) { // list: объекты с поля; вернёт, все ли ушли
+  async function storeAway(list, why, stay = false) { // list: объекты с поля; вернёт, все ли ушли
     const ids = list.map((o) => o.id), here = () => ids.map((id) => G.find((o) => o.id === id)).filter(Boolean), sent = [], dropped = [];
     let got = 0;
     homeward = new Set(ids);
@@ -1285,12 +1290,12 @@
         if (!ev.length) break;
         if (!turn) for (const o of here()) if (!atHome(o)) { sent.push(bare(o.item)); dropped.push(...orders(o).map(bare)); }
         got += ev.filter((e) => e.action === 'pick').length;
-        await take(await act(ev)); await restart();
+        await take(await act(ev)); await restart(stay);
       }
       if (sent.length) say('отправил домой: ' + tallyUp(sent) + (dropped.length ? '. Отменил заказы: ' + tallyUp(dropped) : ''));
       if (got) say('собрал готовое у тех, кто уходит: ' + got);
       const ready = here().filter(canStore);
-      if (ready.length && alive()) { await act(ready.map((o) => item('moveToStorage', { objId: o.id }))); await restart(); }
+      if (ready.length && alive()) { await act(ready.map((o) => item('moveToStorage', { objId: o.id }))); await restart(stay); }
     } finally { homeward = new Set(); }
     const left = here(), done = list.filter((o) => !left.some((x) => x.id === o.id));
     if (done.length) say('убрал на склад: ' + tallyUp(done.map((o) => bare(o.item))) + '. Причина: ' + why);
@@ -1300,20 +1305,20 @@
     }
     return !left.length;
   }
-  async function removeBeds(list, forWhom) { // единственное место, где скрипт удаляет грядки
-    await restart(); readSettings(); // состояние и настройка могли измениться, пока решали
+  async function removeBeds(list, forWhom, stay = false) { // единственное место, где скрипт удаляет грядки
+    await restart(stay); readSettings(); // состояние и настройка могли измениться, пока решали
     const now1 = list.map((o) => G.find((x) => x.id === o.id));
     if (!(clearing() ? mayDig() : yardAllowed(forWhom)) || now1.some((o, i) => !isBed(o) || o.item !== list[i].item || o.x !== list[i].x || o.y !== list[i].y)) { say('грядки не трогаю: ферма или настройка изменились'); return false; }
     doomedFor = forWhom; doomed = new Map(now1.map((o) => [o.id, { item: o.item, x: o.x, y: o.y }]));
     const ripe1 = (o) => T(o) === 'seed' && o.jobFinishTime <= now(), full1 = now1.filter((o) => T(o) === 'seed');
     try { await take(await act(now1.flatMap((o) => [...(ripe1(o) ? [item('pick', { objId: o.id })] : []), item('sell', { objId: o.id })]))); } finally { doomed = new Map(); }
-    await restart();
+    await restart(stay);
     const left = now1.filter((o) => G.some((x) => x.id === o.id)), done = now1.length - left.length;
     if (done) say('удалил грядок: ' + done + ' (решено удалить пустых ' + (now1.length - full1.length) + ', с растениями ' + full1.length + (full1.length ? ': ' + tallyUp(full1.map((o) => bare(o.item))) : '') + '), места ' + now1.filter((o) => !left.includes(o)).map((o) => o.x + ':' + o.y).join(', ') + '. Причина: место для «' + nm(forWhom) + '»');
     if (left.length) { banned.set('beds', Date.now() + 36e5); say('грядки остались на месте: ' + left.length + ', сервер их не удалил. Час не пробую', true); }
     return !left.length;
   }
-  async function placeWorkers() {
+  async function placeWorkers(stayOnIsle = false) {
     crewNow = null; const toldRoom = roomNote; roomNote = '';
     if (!on('place') || !clearing()) return;
     let p = clearPlan();
@@ -1323,9 +1328,9 @@
     if (text !== toldPlan) { toldPlan = text; say(text); }
     // 1. Лишние: домой, собрать, на склад.
     const wrong = (u) => !(p.room[u.kind] > 0), useless = p.leaving.filter(wrong), replaced = p.leaving.filter((u) => !wrong(u)), mode = settings.clearFirst;
-    if (useless.length) await storeAway(useless.map((u) => u.o), mode === 'both' || useless.some((u) => u.kind === mode) ? 'для них не осталось ресурсов' : 'не нужны в режиме «' + CUTS[mode] + '»');
-    if (replaced.length && alive()) await storeAway(replaced.map((u) => u.o), p.fresh.length ? 'мозги и место нужны тем, кого ставлю со склада: ' + tallyUp(p.fresh.map((u) => u.item)) : 'на них не хватает мозгов');
-    if (p.evict.length && alive()) await storeAway(p.evict, 'держат мозги, нужные для очистки');
+    if (useless.length) await storeAway(useless.map((u) => u.o), mode === 'both' || useless.some((u) => u.kind === mode) ? 'для них не осталось ресурсов' : 'не нужны в режиме «' + CUTS[mode] + '»', stayOnIsle);
+    if (replaced.length && alive()) await storeAway(replaced.map((u) => u.o), p.fresh.length ? 'мозги и место нужны тем, кого ставлю со склада: ' + tallyUp(p.fresh.map((u) => u.item)) : 'на них не хватает мозгов', stayOnIsle);
+    if (p.evict.length && alive()) await storeAway(p.evict, 'держат мозги, нужные для очистки', stayOnIsle);
     // 2. Новые. Каждого проверяем сразу: если сервер откажет, грядки под следующего уже не пострадают.
     const late = G.filter((o) => p.leaving.some((u) => u.o.id === o.id) || p.evict.some((x) => x.id === o.id)), softIds = new Set(p.soft.map((o) => o.id)), stay = p.crew.filter((u) => u.o), put = [];
     let spare = p.limit - stay.reduce((a, u) => a + u.cost, 0) - G.filter((o) => softIds.has(o.id) || (isWorker(o) && late.includes(o))).reduce((a, o) => a + holds(o), 0), id = topId() + 1;
@@ -1335,12 +1340,12 @@
       if (!spot) continue;
       const people = spot.inWay.filter((o) => !isBed(o)), beds = spot.inWay.filter(isBed);
       const freed = people.reduce((a, o) => a + (stay.some((v) => v.o.id === o.id) ? brainCost(o) : holds(o)), 0);
-      if (people.length && !(await storeAway(people, 'занимает место, нужное для «' + nm(u.item) + '»'))) continue;
+      if (people.length && !(await storeAway(people, 'занимает место, нужное для «' + nm(u.item) + '»', stayOnIsle))) continue;
       spare += freed;
-      if (beds.length && !(await removeBeds(beds, u.item))) continue;
+      if (beds.length && !(await removeBeds(beds, u.item, stayOnIsle))) continue;
       id = Math.max(id, topId() + 1);
       const me = id++;
-      await act([item('placeFromStorage', { itemId: u.item, objId: me, x: spot.x, y: spot.y })]); await restart();
+      await act([item('placeFromStorage', { itemId: u.item, objId: me, x: spot.x, y: spot.y })]); await restart(stayOnIsle);
       if (G.some((o) => o.id === me || (bare(o.item) === u.item && o.x === spot.x && o.y === spot.y))) { put.push(u); spare -= u.cost; }
       else { banned.set(u.item, Date.now() + 36e5); say('не удалось поставить «' + nm(u.item) + '»: сервер его не поставил. Час не пробую', true); }
     }
@@ -1360,6 +1365,152 @@
       if (roomNote && roomNote !== toldRoom) say(roomNote, true);
     }
   }
+  function clearAccess(loc) { // проверка с домашнего острова: можно ли безопасно и бесплатно лететь
+    if (!loc || loc === 'main') return { ok: true, loc: 'main' };
+    const it = IT[loc];
+    if (!it || it.type !== 'location') return { ok: false, why: 'остров «' + loc + '» не найден в справочнике' };
+    if (it.paid) return { ok: false, why: 'остров «' + nm(loc) + '» платный: пока не летаю' };
+    const way = crossing(loc);
+    if (way) return { ok: true, loc, way }; // бесплатная достроенная пристань на домашней ферме
+    if (opened(loc)) return { ok: true, loc, way: null }; // уже открытый бесплатный остров (через глобус)
+    const g = gateTo(loc);
+    if (g && (g.o.level || 0) < g.need) return { ok: false, why: 'остров «' + nm(loc) + '» закрыт: «' + nm(g.o.item) + '» ур. ' + (g.o.level || 0) + ' из ' + g.need };
+    return { ok: false, why: 'остров «' + nm(loc) + '» закрыт или требует платный перелёт: никуда не лечу' };
+  }
+  function saveClearIsles() { // список островов для меню «Очистка острова»: открытые и закрытые (только с домашней фермы)
+    if (!home) return;
+    const none = (x) => !(Array.isArray(x) ? x.length : x);
+    const freeTravel = (t) => none(t.materials) && none(t.actions) && none(t.requirements) && !t.probability && !t.dontOpenLocation;
+    const dockOnFarm = new Map();
+    for (const o of G) for (const t of (IT[bare(o.item)] || {}).travels || []) {
+      if (!t.location || t.location === 'main') continue;
+      const cur = dockOnFarm.get(t.location), f = freeTravel(t);
+      if (!cur || (f && !cur.free) || (f === cur.free && (o.level || 0) > cur.level)) dockOnFarm.set(t.location, { item: bare(o.item), level: o.level || 0, need: t.level || 0, free: f });
+    }
+    const dockInCat = new Map();
+    for (const i of items) for (const t of i.travels || []) {
+      if (!t.location || t.location === 'main') continue;
+      const f = freeTravel(t);
+      if (!dockInCat.has(t.location) || f) dockInCat.set(t.location, { free: f || (dockInCat.get(t.location) || {}).free });
+    }
+    const ids = new Set([...(S.locationInfos || []).map((l) => l && l.locationId), ...dockOnFarm.keys(), ...dockInCat.keys()]);
+    ids.delete('main'); ids.delete(''); ids.delete(undefined); ids.delete(null);
+    const rows = [];
+    for (const id of ids) {
+      const it = IT[id];
+      if (!it || it.type !== 'location') continue;
+      const name = it.name || id, isOpenNow = opened(id), hasFreePier = !!crossing(id), d = dockOnFarm.get(id);
+      if (!it.paid && (isOpenNow || hasFreePier)) {
+        rows.push({ id, name, open: true, why: isOpenNow ? 'открыт' : 'пристань готова', rank: isOpenNow ? 1 : 2 });
+      } else {
+        const why = it.paid || (d && !d.free) || (!d && dockInCat.has(id) && !dockInCat.get(id).free)
+          ? 'закрыт: платный или особый перелёт'
+          : d && d.level < d.need
+            ? 'закрыт: «' + nm(d.item) + '» ур. ' + d.level + ' из ' + d.need
+            : 'закрыт: нет пристани';
+        rows.push({ id, name, open: false, why, rank: d ? 3 : 4 });
+      }
+    }
+    rows.sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name, 'ru'));
+    keep('clearIsles', [{ id: 'main', name: 'Домашний', open: true, why: '' }, ...rows]);
+  }
+  async function hopToClear(access) { // безопасный бесплатный перелёт на выбранный остров
+    await act([{ type: 'gameState', action: 'gameState', locationId: access.loc, user: null, ...(access.way || { objId: null, travelId: null }) }]);
+    await restart(true);
+    if (place === access.loc) await landOf(access.loc);
+    return place === access.loc;
+  }
+  function brainsNeededFromHome(p, extra) { // сколько мозгов реально пригодится на этом острове (с учётом места)
+    if (!p || extra <= 0) return 0;
+    let stock = p.shelf.filter((u) => allowedNow(u.item) && !p.noRoom.has(u.item));
+    for (;;) {
+      const bigger = chooseCrew(p.ours.concat(stock), p.limit + extra, p.room);
+      const fresh = bigger.crew.filter((u) => u.rank === 2);
+      const stay = new Set(bigger.crew.map((u) => u.o));
+      const leaving = p.ours.filter((u) => !stay.has(u.o) && (!(p.room[u.kind] > 0) || fresh.length));
+      const gone = new Set([...leaving.map((u) => u.o.id), ...p.evict.map((o) => o.id)]), placed = [], fits = {};
+      const bad = fresh.find((u) => {
+        const spot = roomFor(u.item, u.kind, gone, placed, mayDig());
+        if (!spot) return true;
+        for (const o of spot.inWay) gone.add(o.id);
+        placed.push({ item: '@' + u.item, x: spot.x, y: spot.y }); fits[u.item] = (fits[u.item] || 0) + 1;
+        return false;
+      });
+      if (!bad) return Math.max(0, p.limit + extra - bigger.spare - p.limit);
+      let keepN = fits[bad.item] || 0;
+      stock = stock.filter((u) => u.item !== bad.item || keepN-- > 0);
+    }
+  }
+  async function freeHomeBrains(targetLoc, need) { // на домашнем острове убираем минимум рабочих/поваров ради мозгов
+    const pick = (pool, costOf, left) => {
+      const chosen = [], ordered = [...pool].sort((a, b) => (isWorker(b) - isWorker(a)) || (costOf(a) - costOf(b)));
+      for (; left > 0 && ordered.length;) {
+        const best = ordered.find((x) => isWorker(x) && costOf(x) >= left) || ordered.find((x) => isWorker(x)) || ordered.find((x) => costOf(x) >= left) || ordered[ordered.length - 1];
+        ordered.splice(ordered.indexOf(best), 1);
+        chosen.push(best); left -= costOf(best);
+      }
+      return { chosen, left };
+    };
+    const active = G.filter((o) => (isWorker(o) || isStaff(o)) && movable(o) && holds(o) > 0);
+    const first = pick(active, holds, need);
+    const chosen = [...first.chosen];
+    if (first.left > 0) {
+      const rest = G.filter((o) => (isWorker(o) || isStaff(o)) && movable(o) && !chosen.includes(o) && brainCost(o) > 0);
+      chosen.push(...pick(rest, brainCost, first.left).chosen);
+    }
+    if (chosen.length) await storeAway(chosen, 'освобождаю мозги для очистки острова «' + nm(targetLoc) + '»', false);
+  }
+  async function clearRemoteIsland(targetLoc) { // очистка выбранного бесплатного острова (не домашнего)
+    const access = clearAccess(targetLoc);
+    if (!access.ok) {
+      clearErr = access.why;
+      if (toldClearErr !== clearErr) { toldClearErr = clearErr; say(clearErr, true); }
+      refusalNote(); goalNote();
+      return;
+    }
+    clearErr = ''; toldClearErr = '';
+    const homeMovable = G.filter((o) => (isWorker(o) || isStaff(o)) && movable(o) && (holds(o) > 0 || brainCost(o) > 0));
+    const homeBrains = homeMovable.reduce((a, o) => a + Math.max(holds(o), brainCost(o)), 0);
+    doing('Летит на остров «' + nm(targetLoc) + '»');
+    if (!(await hopToClear(access))) {
+      clearErr = 'не удалось попасть на остров «' + nm(targetLoc) + '»';
+      say(clearErr, true);
+      await restart();
+      refusalNote(); goalNote();
+      return;
+    }
+    const p0 = clearPlan(), need = brainsNeededFromHome(p0, homeBrains);
+    if (need > 0 && alive()) {
+      doing('Освобождает мозги на домашнем острове');
+      await goTo(user); await restart();
+      await freeHomeBrains(targetLoc, need);
+      const again = clearAccess(targetLoc);
+      if (!alive() || !again.ok || !(await hopToClear(again))) {
+        if (!again.ok) { clearErr = again.why; say(clearErr, true); }
+        refusalNote(); goalNote();
+        return;
+      }
+    }
+    doing('Очищает остров «' + nm(targetLoc) + '»');
+    await placeWorkers(true);
+    if (!alive()) return;
+    const t = now(), ev = [], desk = brainDesk(), busy = new Set(G.map((o) => o.target && o.target.id).filter(Boolean));
+    for (const o of route(G.filter(fromTree))) ev.push(item('pick', { objId: o.id }));
+    const crew = route(G.filter(isWorker));
+    for (const g of crew) for (const mat of g.materials || []) ev.push(item('pick', { objId: g.id, itemId: mat.slice(1) }));
+    for (const g of crew) {
+      if (g.jobEndTime > t || (crewNow && !crewNow.has(g.id))) continue;
+      const kind = T(g).startsWith('wood') ? 'woodTree' : 'stone', own = g.target && g.target.id;
+      const c = G.filter((o) => T(o) === kind && o.materialCount > 0 && reachable(o) && (o.id === own || !busy.has(o.id)))
+        .sort((a, b) => a.materialCount - b.materialCount || (a.id !== own) - (b.id !== own) || Math.hypot(a.x - g.x, a.y - g.y) - Math.hypot(b.x - g.x, b.y - g.y))[0];
+      if (c && desk.take(g)) { busy.add(c.id); ev.push(item('gain', { objId: g.id, extraId: c.id })); }
+    }
+    if (ev.length) { await take(await act(ev)); await restart(true); }
+    const boxes = G.filter(fromTree);
+    if (boxes.length && alive()) { await take(await act(route(boxes).map((o) => item('pick', { objId: o.id })))); await restart(true); }
+    tally('works'); step = '';
+    refusalNote(); goalNote();
+  }
   const boost = () => Math.max(0, ...((S.buffs || {}).list || []).filter((x) => (IT[bare(typeof x.item === 'string' ? x.item : (x.item || {}).id)] || {}).type === 'fixHarvestTimeBuff').map((x) => ((x.expire || {}).endDate || 0) - now()));
   // Цель «Растить урожай»: { mode: 'cycle' | 'count', list: [{ id, n }], then }. По кругу поровну; или сначала нужное число, потом then.
   function cropPlan(who = store.get('user', '')) {
@@ -1376,10 +1527,10 @@
   }
   function goalNote() { // что показать под целью
     if (goal() === 'none') return;
-    const out = { goal: goal(), room: goal() === 'clear' ? roomNote : '', wood: targets('wood').length, stone: targets('stone').length, workers: G.filter(isWorker).length, busy: G.filter((o) => isWorker(o) && o.jobEndTime > now()).length, boost: boost() ? Date.now() + boost() : 0, growing: G.filter((o) => T(o) === 'seed').length,
+    const out = { goal: goal(), isle: place, isleName: place === 'main' ? 'Домашний' : nm(place), err: goal() === 'clear' ? clearErr : '', room: goal() === 'clear' ? roomNote : '', wood: targets('wood').length, stone: targets('stone').length, workers: G.filter(isWorker).length, busy: G.filter((o) => isWorker(o) && o.jobEndTime > now()).length, boost: boost() ? Date.now() + boost() : 0, growing: G.filter((o) => T(o) === 'seed').length,
       event: (S.remoteTrickTreating || []).length + (S.remoteThanksgiving || []).length + Object.entries(spent).reduce((a, [k, n]) => a + (k === 'tree' ? 0 : n), 0), kinds: goal() === 'guests' ? [...eventKinds().map((k) => [nm(k), givenOf(k) + (spent[k] || 0), LIMIT.kind]), ['сборы с Чудо-ели', cones().length, FEST.trees]] : [] };
     const was = store.get('goalNow.' + user, {}), done = (x, k) => (k === 'both' ? !x.wood && !x.stone : !x[k]), mode = settings.clearFirst;
-    if (goal() === 'clear' && done(out, mode) && was.goal === 'clear' && !done(was, mode)) say(mode === 'both' ? 'остров очищен: на открытой земле не осталось ни деревьев, ни камней' : 'режим «' + CUTS[mode] + '» закончен: на открытой земле не осталось ' + (mode === 'wood' ? 'деревьев' : 'камней'));
+    if (goal() === 'clear' && !clearErr && place === settings.clearIsland && done(out, mode) && was.goal === 'clear' && (was.isle || 'main') === place && !done(was, mode)) say((home ? 'остров очищен' : 'остров «' + nm(place) + '» очищен') + (mode === 'both' ? ': на открытой земле не осталось ни деревьев, ни камней' : ' (режим «' + CUTS[mode] + '»): на открытой земле не осталось ' + (mode === 'wood' ? 'деревьев' : 'камней')));
     if (story()) out.story = storyNote();
     keep('goalNow', out);
   }
@@ -2498,7 +2649,10 @@
   const BURY_REST = 315e3; // живой замер 24.12.2026: через 295 с сервер ещё отказал, через 306 с принял
   async function field() { // своя ферма: всё, что включено в настройках
     await restart();
+    saveClearIsles();
     firstStock();
+    const remoteClear = clearing() && settings.clearIsland !== 'main';
+    if (!remoteClear) { clearErr = ''; toldClearErr = ''; }
     if (on('digger')) await friendIds(); // покупка требует 30 друзей
     const t = now(), ev = [], reap = [];
     step = 'crops';
@@ -2512,7 +2666,7 @@
       else reap.push(item('dig', { objId: o.id }));
     }
     if (on('crops')) for (const o of route(G.filter((x) => T(x) === 'fruitTree' && x.jobFinishTime <= t))) reap.push(item('pick', { objId: o.id })); // своё плодовое дерево: один плод за раз
-    if (on('workers')) for (const o of route(G.filter(fromTree))) ev.push(item('pick', { objId: o.id })); // сундуки от срубленных деревьев и камней
+    if (on('workers') && !remoteClear) for (const o of route(G.filter(fromTree))) ev.push(item('pick', { objId: o.id })); // сундуки от срубленных деревьев и камней
     // закопать соседей-ботов в свободные слоты: каждый даёт мозг (настоящих игроков не трогаем)
     // Откопанного соседа сервер пять минут не даёт закопать снова (SERVER_TOO_FAST_BURY), поэтому на его место идёт другой
     const real = Date.now(); // записи переживают перезагрузку страницы, а now() начинается с нуля: до 1.29.0 соседи из-за этого «отдыхали» лишние часы
@@ -2541,10 +2695,10 @@
       if (swapped) say('откапываю соседей и закапываю других для задания: ' + swapped);
     }
     if (on('bury')) keep('bury', { rest, sent: sentNow });
-    await placeWorkers();
+    if (!remoteClear) await placeWorkers();
     const desk = brainDesk(), kitchen = on('cook') ? cooks().filter((e) => e.action !== 'start' || desk.take(G.find((o) => o.id === e.objId))) : []; // повару мозг нужнее: он зарабатывает больше
     const busy = new Set(G.map((o) => o.target && o.target.id).filter(Boolean));
-    const crew = on('workers') ? route(G.filter(isWorker)) : [];
+    const crew = on('workers') && !remoteClear ? route(G.filter(isWorker)) : [];
     for (const g of crew) for (const mat of g.materials || []) ev.push(item('pick', { objId: g.id, itemId: mat.slice(1) })); // сначала у всех: пока добыча не забрана, рабочий держит мозг
     for (const g of crew) {
       if (g.jobEndTime > t || (crewNow && !crewNow.has(g.id))) continue; // в «Очистке» работают только те, кто в плане
@@ -2553,7 +2707,7 @@
         .sort((a, b) => a.materialCount - b.materialCount || (a.id !== own) - (b.id !== own) || Math.hypot(a.x - g.x, a.y - g.y) - Math.hypot(b.x - g.x, b.y - g.y))[0];
       if (c && desk.take(g)) { busy.add(c.id); ev.push(item('gain', { objId: g.id, extraId: c.id })); }
     }
-    if (on('workers')) ev.push(...diggers(desk));
+    if (on('workers') && !remoteClear) ev.push(...diggers(desk));
     if (desk.waiting !== waitingBrains) { waitingBrains = desk.waiting; if (waitingBrains) say('ждут свободного мозга: ' + waitingBrains + ' (рабочие и повара остаются дома, пока мозг не освободится)'); }
     const play = games();
     if (play.length) { ev.push(...play); say('играю в бесплатные игры построек: ' + [...new Set(play.map((e) => nm(G.find((o) => o.id === e.objId).item)))].join(', ')); }
@@ -2573,6 +2727,11 @@
     if (reap.length) { await take(await act(reap)); await restart(); }
     tally('crops'); step = 'works';
     if (ev.length) { await take(await act(ev)); await restart(); }
+    if (remoteClear) {
+      farmNote(); farmDetail();
+      await clearRemoteIsland(settings.clearIsland);
+      return;
+    }
     const boxes = on('workers') ? G.filter(fromTree) : []; // дерево или камень кончились только что: сундук открываем сразу
     if (boxes.length) { await take(await act(route(boxes).map((o) => item('pick', { objId: o.id })))); await restart(); }
     tally('works'); step = 'crops';
@@ -3955,7 +4114,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     doing('Работает на ферме');
     await field(); // сначала своя ферма: обход друзей долгий, урожай не ждёт
     if (alive()) await stage('islands', islands);
-    farmDetail();
+    if (home) farmDetail();
     shareReport(); // первый отчёт не ждёт конца круга
     if (alive()) { doing('Встречает гостей'); await stage('guests', async () => { await hostGuests(); await answerKnocks(); }); }
     if (alive() && (ordinary() || goal() === 'guests')) { doing('Читает Беседку, новости и обмены'); try { if (ordinary() || on('besedka')) await readBesedka(); if (ordinary()) { await readNews(); await readTrades(); } } catch (e) { if (e.kind !== 'net') throw e; } } // без неё круг тоже полезен
@@ -3967,7 +4126,7 @@ const walk = guests().walk; // у кого не было мест или лим�
       if (alive()) await stage('knocks', async () => { await patrol(); await helpTrees(); });
       if (alive()) await visits(); // только те, у кого сегодня ещё не были: новые друзья попадают сюда сразу
     }
-    await restart();
+    await restart(clearing() && settings.clearIsland !== 'main' && place === settings.clearIsland);
     if (on('host')) replyNews();
     refusalNote(); fails = {}; shared.cycles++; goalNote();
     // пока обходили друзей, урожай мог созреть: тогда следующий круг через минуту
@@ -3982,7 +4141,7 @@ const walk = guests().walk; // у кого не было мест или лим�
       told.pause = why;
     }
     if (daily) { keep(WALKS[goal()], Date.now() + wait); say('следующий обход друзей через 24 часа после начала этого'); }
-    stageMark(''); farmDetail(); roundDetail(Date.now() - began, wait);
+    stageMark(''); if (home) farmDetail(); roundDetail(Date.now() - began, wait);
     shareReport();
     return wait;
   }
@@ -4655,17 +4814,26 @@ const walk = guests().walk; // у кого не было мест или лим�
       const extra1 = g === 'guests' ? [] : [['Сейчас включено', names.on], ['Выключено вами или по умолчанию', names.off]].filter(([, l]) => l.length).map(([title, l]) => [title, [l.join('; ') + '.']]);
       about.replaceChildren(...[...ABOUT[g], ...extra1].flatMap(([title, list]) => [h('b', { textContent: title }), list.length > 1 ? h(title === 'По шагам' ? 'ol' : 'ul', {}, ...list.map((textContent) => h('li', { textContent }))) : h('p', { textContent: list[0] })]));
     }
+    const isle = h('select', { ariaLabel: 'Остров для очистки' });
     const first = h('select', { ariaLabel: 'Режим очистки' }, ...['wood', 'stone', 'both'].map((k) => option(k, CUTS[k])));
     const plots = h('input', { type: 'checkbox' });
-    const clear = h('div', {}, h('label', {}, 'Режим', first), h('label', { className: 'tick' }, plots, 'Разрешить удаление грядок, в том числе с растениями'), h('p', { className: 'soft', textContent: 'Только если рабочему со склада не хватает места: столько грядок, сколько он займёт, сначала пустые. Растущий урожай на них пропадёт. Другие объекты не удаляются никогда.' })), crops = h('div', { className: 'plan' });
+    const clear = h('div', {}, h('label', {}, 'Остров', isle), h('p', { className: 'soft', textContent: 'Выбрать можно только Домашний или бесплатный остров (уже открыт или достроена пристань). Закрытые острова показаны для справки и выбрать их нельзя. Если чистится не домашний остров и не хватает мозгов, бот может убрать на склад рабочих с домашнего острова.' }), h('label', {}, 'Режим', first), h('label', { className: 'tick' }, plots, 'Разрешить удаление грядок, в том числе с растениями'), h('p', { className: 'soft', textContent: 'Только если рабочему со склада не хватает места: столько грядок, сколько он займёт, сначала пустые. Растущий урожай на них пропадёт. Другие объекты не удаляются никогда.' })), crops = h('div', { className: 'plan' });
     const yards = h('input', { type: 'checkbox' }), story1 = h('div', {}, h('label', { className: 'tick' }, yards, 'Разрешить убирать пустые грядки под постройки'), h('p', { className: 'soft', textContent: 'Когда новой постройке негде встать. Грядки с растениями не трогает, под одну постройку убирает не больше ' + YARD.most + ', на ферме оставляет не меньше ' + YARD.leave + '.' }));
     const go = () => { if (working() && !shared.phase) resume(); };
     yards.onchange = () => { setting('storyPlots', yards.checked); go(); };
+    isle.onchange = () => { setting('clearIsland', isle.value); go(); };
     first.onchange = () => { setting('clearFirst', first.value); go(); };
     plots.onchange = () => { setting('clearPlots', plots.checked); go(); };
     pick.onchange = () => { setting('goal', pick.value); go(); };
     const who = () => store.get('user', ''), save = (p) => { store.set('plan.' + who(), p); store.set('grown.' + who(), {}); draw(); go(); };
-    let drawn = '';
+    let drawn = '', drawnIsles = '';
+    function drawClearIsles(list, chosen) {
+      const items1 = list.length ? list : [{ id: 'main', name: 'Домашний', open: true, why: 'список островов появится после запуска' }];
+      const opts = items1.map((x) => h('option', { value: x.id, disabled: !x.open, textContent: x.why ? x.name + (x.open ? ' (' + x.why + ')' : ' — ' + x.why) : x.name }));
+      if (chosen && !items1.some((x) => x.id === chosen)) opts.push(h('option', { value: chosen, disabled: true, textContent: chosen + ' — закрыт или не найден' }));
+      isle.replaceChildren(...opts);
+      isle.value = chosen;
+    }
     function drawPlan(p, list) {
       const time = (x) => (x < 1 ? Math.round(x * 60) + ' мин' : x.toLocaleString('ru', { maximumFractionDigits: 1 }) + ' ч');
       const plants = (value, ariaLabel, empty) => { const el = h('select', { ariaLabel }, option('', empty), ...list.map((x) => option(x.id, x.name + ', ' + time(x.hours) + ', ' + num(x.coins) + ' мон.'))); if (value && !list.some((x) => x.id === value)) el.append(option(value, value)); el.value = value; return el; };
@@ -4683,12 +4851,15 @@ const walk = guests().walk; // у кого не было мест или лим�
       crops.replaceChildren(...(list.length ? [mode, ...rows, add, p.mode === 'count' ? h('label', {}, 'Когда всё посажено, сажать', then) : null].filter(Boolean) : [h('p', { className: 'soft', textContent: 'Список растений появится, когда скрипт один раз откроет вашу ферму. Нажмите «Запустить».' })]));
     }
     views.push(() => {
-      const g = goal(), me = who(), p = cropPlan(me), list = store.get('seeds.' + me, []), now1 = store.get('goalNow.' + me, {}), done = store.get('grown.' + me, {}), name = (id) => (list.find((x) => x.id === id) || {}).name || id;
+      const g = goal(), me = who(), p = cropPlan(me), list = store.get('seeds.' + me, []), islesList = store.get('clearIsles.' + me, []), now1 = store.get('goalNow.' + me, {}), done = store.get('grown.' + me, {}), name = (id) => (list.find((x) => x.id === id) || {}).name || id;
       pick.value = g; first.value = settings.clearFirst; plots.checked = settings.clearPlots; yards.checked = settings.storyPlots; story1.hidden = g !== 'story'; hint.textContent = GOALS[g].hint; drawAbout(g); now2.hidden = !(WALKS[g] && working() && wanted() && shared.nextAt && !shared.trouble); clear.hidden = g !== 'clear'; crops.hidden = g !== 'crops';
+      const isleMark = JSON.stringify([me, islesList, settings.clearIsland]);
+      if (isleMark !== drawnIsles) { drawnIsles = isleMark; drawClearIsles(islesList, settings.clearIsland); }
       const mark = JSON.stringify([me, p, list]);
       if (mark !== drawn) { drawn = mark; drawPlan(p, list); }
       const fresh = now1.goal === g;
-      status.textContent = g === 'clear' ? (!fresh ? '' : (settings.clearFirst === 'both' ? now1.wood || now1.stone : now1[settings.clearFirst]) ? 'Осталось: деревьев ' + now1.wood + ', камней ' + now1.stone + '. Рабочих ' + now1.workers + ', заняты ' + now1.busy + '.' + (now1.room && !settings.clearPlots ? ' ' + now1.room : '') : 'Готово: в этом режиме на открытой земле рубить больше нечего.')
+      const isleHead = now1.isle && now1.isle !== 'main' ? 'Остров «' + (now1.isleName || now1.isle) + '». ' : '';
+      status.textContent = g === 'clear' ? (!fresh ? '' : now1.err ? now1.err : (now1.isle || 'main') !== settings.clearIsland ? '' : (settings.clearFirst === 'both' ? now1.wood || now1.stone : now1[settings.clearFirst]) ? isleHead + 'Осталось: деревьев ' + now1.wood + ', камней ' + now1.stone + '. Рабочих ' + now1.workers + ', заняты ' + now1.busy + '.' + (now1.room && !settings.clearPlots ? ' ' + now1.room : '') : isleHead + 'Готово: в этом режиме на открытой земле рубить больше нечего.')
         : g === 'crops' ? (!p.list.length ? 'Добавьте хотя бы одно растение, иначе сажать будет нечего.' : 'Посажено: ' + p.list.map((x) => name(x.id) + ' ' + num(done[x.id] || 0) + (p.mode === 'count' ? ' из ' + num(x.n) : '')).join(', ') + (p.mode === 'count' && done[p.then] && !p.list.some((x) => x.id === p.then) ? ', потом ' + name(p.then) + ' ' + num(done[p.then]) : '') + '.') + (fresh && now1.boost > Date.now() ? ' «Супер-урожай» действует до ' + new Date(now1.boost).toLocaleString('ru', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) + '.' : '')
         : g === 'guests' ? walkText() : g === 'treasure' ? huntText(store.get('huntSum.' + me, null)) : fresh && now1.story ? storyText(now1.story, g) : '';
       status.hidden = !status.textContent;
