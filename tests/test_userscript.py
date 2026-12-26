@@ -2543,7 +2543,7 @@ def test_story_can_never_sell_a_growing_bed(web):
     assert 12 not in sold and 13 not in sold  # последняя проверка перед отправкой
 
 
-def crowded_for_cook(web, row, soon=False, **settings):
+def crowded_for_cook(web, row, soon=False, hole=None, **settings):
     """Ферма сплошь в грядках, задание просит повара 8×8, встать ему негде."""
     cook = {"id": "SC_COOK_GRAVE", "type": "cookGrave", "name": "Повара", "brainsCount": 2,
             "buyCoins": 50000, "level": 1, "objAnim": ["single"]}  # fmt: skip
@@ -2554,6 +2554,7 @@ def crowded_for_cook(web, row, soon=False, **settings):
         source = source.replace("shared.nextAt = Date.now() + delay;",
                                 "delay = 1500; shared.nextAt = Date.now() + delay;")  # fmt: skip
     browser, site = clear_farm(web, bed_row(row), {}, brains=0, size=(16, 8), source=source)
+    site.objects = [o for o in site.objects if o["id"] != hole]
     site.coins, site.prices, site.missions = 90000, {"S_1": 22}, [OPEN]
     allowed = {"goal": "story", "moreCooks": True, "cookPlots": True} | settings
     page = browser.open(**{"autozf.settings": allowed, "autozf.guests.1.103.777": busy_day()})
@@ -2593,6 +2594,118 @@ def test_cook_waits_until_the_beds_are_empty(web):
     sold = sorted(e["objId"] for e in site.did("sell") if e.get("objId"))
     cooks = [e for e in site.did("buy") if e["itemId"] == "SC_COOK_GRAVE"]
     assert sold == [10, 11, 12, 13] and len(cooks) == 1
+
+
+def test_nobody_takes_the_place_kept_for_a_cook(web):
+    """Участок ждёт урожая, а на нём есть пустой угол. 26.12.2026 туда встала другая постройка, и повар не поместился."""
+    site, page, sold, cooks = crowded_for_cook(web, "GPPP", soon=True, hole=11)
+    assert not sold and not cooks
+    assert not [e for e in site.did("buy") if e["x"] < 8 and e["itemId"] in ("GROUND", HOUSE)]
+    for o in site.objects:
+        if o["id"] in (12, 13):
+            o.update(jobFinishTime=-1)
+    wait_state(page, f"s.cycles >= {state(page)['cycles'] + 3}")
+    sold = sorted(e["objId"] for e in site.did("sell") if e.get("objId"))
+    cooks = [e for e in site.did("buy") if e["itemId"] == "SC_COOK_GRAVE"]
+    assert sold == [10, 12, 13] and [(e["x"], e["y"]) for e in cooks] == [(0, 0)]
+
+
+def test_beds_stay_when_the_place_for_a_cook_is_taken(web):
+    """Место успели занять: пустые грядки зря не убираем."""
+    site, page, _, _ = crowded_for_cook(web, "GPPP", soon=True, hole=11)
+    site.objects.append(site.obj(90, "TREE", 1, 5, materialCount=5))
+    for o in site.objects:
+        if o["id"] in (12, 13):
+            o.update(jobFinishTime=-1)
+    wait_state(page, f"s.cycles >= {state(page)['cycles'] + 3}")
+    sold = {e["objId"] for e in site.did("sell") if e.get("objId")}
+    assert not sold & {10, 12, 13}
+
+
+def messy_farm(web, **settings):
+    """Участок 40×24: грядки вразброс, постройка и работники посреди поля."""
+    house = building(HOUSE) | {"objAnim": ["ground"], "moved": True}
+    wg = [{**x, "moved": True} for x in crew_items()]
+    beds = {10 + n: ("P_1", x, y, {"jobFinishTime": 9_000_000}) for n, (x, y) in enumerate(
+        [(1, 1), (6, 2), (11, 1), (16, 3), (22, 2), (30, 1), (1, 8), (7, 9), (30, 9), (35, 10), (2, 15), (9, 16), (24, 17), (31, 15)])}  # fmt: skip
+    beds |= {
+        40: (HOUSE, 16, 10, {"level": 0}),
+        41: ("WG", 21, 10, {}),
+        42: ("TREE", 13, 13, {"materialCount": 5}),
+    }
+    browser, site = clear_farm(
+        web,
+        beds,
+        {},
+        brains=0,
+        size=(40, 24),
+        source=with_items(*wg, house).replace("TIDY_TIME = 12000", "TIDY_TIME = 1500"),
+    )
+    chosen = {"plots": False, "hire": False, "build": False} | settings
+    page = browser.open(**{"autozf.settings": chosen, "autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    return site, page
+
+
+def test_farm_is_put_in_order_like_strong_players_do(web):
+    """Грядки одним полем на общей сетке, постройка у края; ничего не продано, не куплено и не наложилось."""
+    site, page = messy_farm(web, tidy=True)
+    moved = site.did("move")
+    assert moved and not site.did("buy") and not [e for e in site.did("sell") if e.get("objId")]
+    assert not {e["objId"] for e in moved} & {42}  # деревья в игре не двигаются
+    beds = [(o["x"], o["y"]) for o in site.objects if o["item"] == "@P_1"]
+    phases = [(x % 4, y % 4) for x, y in beds]
+    assert len(beds) == 14 and max(phases.count(p) for p in phases) >= 12
+    house = next(o for o in site.objects if o["id"] == 40)
+    assert min(house["x"], house["y"], 36 - house["x"], 20 - house["y"]) <= 2
+    taken = [
+        (x, y)
+        for bx, by in [*beds, (house["x"], house["y"])]
+        for x in range(bx, bx + 4)
+        for y in range(by, by + 4)
+    ]
+    assert len(taken) == len(set(taken)) and all(0 <= x < 40 and 0 <= y < 24 for x, y in taken)
+    assert any("навёл порядок" in line["text"] for line in state(page)["log"])
+    before = len(moved)
+    page.reload()
+    wait_state(page, "s.cycles === 2 && s.nextAt")
+    assert len(site.did("move")) == before  # не чаще раза в сутки
+
+
+def test_farm_stays_as_the_player_left_it_by_default(web):
+    site, page = messy_farm(web)
+    assert not site.did("move")
+    tab(page, "Что делать")
+    assert not page.get_by_label("Держать ферму в порядке").is_checked()
+
+
+def test_new_building_goes_to_the_edge_not_onto_the_field(web):
+    """Куда поставить покупку: у края участка и не на готовое место под грядку."""
+    house = building(HOUSE, needs(S_1=500), buyCoins=2000) | {"objAnim": ["ground"]}
+    beds = {
+        10 + n: ("P_1", 8 + 4 * (n % 4), 8 + 4 * (n // 4), {"jobFinishTime": 9_000_000})
+        for n in range(8)
+    }
+    browser, site = clear_farm(
+        web,
+        beds,
+        {},
+        brains=0,
+        size=(42, 42),
+        source=with_items(*crew_items(), house, quest_of("Q_1", ("upgradeBuilding", HOUSE, 1))),
+    )
+    site.coins, site.prices, site.missions = 90000, {"S_1": 22}, [OPEN]
+    page = browser.open(
+        **{
+            "autozf.settings": {"goal": "story", "plots": False},
+            "autozf.guests.1.103.777": busy_day(),
+        }
+    )
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    spot = next(e for e in site.did("buy") if e["itemId"] == HOUSE)
+    assert min(spot["x"], spot["y"], 38 - spot["x"], 38 - spot["y"]) == 0
 
 
 def quest_of(name, *tasks, **extra):
