@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.37.0
+// @version      1.37.1
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.37.0';
+  const VERSION = '1.37.1';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -127,7 +127,7 @@
     ['Друзья', [
       ['accept', 'Принимать заявки в друзья', '', true],
       ['invite', 'Самому рассылать заявки', 'Скрипт будет звать в друзья незнакомых игроков со страницы «Игроки»: каждого один раз. Сначала обойдёт весь список, потом будет заглядывать только в новичков, раз в 5 минут (в аккуратном режиме раз в полчаса). Если сайт запретит заявку или откажет три раза подряд, рассылка выключится, и включить её сможете только вы.', false],
-      ['invitePace', 'Заявок в минуту, не больше', 'На 20 сайт отвечает «Слишком часто», на 16 принимает все.', 9, { min: 1, max: 15 }],
+      ['invitePace', 'Заявок в минуту, не больше', 'Больше 4 поставить нельзя: после долгой рассылки по 9 в минуту сайт однажды ответил запретом.', 4, { min: 1, max: 4 }],
     ]],
     ['Опасное', [
       ['turbo', 'Скорость «Турбо»', 'Без пауз на ходьбу и работу: до 20 действий за полсекунды. Человек так играть не может, и сайту это видно. Включайте на свой риск.', false, { danger: true }],
@@ -3054,7 +3054,7 @@
     return friends;
   }
   // Дружба идёт своим потоком, не дожидаясь игровых кругов. Время следующей заявки хранится в браузере,
-  // поэтому предел (настройка invitePace, обычно 9 в минуту) общий для вкладок и переживает перезагрузку.
+  // поэтому предел (настройка invitePace, не больше 4 в минуту, считая принятые заявки) общий для вкладок и переживает перезагрузку.
   const FIRST_PAGE = '/players?sort=id';
   // Просьба 27.12.2026 «сразу отправлять заявки вновь прибывшим»: новичков смотрим часто, это одна страница. Весь список после полного обхода перечитываем раз в сутки.
   const NEWS = 3e5, NEWS_CALM = 18e5, WALK_AGAIN = 24 * 36e5;
@@ -3072,7 +3072,7 @@
     if (!alive()) return null;
     await calmTurn();
     if (!alive()) return null;
-    store.set('friendNext', Date.now() + Math.ceil(60e3 / (settings.careful ? Math.min(settings.invitePace, 8) : settings.invitePace)));
+    store.set('friendNext', Date.now() + Math.ceil(60e3 / settings.invitePace));
     const body = new URLSearchParams(), answer = f.getAttribute('action').includes('/answer');
     for (const i of f.querySelectorAll('input[name]')) body.append(i.name, i.value);
     if (answer) body.set('accept', '1');
