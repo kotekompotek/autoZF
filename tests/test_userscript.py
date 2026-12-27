@@ -2417,6 +2417,10 @@ def thing(name, **extra):
     return {"id": name, "type": "storage", "name": name, **extra}
 
 
+REED = {"id": "REED", "type": "seed", "name": "Бамбук", "buyCoins": 10, "xp": 0, "level": 1,
+        "harvestTime": 57600, "storageItem": "@S_REED", "objAnim": ["ground"]}  # fmt: skip
+
+
 def play_goal(
     web, goal, *rows, objects=(), storage=None, coins=1000, missions=(), brains=0, **settings
 ):
@@ -2424,7 +2428,11 @@ def play_goal(
     browser = web(with_items(*rows))
     site = browser.site
     site.prices, site.extra = {"S_1": 22}, {"wishlist": [None] * 5}
-    site.crafts = {"1": ({"S_1": 3}, 0, "PAINT", 1), "2": ({"PAINT": 2}, 0, "WIRE", 1)}
+    site.crafts = {
+        "1": ({"S_1": 3}, 0, "PAINT", 1),
+        "2": ({"PAINT": 2}, 0, "WIRE", 1),
+        "4": ({"GLUE": 1}, 0, "TAPE", 1),
+    }
     site.objects += [
         site.obj(60 + n, item, 60 + 3 * n, 60, **more) for n, (item, more) in enumerate(objects)
     ]
@@ -2823,6 +2831,39 @@ def test_story_makes_parts_of_parts(web):
     site, _ = play_goal(web, "story", *rows, objects=[(LIGHT, {"level": 0})], storage={"S_1": 6})
     assert [e["itemId"] for e in site.did("craft")] == ["1", "1", "2"]
     assert site.storage["WIRE"] == 1
+
+
+@pytest.mark.parametrize(("glue", "tape", "made"), [(1, 1, 1), (0, 1, 0), (1, 2, 0)])  # fmt: skip
+def test_story_makes_a_rare_part_from_the_last_of_the_stock(web, glue, tape, made):
+    """27.12.2026 Пирамида стояла из-за одного Скотча, хотя клей на него лежал на складе. На половину детали клей не тратим."""
+    crafts = [{"id": "4", "level": 0, "result": "@TAPE", "materials": [{"item": "@GLUE", "count": 1}]}]  # fmt: skip
+    rows = [building(LIGHT, needs(TAPE=tape), crafts=crafts), thing("GLUE"), thing("TAPE")]
+    site, _ = play_goal(web, "story", *rows, objects=[(LIGHT, {"level": 0})], storage={"GLUE": glue})  # fmt: skip
+    assert len(site.did("craft")) == made and site.storage.get("TAPE", 0) == made
+
+
+@pytest.mark.parametrize("key", [True, False])
+def test_story_sows_for_the_key_building_while_it_waits_for_a_part(web, key):
+    """Росянка растёт сутки: сажаем её, не дожидаясь детали. Для неузловой постройки поле не занимаем."""
+    name = LIGHT if key else HOUSE
+    rows = [building(name, needs(GLUE=1, S_REED=30)), thing("GLUE"), REED, thing("S_REED")]
+    site, _ = play_goal(web, "story", *rows, objects=[(name, {"level": 0})], coins=9000)
+    assert ("REED" in [e["itemId"] for e in site.did("buy")]) == key
+
+
+def test_story_waiting_building_leaves_the_harvest_to_a_ready_one(web):
+    """Снеговику не хватало одного Перца, а весь Перец был отложен Пирамиде, которой до улучшения ещё далеко."""
+    rows = [building(LIGHT, needs(GLUE=1, S_REED=30)), building(HOUSE, needs(S_REED=1)), thing("GLUE"), REED, thing("S_REED")]  # fmt: skip
+    site, _ = play_goal(web, "story", *rows, objects=[(LIGHT, {"level": 0}), (HOUSE, {"level": 0})],
+                        storage={"S_REED": 2}, coins=9000)  # fmt: skip
+    assert [e["objId"] for e in site.did("upgrade")] == [61]
+
+
+@pytest.mark.parametrize(("coins", "allowed", "said"), [(6000, True, False), (6000, False, True)])
+def test_story_blames_the_place_only_when_it_can_not_be_freed(web, coins, allowed, said):
+    """На Университет не хватало монет, а бот писал «нет места, 6 часов беру другие»."""
+    _, page, sold = crowded_story(web, "GGPP", coins=coins, allowed=allowed)
+    assert not sold and ("нет места на ферме" in str(state(page)["log"])) == said
 
 
 @pytest.mark.parametrize(("goal", "coins", "asked", "bought"), [

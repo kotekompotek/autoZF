@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.34.0
+// @version      1.35.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.34.0';
+  const VERSION = '1.35.0';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -1666,6 +1666,8 @@
     const dug = new Set((DIG_ODDS.usual.match(/C_\d+/g) || []));
     for (const c of items) if (c.type === 'collection' && dug.has(c.id) && freeSet(c.id)) for (const p of c.prizes || []) if (!['CASH', 'COINS'].includes(bare(p.item || ''))) add(bare(p.item || ''), { kind: 'set', c });
     grow();
+    w.once = new Map(); // мастерская стоит, а продукт для неё взять негде: хватит только на то, что уже лежит на складе
+    for (const { id, way } of benches) if (!w.has(id) && !('CASH' in way.from)) w.once.set(id, [...(w.once.get(id) || []), way]);
     w.shut = new Map(dishes.filter(({ id }) => !w.has(id)).map(({ id, way }) => [id, way.from])); // рецепт есть, продуктов взять негде
     return w;
   }
@@ -1682,7 +1684,18 @@
       const way = w.get(id);
       const shut = !way && !seen.includes(id) && w.shut.get(id); // называем сам недостающий продукт, а не блюдо из него
       if (shut) { plus(out.dishes, id, n); for (const [x, k] of Object.entries(shut)) pull(x, k * n, [...seen, id]); return; }
-      if (!way) return plus(out.hard, id, n);
+      if (!way) {
+        // 27.12.2026 Пирамида стояла из-за одного Скотча, а Лента и Супер-клей на него лежали на складе
+        for (const x of seen.includes(id) ? [] : w.once.get(id) || []) {
+          const times = Math.min(Math.ceil(n / x.n), ...Object.entries(x.from).filter(([y]) => !w.has(y)).map(([y, k]) => Math.floor(Math.max(0, st[y] || 0) / k)));
+          if (!(times > 0)) continue;
+          for (const [y, k] of Object.entries(x.from)) pull(y, k * times, [...seen, id]);
+          out.crafts.push({ id, n: times * x.n, way: x });
+          n -= times * x.n;
+          if (n <= 0) return;
+        }
+        return plus(out.hard, id, n);
+      }
       if (way.kind === 'crop') plus(out.crops, id, n);
       if (way.kind === 'dish') plus(out.dishes, id, n);
       if (way.kind === 'set') { const p = way.c.prizes.find((x) => bare(x.item || '') === id); plus(out.sets, way.c.id, Math.ceil(n / (p.count || 1))); }
@@ -1832,7 +1845,7 @@
         if (!o && !allowedNow('room' + id)) { plan.tight.push(id); if (list === hubs && yardAllowed() && allowedNow('yard' + id)) first = id; continue; } // не поместилась
         if (!o && list !== hubs && !asked.has(id)) continue; // нового, чего сюжет не просит, не покупаем: на копии это не ускоряло, а монеты уходили в ноль
         if (!o) { plan.focus.push({ id, to, level: 0, buy: IT[id].buyCoins }); plan.buy.push(id); continue; }
-        const need = inputsOf(IT[id].upgrades[o.level || 0].materials), left = { ...st }, u = unfold(need, left, w), row = { id, o, to, level: (o.level || 0) + 1, need, hard: u.hard, lack: u.lack };
+        const need = inputsOf(IT[id].upgrades[o.level || 0].materials), left = { ...st }, u = unfold(need, left, w), row = { id, o, to, level: (o.level || 0) + 1, need, hard: u.hard, lack: u.lack, food: Object.fromEntries(Object.keys({ ...u.crops, ...u.hold }).filter((x) => (w.get(x) || {}).kind === 'crop').map((x) => [x, (u.crops[x] || 0) + (u.hold[x] || 0)])) };
         if (Object.keys(u.hard).length) { plan.stuck.push(row); continue; }
         const c = cost(u);
         if (!fits(c, broke && list !== quest ? TIGHT : 1)) { Object.assign(st, left); continue; } // свои детали отложенная стройка бережёт от тех, кто дальше в очереди
@@ -1863,6 +1876,8 @@
       if (t.type === 'cook' && needs().recipe[id]) sprout(Object.fromEntries(Object.entries(inputsOf(needs().recipe[id].ingridients)).map(([x, n]) => [x, n * (t.count || 1)])));
     }
     consider(rest);
+    // Узловой постройке не хватает детали, которую могут только подарить. Её урожай растёт сутками, поэтому сажаем его сразу, а не когда деталь придёт. После всех: готовым к улучшению её запас нужнее.
+    for (const row of plan.stuck) if (hubs.some(([id]) => id === row.id)) sprout(row.food);
     if (zombie && IT[HUMAN]) {
       const left = { ...st };
       for (const id of Object.keys(HUMAN_KEEP)) left[id] = (left[id] || 0) + (plan.hold[id] || 0);
@@ -2125,6 +2140,7 @@
   const isClothes = (i, budget) => i.type === 'clothes' && !i.buyCash && i.buyCoins > 0 && i.buyCoins <= budget && (i.level || 0) <= S.level && !i.startSellingDate && !i.endSellingDate && sold(i.id);
   // одна постройка за цикл: только то, что просит купить открытое задание.
   // Покупка засчитывается, только пока задание открыто, поэтому нужное будущим заданиям заранее не берём.
+  let toldRoom = ''; // о какой постройке уже сказали, что место ей освободим
   function buildingPlan(budget, placed, objId, look = false) { // look: только назвать постройку, не покупать
     const house = (x) => (IT[x] || {}).type === 'building';
     const asked = (x) => house(x) || (IT[x] || {}).type === 'decoration' && x !== 'D_FLOWER1'; // «купи Шалаш» тоже задание
@@ -2140,6 +2156,11 @@
     if (yard && yard.done && yard.id !== COOK && !look) quest.splice(0, quest.length, yard.id);
     for (const id of quest) {
       const spot = canBuy(IT[id], budget) && nearSpot(id, plot.x, plot.y, placed);
+      if (!spot && next.includes(id) && yardAllowed() && allowedNow('yard' + id)) { // место освободим сами, как только хватит монет: другие постройки вместо неё не берём
+        if (look) return id;
+        if (canBuy(IT[id], budget) && !(yard && yard.id === id) && toldRoom !== id) { toldRoom = id; say('на «' + nm(id) + '» монет хватает, свободного места пока нет: в следующем круге освобожу'); }
+        continue;
+      }
       if (!spot && next.includes(id) && canBuy(IT[id], budget) && allowedNow('room' + id)) { banned.set('room' + id, Date.now() + 6 * 36e5); say('для постройки «' + nm(id) + '» нет места на ферме, 6 часов беру другие', true); }
       if (spot && look) return id;
       if (spot) { say('строю ' + nm(id)); return item('buy', { objId, itemId: id, x: spot[0], y: spot[1] }); }
