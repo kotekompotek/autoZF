@@ -90,6 +90,10 @@ class FakeSite:
         self.dug_out = {}  # когда соседа откопали
         self.dig_now = False  # откапывает сразу, как на живой ферме 25.12.2026
         self.dig_price = 0  # зомбаксов за то, чтобы откопаться самому
+        self.newcomers, self.lists = (
+            [13, 14],
+            [],
+        )  # кого показывает «Игроки» первыми; какие списки читали
         self.bury_slots, self.bury_refusal = [], ""  # места для соседей; чем сервер отказывает
         self.stored, self.brains, self.buffs, self.pits = (
             [],
@@ -189,7 +193,7 @@ class FakeSite:
             headers["content-security-policy"] = self.csp
         if url.path == "/players" and "q" in parse_qs(url.query):
             return route.fulfill(headers=headers, body=self.search(parse_qs(url.query)))
-        return route.fulfill(headers=headers, body=self.html(url.path))
+        return route.fulfill(headers=headers, body=self.html(url.path, url.query))
 
     def search(self, query):
         """Поиск по нику или номеру: разметка как на настоящем сайте, по два игрока на странице."""
@@ -210,7 +214,7 @@ class FakeSite:
             )
         return f"<!doctype html><body><ul>{body}</ul></body>"
 
-    def html(self, path):
+    def html(self, path, query=""):
         menu = '<nav><ul><li class="m"><a class="l" href="/players">Игроки</a></li></ul></nav>'
         body = "<h1>Зомби Ферма</h1><p>Новости сайта.</p>"
         if path == "/play" and self.logged_in:
@@ -236,7 +240,9 @@ class FakeSite:
             body = '<main><form method="post" action="/promo"><input name="csrf" value="t">'
             body += '<input name="code"><button>Ок</button></form></main>'
         elif path == "/players":
-            body = form("add", 13) + form("add", 14)
+            newest = parse_qs(query).get("sort") == ["id-desc"]
+            body = "".join(form("add", n) for n in (self.newcomers if newest else (13, 14)))
+            self.lists.append("новички" if newest else "весь")
         style = "<style>* { color: red !important; font-size: 40px }</style>"
         return f"<!doctype html><html><head>{style}</head><body>{menu}{body}</body></html>"
 
