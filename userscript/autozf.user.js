@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.36.0
+// @version      1.37.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.36.0';
+  const VERSION = '1.37.0';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -31,9 +31,10 @@
 
   // ---------------------------------------------------------------- хранилище и настройки
 
+  let storeBad = null; // последняя запись, которую браузер не сохранил
   const store = {
     get(key, usual) { try { const v = localStorage.getItem('autozf.' + key); return v === null ? usual : JSON.parse(v); } catch (e) { return usual; } },
-    set(key, value) { try { localStorage.setItem('autozf.' + key, JSON.stringify(value)); } catch (e) { /* хранилище недоступно или переполнено */ } },
+    set(key, value) { try { localStorage.setItem('autozf.' + key, JSON.stringify(value)); } catch (e) { storeBad = { key, why: e.name }; } }, // об этом скажет storeNote()
   };
   const oldKey = (key) => { try { return localStorage.getItem(key); } catch (e) { return null; } };
 
@@ -125,7 +126,7 @@
     ]],
     ['Друзья', [
       ['accept', 'Принимать заявки в друзья', '', true],
-      ['invite', 'Самому рассылать заявки', 'Скрипт будет звать в друзья незнакомых игроков со страницы «Игроки»: каждого один раз. Сначала обойдёт весь список, потом будет заглядывать только в новичков, раз в 5 минут (в аккуратном режиме раз в полчаса). Если сайт откажет три раза подряд, сделает паузу на полчаса.', false],
+      ['invite', 'Самому рассылать заявки', 'Скрипт будет звать в друзья незнакомых игроков со страницы «Игроки»: каждого один раз. Сначала обойдёт весь список, потом будет заглядывать только в новичков, раз в 5 минут (в аккуратном режиме раз в полчаса). Если сайт запретит заявку или откажет три раза подряд, рассылка выключится, и включить её сможете только вы.', false],
       ['invitePace', 'Заявок в минуту, не больше', 'На 20 сайт отвечает «Слишком часто», на 16 принимает все.', 9, { min: 1, max: 15 }],
     ]],
     ['Опасное', [
@@ -270,10 +271,30 @@
     draw();
   }
   let lastBad = '';
-  const say = (text, bad = false) => { shared.log.push({ t: Date.now(), text, bad }); shared.log.splice(0, shared.log.length - 200); if (bad && text !== lastBad) { lastBad = text; store.set('shareHot', true); } publish(); };
+  // more: что ответили сайт или игра. Там бывают имена игроков, поэтому это остаётся в браузере: в отчёт автору уходит только text.
+  // Журнал короткий, а ошибки нужны и через сутки: последние 30 лежат отдельно, в autozf.faults.
+  const say = (text, bad = false, more = '') => {
+    shared.log.push({ t: Date.now(), text, bad, ...(more ? { more } : {}) });
+    if (bad || more) {
+      const list = store.get('faults', []), old = list.at(-1);
+      if (old && old.text === text && (old.more || '') === more) { old.n = (old.n || 1) + 1; old.t = Date.now(); } else list.push({ t: Date.now(), v: VERSION, text, ...(more ? { more } : {}) });
+      store.set('faults', list.slice(-30));
+    }
+    shared.log.splice(0, shared.log.length - 200); if (bad && text !== lastBad) { lastBad = text; store.set('shareHot', true); }
+    publish();
+  };
   // Подробности для отчёта. На панель не выводятся. Имён и номеров игроков здесь быть не должно: только названия предметов, действия и числа.
   // hot: важная новость, отчёт уйдёт в ближайшие минуты.
   const trace = (text, hot = false) => { store.set('trace', [...store.get('trace', []), { t: Date.now(), text: String(text).slice(0, 700) }].slice(-400)); if (hot) store.set('shareHot', true); };
+  const remember = (e, place) => store.set('errors', [...store.get('errors', []), { t: Date.now(), v: VERSION, phase: place, text: String(e.stack || e.message).replace(/https?:\/\/\S+?(?=:\d+:\d+)/g, '').slice(0, 600) }].slice(-10)); // сбой в самом скрипте, вместе с местом в коде
+  let toldStore = '';
+  function storeNote() {
+    if (!storeBad || toldStore === storeBad.key) return;
+    toldStore = storeBad.key;
+    let size = 0;
+    try { for (const [k, v] of Object.entries(localStorage)) size += k.length + v.length; } catch (e) { /* хранилище закрыто целиком */ }
+    say('браузер не сохранил запись «' + storeBad.key.replace(/\.\d.*$/, '') + '» (' + storeBad.why + '), хранилище сайта занимает ' + Math.round(size / 1024) + ' КБ', true);
+  }
   let acts = {}, stages = {}, stageName = '', stageAt = 0; // что сделано в этом круге и сколько длился каждый этап
   function stageMark(name) { if (name === stageName) return; if (stageName) stages[stageName] = (stages[stageName] || 0) + Date.now() - stageAt; stageName = name; stageAt = Date.now(); }
   const doing = (phase) => { stageMark(phase.replace(/[:(].*$/, '').trim()); shared.phase = phase; shared.nextAt = 0; publish(); };
@@ -283,21 +304,22 @@
   let cancelled = false; // отдельное действие просят прервать
   const alive = () => mine && !cancelled && (shared.task !== '' || wanted());
 
-  class Trouble extends Error { constructor(kind, text) { super(text); this.kind = kind; } }
-  const LOGIN = () => new Trouble('login', 'Вы не вошли на сайт.');
+  class Trouble extends Error { constructor(kind, text, info = {}) { super(text); Object.assign(this, { kind, where: info.where || '', more: info.more || '' }); } } // where: какой запрос и чем кончился, more: что ответили
+  const LOGIN = (info) => new Trouble('login', 'Вы не вошли на сайт.', info);
+  const onWhat = (x) => (x && x.where ? ' Запрос: ' + x.where + '.' : '');
   // Полная остановка до решения человека: запрет, ограничение, блокировка, проверка «вы не робот», неизвестный отказ. Действует на все вкладки
   // и переживает перезагрузку: пока её не снимут, request() не отправит ничего. log: что писать в журнал, если в причине чужой текст.
   const halted = () => store.get('halt', null);
-  function halt(why, kind = 'halt', log = why) {
+  function halt(why, kind = 'halt', log = why, info = {}) {
     if (!halted()) {
-      store.set('halt', { t: Date.now(), why, kind });
+      store.set('halt', { t: Date.now(), why, kind, ...(info.where ? { where: info.where } : {}), ...(info.more ? { more: info.more } : {}) });
       store.set('on', false);
-      say('Защита сработала: ' + log + ' Все действия остановлены, сам больше ничего не отправлю. Нужно ваше решение.', true);
+      say('Защита сработала: ' + log + onWhat(info) + ' Все действия остановлены, сам больше ничего не отправлю. Нужно ваше решение.', true, info.more);
       cancelled = true;
       wake();
       if (ready) { if (location.pathname === HOME) show('home'); draw(); }
     }
-    return new Trouble('halt', why);
+    return new Trouble('halt', why, info);
   }
 
   // ---------------------------------------------------------------- обмен с сервером
@@ -319,31 +341,48 @@
   }
   const answered = () => { if (settings.careful) store.set('last', Date.now()); };
   const CAPTCHA = /g-recaptcha|h-captcha|hcaptcha|cf-turnstile|challenge-platform|smart-?captcha/i;
-  const robotCheck = () => halt('Сайт просит подтвердить, что вы не робот. Проверку должен пройти человек: откройте сайт сами.');
+  const robotCheck = (info) => halt('Сайт просит подтвердить, что вы не робот. Проверку должен пройти человек: откройте сайт сами.', 'halt', undefined, info);
+  const placeOf = (url) => new URL(url, location.origin).pathname.replace(/\/\d+(?=\/|$)/g, '/…'); // без номеров и без того, что искали: это уходит в отчёт
+  function heard(text) { // что ответили, словами
+    let t = text;
+    if (/^\s*</.test(t)) {
+      const d = new DOMParser().parseFromString(t, 'text/html');
+      for (const x of d.querySelectorAll('script, style, nav, header, footer')) x.remove();
+      t = d.title + ' ' + (d.querySelector('main') || d.body).textContent;
+    }
+    t = t.replace(/\s+/g, ' ').trim();
+    return t ? 'Ответ: «' + t.slice(0, 500) + (t.length > 500 ? '…' : '') + '»' : 'Ответ пустой.';
+  }
   function later1(header) { // Retry-After: секунды или дата
     const ms = /^\d+$/.test(header || '') ? header * 1000 : Date.parse(header || '') - Date.now();
     return ms > 0 ? Math.min(ms, 24 * 3600e3) : 0;
   }
-  async function request(url, options = {}, limit = 60e3, onStart = null) { // limit: на весь ответ вместе с телом
+  async function request(url, options = {}, limit = 60e3, onStart = null, what = null) { // limit: на весь ответ вместе с телом; what: чем был занят запрос игры, для записи об ошибке
     const stopped = () => { if (halted()) throw new Trouble('halt', halted().why); };
     return queued(async () => {
       stopped();
       await pace();
       stopped(); // пока ждали очереди, другая вкладка могла получить запрет
       if (onStart) onStart();
+      const began = Date.now(), about = (end) => {
+        const took = ((Date.now() - began) / 1000).toFixed(1).replace('.', ','), job = what ? what() : '', phase = what ? shared.phase.replace(/[:(].*$/, '').trim() : ''; // о друзьях бот спрашивает и посреди круга: этап фермы к ним не относится
+        return (options.method || 'GET') + ' ' + placeOf(url) + (job ? ' (' + job + ')' : '') + (phase ? ', этап «' + phase + '»' : '') + ', ' + end + ' через ' + took + ' с';
+      };
       let r, body;
       try {
         r = await fetch(url, { ...options, signal: AbortSignal.timeout(limit) });
         body = await r.arrayBuffer();
-      } catch (e) { throw new Trouble('net', e.name === 'TimeoutError' ? 'Сайт игры отвечает слишком медленно.' : 'Сайт игры не отвечает.'); } finally { answered(); }
-      if (r.redirected && new URL(r.url).pathname.startsWith('/login')) throw LOGIN();
-      if (r.ok) return new Response(body);
+      } catch (e) { throw new Trouble('net', e.name === 'TimeoutError' ? 'Сайт игры отвечает слишком медленно.' : 'Сайт игры не отвечает.', { where: about(e.name === 'TimeoutError' ? 'ответа нет' : 'ошибка сети ' + e.name + ' «' + String(e.message).slice(0, 80) + '»') }); } finally { answered(); }
+      const told = r.redirected ? 'ответ ' + r.status + ' со страницы ' + placeOf(r.url) : 'ответ ' + r.status, where = about(told);
+      if (r.redirected && new URL(r.url).pathname.startsWith('/login')) throw LOGIN({ where });
+      if (r.ok) return Object.assign(new Response(body), { where });
+      const text = new TextDecoder().decode(body), info = { where, more: heard(text), code: r.status };
       const rest = later1(r.headers.get('retry-after'));
-      if (r.status === 401) throw LOGIN();
-      if (r.status === 429) throw halt('Сайт ответил, что запросов слишком много (код 429)' + (rest ? ' и просит подождать ' + Math.ceil(rest / MINUTE) + ' мин' : '') + '.');
-      if (CAPTCHA.test(new TextDecoder().decode(body))) throw robotCheck();
-      if (r.status === 403) throw halt('Сайт запретил доступ (код 403).');
-      throw Object.assign(new Trouble('net', 'Сайт игры ответил ошибкой ' + r.status + '.'), { wait: rest });
+      if (r.status === 401) throw LOGIN(info);
+      if (r.status === 429) throw halt('Сайт ответил, что запросов слишком много (код 429)' + (rest ? ' и просит подождать ' + Math.ceil(rest / MINUTE) + ' мин' : '') + '.', 'halt', undefined, info);
+      if (CAPTCHA.test(text)) throw robotCheck(info);
+      if (r.status === 403) throw halt('Сайт запретил доступ (код 403).', 'halt', undefined, info);
+      throw Object.assign(new Trouble('net', 'Сайт игры ответил ошибкой ' + r.status + '.', info), { wait: rest });
     });
   }
   const page = async (url) => new DOMParser().parseFromString(await (await request(url)).text(), 'text/html');
@@ -385,21 +424,22 @@
     if (key !== null) d.sig = md5(key + id + FV.auth + 'local');
     else { const a = id + FV.auth; d.auth = md5(a + salt(a)); }
     const data = JSON.stringify(d);
-    const r = await request('/zombiesp/go', { method: 'POST', body: new URLSearchParams({ data, crc: md5(data + salt(data)), gz: 'y' }) }, 60e3, () => { fired = Date.now(); });
+    const r = await request('/zombiesp/go', { method: 'POST', body: new URLSearchParams({ data, crc: md5(data + salt(data)), gz: 'y' }) }, 60e3, () => { fired = Date.now(); }, () => (o.type === 'EVT' ? [...new Set(o.events.map(deedName))].slice(0, 5).join(', ') : o.type));
     const buf = await r.arrayBuffer(), u = new Uint8Array(buf);
     let js, tx = '';
+    const info = () => ({ where: r.where, more: heard(tx) });
     try {
       tx = new TextDecoder().decode(u[0] === 0x78 ? await inflate(buf) : u);
       const k = tx.indexOf('$');
       js = JSON.parse(k >= 0 && k < 48 ? tx.slice(k + 1) : tx);
-    } catch (e) { throw CAPTCHA.test(tx) ? robotCheck() : new Trouble('odd', 'Сервер игры ответил непонятно.'); }
-    if (!js || typeof js !== 'object') throw new Trouble('odd', 'Сервер игры ответил непонятно.');
+    } catch (e) { throw CAPTCHA.test(tx) ? robotCheck(info()) : new Trouble('odd', 'Сервер игры ответил непонятно.', { where: r.where + ', размер ' + buf.byteLength + ' байт, ' + e.name, more: heard(tx) }); }
+    if (!js || typeof js !== 'object') throw new Trouble('odd', 'Сервер игры ответил непонятно.', info());
     // на блокировку, техработы и ERR сама игра тоже перестаёт работать (package_7/class_31, game/class_5)
     const ban = (js.events || []).find((e) => e && e.action === 'ban'), st = js.state || {};
-    if (ban || st.banned || st.banMsg) { const text = String((ban || {}).msg || st.banMsg || '').slice(0, 200); throw halt('Игра сообщила, что аккаунт заблокирован' + (text ? ': «' + text + '»' : '') + '.', 'ban', 'Игра сообщила, что аккаунт заблокирован.'); }
-    if (js.status === 'maintenance') throw new Trouble('maint', 'На сервере игры технические работы.');
-    if (js.cmd === 'REDIRECT') throw halt('Сервер игры направил запрос по другому адресу. Так раньше не бывало.');
-    if (js.cmd === 'ERR') throw /OTHER_WINDOW/.test(js.msg) ? new Trouble('other', 'Игра открыта в другом окне.') : settings.careful ? halt('Сервер игры отказал: ' + js.msg + '.') : new Trouble('server', 'Сервер игры отказал: ' + js.msg);
+    if (ban || st.banned || st.banMsg) { const text = String((ban || {}).msg || st.banMsg || '').slice(0, 200); throw halt('Игра сообщила, что аккаунт заблокирован' + (text ? ': «' + text + '»' : '') + '.', 'ban', 'Игра сообщила, что аккаунт заблокирован.', { where: r.where, more: text ? 'Сообщение игры: «' + text + '»' : '' }); }
+    if (js.status === 'maintenance') throw new Trouble('maint', 'На сервере игры технические работы.', info());
+    if (js.cmd === 'REDIRECT') throw halt('Сервер игры направил запрос по другому адресу. Так раньше не бывало.', 'halt', undefined, info());
+    if (js.cmd === 'ERR') throw /OTHER_WINDOW/.test(js.msg) ? new Trouble('other', 'Игра открыта в другом окне.', info()) : settings.careful ? halt('Сервер игры отказал: ' + js.msg + '.', 'halt', undefined, info()) : new Trouble('server', 'Сервер игры отказал: ' + js.msg + '.', info());
     fine++;
     if (js.key != null) key = js.key;
     return js;
@@ -464,7 +504,7 @@
     if (drawn.of !== S) drawn = { of: S, n: {} };
     const have = S ? stock() : {}, cut = {};
     const out = evs.filter((e) => {
-      if (!harmless(e)) { if (IT && costly(e)) cut[e.action] = (cut[e.action] || 0) + 1; return false; }
+      if (!harmless(e)) { if (IT && costly(e)) cut[e.action] = (cut[e.action] || 0) + 1; else barred[e.action] = (barred[e.action] || 0) + 1; return false; }
       const need = uses(e).filter(([id]) => !['COINS', 'XP'].includes(id)), own = (id) => (id in have ? have[id] : (S.collectionItems || {})[id] || 0) - (drawn.n[id] || 0);
       if (need.some(([id, n]) => (e.action === 'sendGift' || paidThing(IT[id] || {})) && own(id) < n)) { cut[e.action] = (cut[e.action] || 0) + 1; return false; }
       for (const [id, n] of need) drawn.n[id] = (drawn.n[id] || 0) + n;
@@ -490,18 +530,21 @@
   // Отказы сервера приходят событием alert, а не ошибкой. Раньше они терялись, и было не понять, почему действие не сработало.
   // Аккуратный режим: три одинаковых отказа за круг, и действие больше не шлём до следующего круга. У сундуков и лопат свой счёт: там отказ относится к одной ферме.
   const STRIKES = 3, OWN_COUNT = new Set(['gameState', 'getInfo', 'pick', 'remoteDig']);
-  let muted = new Set(), hits = {}, shut = 0; // shut: сколько ферм подряд не открылось
+  let muted = new Set(), mutedBy = {}, hits = {}, shut = 0; // shut: сколько ферм подряд не открылось
   const went = new WeakSet(); // события, которые действительно ушли
-  const freshRound = () => { muted = new Set(); hits = {}; shut = 0; };
+  const freshRound = () => { muted = new Set(); mutedBy = {}; hits = {}; shut = 0; };
   function strike(e, code) {
     if (!settings.careful || !e || parcel || OWN_COUNT.has(e.action) || muted.has(e.action)) return;
     const key = e.action + ' ' + code;
     hits[key] = (hits[key] || 0) + 1;
     if (hits[key] < STRIKES && !/_TOO_FAST_/.test(code)) return;
-    muted.add(e.action);
+    muted.add(e.action); mutedBy[e.action] = code;
     say('повтор отменён: сервер отказал в действии ' + e.action + ' (' + code + (hits[key] > 1 ? ', раз: ' + hits[key] : '') + '). До следующего круга его не отправляю', true);
-    if (muted.size >= STRIKES) throw halt('Сервер за один круг несколько раз отказал в трёх разных действиях: ' + [...muted].join(', ') + '.');
+    if (muted.size >= STRIKES) throw halt('Сервер за один круг несколько раз отказал в трёх разных действиях: ' + [...muted].map((a) => a + ' (' + mutedBy[a] + ')').join(', ') + '.');
   }
+  let barred = {}; // что за круг не пустили собственные правила скрипта
+  let lastNo = {}; // действие → чем сервер ответил на него в последний раз, если отказал
+  const answerTo = (action) => (lastNo[action] ? '. Ответ сервера: ' + lastNo[action] : '. Причину сервер не назвал');
   let refusals = {}, denied = {}; // denied: то же, но с действием, на которое сервер ответил отказом
   function deedName(e) { // «gain Дровосек к Ель»: только названия из справочника игры
     const named = (id) => { const o = id !== undefined && scene.get(id); return o && o.item ? nm(o.item) : ''; }, what = typeof e.itemId === 'string' && e.itemId ? nm(e.itemId) : named(e.objId), to = named(e.extraId);
@@ -510,9 +553,14 @@
   function refusalNote() {
     const list = Object.entries(refusals);
     refusals = {};
+    const deeds = (code) => { const of1 = [...new Set(Object.keys(denied).filter((k) => k.startsWith(code + ' ← ')).flatMap((k) => k.slice(code.length + 3).split(', ')))]; return of1.length ? ' ← ' + of1.slice(0, 3).join(', ') + (of1.length > 3 ? ' и другие' : '') : ''; };
+    const text = list.map(([code, n]) => code + (n > 1 ? ' (' + n + ')' : '') + deeds(code)).join('; ');
+    if (Object.keys(barred).length) trace('правила скрипта не пустили за круг: ' + Object.entries(barred).map(([a, n]) => a + ' (' + n + ')').join(', '));
+    barred = {};
     for (const [key, n] of Object.entries(denied)) if (n > 1) trace('отказов за круг: ' + n + ', ' + key);
     denied = {};
-    if (list.length) say('сервер отказал: ' + list.map(([code, n]) => code + (n > 1 ? ' (' + n + ')' : '')).join(', '));
+    if (list.length) say('сервер отказал: ' + text);
+    storeNote();
   }
   // Сколько действие занимает в самой игре, мс. Числа из кода клиента, откуда какое: docs/client.md, «Скорость».
   const GAME = { walk: 120 / 1000, job: 1500, menu: 900, wheel: 4000, gifts: 5000, loot: 1150 }; // walk: точек экрана за мс
@@ -616,9 +664,18 @@
       if (e && e.type === 'alert' && /_FREE_BY_LIMIT$/.test(e.msg)) capKind(cur || events.find((x) => kindOf(x)));
       if (e && e.msg === 'SERVER_NY_TREE_FINISHED' && cur) grownUp(cur);
     }
-    for (const e of r.events || []) if (e && e.type === 'alert' && /^(SERVER|CANT)_[A-Z_]+$/.test(e.msg) && !/_(OK|BEGIN|SUCCESFULL|TREASURE_FOUND)$/.test(e.msg)) { // только код: текста игроков в нём нет
+    for (const e of events) delete lastNo[e.action];
+    cur = null;
+    for (const e of r.events || []) if (e && e.type === 'alert' && !/^(SERVER|CANT)_[A-Z_]+$/.test(e.msg) && !(settings.careful && /[а-яё]{3}/i.test(e.msg))) { // незнакомый вид сообщения
+      if (/^[A-Z][A-Z0-9_]{2,60}$/.test(e.msg)) trace('сообщение сервера: ' + e.msg + ' ← ' + [...new Set(events.map(deedName))].slice(0, 6).join(', '));
+      else say('игра показала сообщение, которого autoZF не знает, после: ' + [...new Set(events.map(deedName))].slice(0, 6).join(', '), true, 'Сообщение игры: «' + String(e.msg).slice(0, 300) + '»');
+    }
+    for (const e of r.events || []) {
+      if (e && e.id !== undefined && events[+e.id - from]) cur = events[+e.id - from];
+      if (!e || e.type !== 'alert' || !/^(SERVER|CANT)_[A-Z_]+$/.test(e.msg) || /_(OK|BEGIN|SUCCESFULL|TREASURE_FOUND)$/.test(e.msg)) continue; // только код: текста игроков в нём нет
       refusals[e.msg] = (refusals[e.msg] || 0) + 1;
-      const key = e.msg + ' ← ' + [...new Set(events.map(deedName))].slice(0, 6).join(', ');
+      const key = e.msg + ' ← ' + [...new Set((cur ? [cur] : events).map(deedName))].slice(0, 6).join(', ');
+      for (const x of cur ? [cur] : events) lastNo[x.action] = e.msg;
       if (!denied[key]) trace('отказ сервера: ' + key, !/STOLEN|GUARDED|NO_TRIES|TREASURE|_PIT_|BY_LIMIT/.test(e.msg)); // чужой сундук и дневной предел — обычное дело, не новость
       denied[key] = (denied[key] || 0) + 1;
       if (!/_BY_LIMIT$|_TREE_FINISHED$/.test(e.msg)) strike(events.at(-1), e.msg); // предел запоминает capKind(), а «ёлка закончена» относится к одной ферме
@@ -626,9 +683,9 @@
     for (const e of events) { acts[e.action] = (acts[e.action] || 0) + 1; went.add(e); }
     if (settings.careful) {
       const note = (r.events || []).find((e) => e && e.type === 'alert' && typeof e.msg === 'string' && /[а-яё]{3}/i.test(e.msg)); // обычные ответы — коды вида SERVER_…, а это слова для человека
-      if (note) throw halt('Игра показала сообщение: «' + note.msg.slice(0, 300) + '».', 'halt', 'Игра показала сообщение, которого autoZF не знает.');
+      if (note) throw halt('Игра показала сообщение: «' + note.msg.slice(0, 300) + '».', 'halt', 'Игра показала сообщение, которого autoZF не знает, после: ' + [...new Set(events.map(deedName))].slice(0, 6).join(', ') + '.', { more: 'Сообщение игры: «' + note.msg.slice(0, 300) + '»' });
       if (events.some((e) => e.action === 'gameState')) shut = (r.events || []).some((e) => e && e.type === 'gameState') ? 0 : shut + 1;
-      if (shut >= 5) { shut = 0; throw new Trouble('odd', 'Сервер пять раз подряд не открыл ферму.'); }
+      if (shut >= 5) { shut = 0; throw new Trouble('odd', 'Сервер пять раз подряд не открыл ферму' + (lastNo.gameState ? ', последний ответ: ' + lastNo.gameState : '') + '.'); }
     }
     return r.events || [];
   }
@@ -644,7 +701,7 @@
   const goTo = (u) => act([{ type: 'gameState', action: 'gameState', locationId: 'main', user: u, objId: null, travelId: null }]);
   async function start1() {
     const r = await go({ type: 'START', clientTime: now(), serverTime: Date.now(), lang: 'ru' });
-    if (!r.state) throw new Trouble('server', 'Сервер не прислал состояние игры.');
+    if (!r.state) throw new Trouble('server', 'Сервер не прислал состояние игры.', { where: 'START, в ответе есть: ' + Object.keys(r).join(', ') });
     return r;
   }
   async function restart(stay = false) { // stay: остаться на острове, где мы сейчас
@@ -1306,7 +1363,7 @@
     if (done.length) say('убрал на склад: ' + tallyUp(done.map((o) => bare(o.item))) + '. Причина: ' + why);
     if (left.length && alive()) {
       for (const o of left) banned.set('home' + o.id, Date.now() + 36e5);
-      say('не удалось убрать на склад: ' + left.map((o) => nm(o.item) + (!atHome(o) ? ' (не ушёл домой)' : loot(o).length ? ' (продукция не собралась)' : ' (сервер оставил на поле)')).join(', ') + '. Час не пробую', true);
+      say('не удалось убрать на склад: ' + left.map((o) => nm(o.item) + (!atHome(o) ? ' (не ушёл домой)' : loot(o).length ? ' (продукция не собралась)' : ' (сервер оставил на поле)')).join(', ') + answerTo('moveToStorage') + '. Час не пробую', true);
     }
     return !left.length;
   }
@@ -1352,7 +1409,7 @@
       const me = id++;
       await act([item('placeFromStorage', { itemId: u.item, objId: me, x: spot.x, y: spot.y })]); await restart(stayOnIsle);
       if (G.some((o) => o.id === me || (bare(o.item) === u.item && o.x === spot.x && o.y === spot.y))) { put.push(u); spare -= u.cost; }
-      else { banned.set(u.item, Date.now() + 36e5); say('не удалось поставить «' + nm(u.item) + '»: сервер его не поставил. Час не пробую', true); }
+      else { banned.set(u.item, Date.now() + 36e5); say('не удалось поставить «' + nm(u.item) + '»: сервер его не поставил' + answerTo('placeFromStorage') + '. Час не пробую', true); }
     }
     if (put.length) say('поставил со склада: ' + tallyUp(put.map((u) => u.item)) + '. Причина: ' + [...new Set(put.map((u) => u.item))].map((x) => nm(x) + (settings.clearSuper ? ' — супер добыча (1 мин)' : ' делает ходку за ' + Math.round((IT[x].gainTime || 0) / 60) + ' мин') + ', занимает мозгов ' + brainCost({ item: '@' + x })).join('; '));
     if (!alive()) return say('расстановка рабочих прервана, продолжу её при следующем запуске', true);
@@ -1478,7 +1535,7 @@
     const homeBrains = homeMovable.reduce((a, o) => a + Math.max(holds(o), brainCost(o)), 0);
     doing('Летит на остров «' + nm(targetLoc) + '»');
     if (!(await hopToClear(access))) {
-      clearErr = 'не удалось попасть на остров «' + nm(targetLoc) + '»';
+      clearErr = 'не удалось попасть на остров «' + nm(targetLoc) + '», остались на «' + nm(place) + '»' + answerTo('gameState');
       say(clearErr, true);
       await restart();
       refusalNote(); goalNote();
@@ -1568,19 +1625,19 @@
   }
   return guestDay; };
 
-  function noGame(html) { // страница открылась, а игры на ней нет: не вошли или сайт что-то сообщает
+  function noGame(html, info) { // страница открылась, а игры на ней нет: не вошли или сайт что-то сообщает
     const d = new DOMParser().parseFromString(html, 'text/html'), text = ((d.querySelector('main') || d.body).textContent || '').replace(/\s+/g, ' ');
-    if (CAPTCHA.test(html)) return robotCheck();
-    if (/аккаунт[^.]{0,60}заблокирован|заблокирован[^.]{0,60}аккаунт|вы заблокированы/i.test(text)) return halt('Похоже, сайт заблокировал аккаунт: вместо игры он показывает сообщение о блокировке. Срок и причина написаны на странице игры.', 'ban');
-    if (d.querySelector(WARNING)) return halt('Сайт сообщил о стороннем скрипте.');
-    return LOGIN();
+    if (CAPTCHA.test(html)) return robotCheck(info);
+    if (/аккаунт[^.]{0,60}заблокирован|заблокирован[^.]{0,60}аккаунт|вы заблокированы/i.test(text)) return halt('Похоже, сайт заблокировал аккаунт: вместо игры он показывает сообщение о блокировке. Срок и причина написаны на странице игры.', 'ban', undefined, info);
+    if (d.querySelector(WARNING)) return halt('Сайт сообщил о стороннем скрипте.', 'halt', undefined, info);
+    return LOGIN(info);
   }
   async function connect() { // свежий ключ со страницы игры и новая сессия
-    const html = await (await request('/play')).text();
+    const got = await request('/play'), html = await got.text();
     const m = html.match(/\bflashvars\s*=\s*\{([\s\S]*?)\}\s*;/);
-    if (!m) throw noGame(html);
+    if (!m) throw noGame(html, { where: got.where + ', игры на странице нет', more: heard(html) });
     FV = Object.fromEntries([...m[1].matchAll(/(\w+)\s*:\s*("(?:[^"\\]|\\.)*")/g)].map((x) => [x[1], JSON.parse(x[2])]));
-    if (!FV.UID || !FV.auth) throw LOGIN();
+    if (!FV.UID || !FV.auth) throw LOGIN({ where: got.where + ', на странице нет ' + (FV.UID ? 'ключа игры' : 'номера игрока') });
     const who = FV.channelid + '.' + FV.siteid + '.' + FV.UID;
     if (who !== user) { user = who; friends = null; openBooks(); }
     if (Date.now() - filesAt > 12 * 3600e3 || filesOf !== (FV.items_hash || '')) await loadFiles();
@@ -1592,15 +1649,18 @@
   // После техработ и при новом номере справочника (его сообщает страница игры) цены могли стать другими: старая копия не годится.
   let filesOf = '';
   async function catalog() {
-    const hash = FV.items_hash || '', place = '/autozf-catalog', shelf = await caches.open('autozf').catch(() => null);
+    const hash = FV.items_hash || '', place = '/autozf-catalog', shelf = await caches.open('autozf').catch((e) => { trace('кэш браузера недоступен: ' + e.name + ', справочник скачаю заново'); return null; });
     const copy = shelf && (await shelf.match(place).catch(() => null)), age = copy ? Date.now() - Number(copy.headers.get('x-saved')) : Infinity;
     const list = (x) => { if (!Array.isArray(x) || !x.length) throw new Trouble('server', 'Сайт прислал пустой справочник игры.'); return x; };
-    if (age < 12 * 36e5 && Date.now() - age > store.get('repairs', 0) && copy.headers.get('x-hash') === hash) try { return list(await copy.json()); } catch (e) { /* копия испорчена: скачаем заново */ }
-    const text = await (await request('/zombiesp/items', { method: 'POST' }, 5 * 60e3)).text(), fresh = list(JSON.parse(text));
-    if (shelf) await shelf.put(place, new Response(text, { headers: { 'x-saved': String(Date.now()), 'x-hash': hash } })).catch(() => {});
+    if (age < 12 * 36e5 && Date.now() - age > store.get('repairs', 0) && copy.headers.get('x-hash') === hash) try { return list(await copy.json()); } catch (e) { trace('сохранённый справочник испорчен (' + e.name + '), скачаю заново'); }
+    const text = await (await request('/zombiesp/items', { method: 'POST' }, 5 * 60e3)).text();
+    let fresh;
+    try { fresh = list(JSON.parse(text)); } catch (e) { throw e instanceof Trouble ? e : new Trouble('server', 'Справочник игры пришёл повреждённым.', { where: 'POST /zombiesp/items, размер ' + text.length, more: heard(text) }); }
+    if (shelf) await shelf.put(place, new Response(text, { headers: { 'x-saved': String(Date.now()), 'x-hash': hash } })).catch((e) => trace('справочник не сохранился в браузере: ' + e.name));
     return fresh;
   }
   let landOf = async () => {};
+  const noLand = new Set(); // об этих картах уже сказали
   async function loadFiles() { // справочник, размеры объектов, карта
     doing('Загружает справочник игры');
     items = await catalog();
@@ -1614,7 +1674,7 @@
     for (let i = 0, n = ri(); i < n; i++) { let l = ri(), s = ''; while (l-- > 0) s += String.fromCharCode(soc[p++]); p++; const rect = [ri(), ri(), ri(), ri()]; const k = ri(); p += 12 * k; sizes[s] = rect; }
     const world = async (name) => { const w8 = await res(name + '.bin'), wd = new DataView(w8.buffer), cols = wd.getInt32(0), rows = wd.getInt32(4), map = []; for (let y = 0, q = 8; y < rows; y++) { const row = []; for (let x = 0; x < cols; x++, q += 4) row.push(wd.getInt32(q)); map.push(row); } return map; };
     MAP = await world('world'); SOC = sizes; filesAt = Date.now(); filesOf = FV.items_hash || ''; proven = new Set();
-    landOf = async (loc) => { const f = (IT[loc] || {}).mapFile; if (lands[loc] || !f || !DG[f + '.bin']) return; try { lands[loc] = await world(f); } catch (e) { if (e.kind === 'stop') throw e; } }; // без карты на острове только собираем и сажаем
+    landOf = async (loc) => { const f = (IT[loc] || {}).mapFile; if (lands[loc] || !f || !DG[f + '.bin']) return; try { lands[loc] = await world(f); } catch (e) { if (e.kind === 'halt') throw e; if (!noLand.has(loc)) say('карта острова «' + nm(loc) + '» не загрузилась: ' + e.message + onWhat(e) + ' Там только соберу и посажу', false, e.more); noLand.add(loc); } }; // без карты на острове только собираем и сажаем
   }
 
   const openTasks = (type) => activeMissions().flatMap((q) => needs().missions[bare(q.item)].tasks.filter((t) => t.type === type).map((t) => { const d = (q.tasks || {})[t.id] || {}; return { items: (t.item || []).map(bare), left: d.finished ? 0 : (t.count || 0) - (d.count || 0) }; })).filter((t) => t.left > 0);
@@ -2590,7 +2650,7 @@
       });
       const text = Object.entries(crew).map(([k, n]) => k + ' (' + n + ')').join('; ');
       if (text !== toldCrew) { toldCrew = text; trace('рабочие: ' + (text || 'нет')); }
-    } catch (e) { trace('снимок фермы не собрался: ' + e.message, true); }
+    } catch (e) { trace('снимок фермы не собрался: ' + e.message, true); remember(e, 'снимок фермы'); }
   }
   function roundDetail(ms, wait) { // чем был занят круг
     const time = (x) => (x < 6e4 ? Math.round(x / 1000) + ' с' : Math.round(x / 6e3) / 10 + ' мин'), list = (o, f) => Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, n]) => k + ' ' + f(n)).join(', ') || 'нет';
@@ -2970,10 +3030,10 @@
     if (goal() === 'crops' && planted) { const done = store.get('grown.' + user, {}); for (const [id, n] of Object.entries(sownNow)) done[id] = (done[id] || 0) + n; keep('grown', done); }
     if (planted) say('посажено: ' + Object.entries(sownNow).map(([id, n]) => nm(id) + ' (' + n + ')').join(', '));
     if (buy.some((e) => e.itemId === TRADER)) {
-      if (hasTrader()) say('куплен Торговец'); else { traderWait = Date.now() + 6 * 36e5; say('Торговца купить не удалось: сервер не принял покупку. Попробую через 6 часов.', true); }
+      if (hasTrader()) say('куплен Торговец'); else { traderWait = Date.now() + 6 * 36e5; say('Торговца купить не удалось: сервер не принял покупку' + answerTo('buy') + '. Попробую через 6 часов.', true); }
     }
     if (buy.some((e) => e.itemId === DIGGER)) {
-      if (hasDigger()) say('куплен Кладоискатель'); else { diggerWait = Date.now() + 6 * 36e5; say('Кладоискателя купить не удалось: сервер не принял покупку. Попробую через 6 часов.', true); }
+      if (hasDigger()) say('куплен Кладоискатель'); else { diggerWait = Date.now() + 6 * 36e5; say('Кладоискателя купить не удалось: сервер не принял покупку' + answerTo('buy') + '. Попробую через 6 часов.', true); }
     }
     const beds = placed.filter((o) => o.item === '@GROUND').length;
     if (beds) say('новых грядок: ' + beds);
@@ -3000,7 +3060,13 @@
   const NEWS = 3e5, NEWS_CALM = 18e5, WALK_AGAIN = 24 * 36e5;
   // Аккуратный режим не занимается друзьями одновременно с игрой: только в паузе между кругами и если с сайтом всё в порядке.
   const calmTurn = async () => { while (alive() && settings.careful && (!shared.nextAt || shared.trouble)) await nap(1000, 'friends'); };
+  let friendNo = ''; // чем сайт ответил на заявку, которую не принял
   let sending = false; // заявка уходит прямо сейчас: страницу не обновлять
+  // Сайт отказал: дальше решает человек. Галочка снимается, поэтому после нового запуска рассылка сама не начнётся.
+  function stopFriends(name, why, more = '') {
+    settings[name] = false; saveSettings(); drawSettings();
+    say('друзья: ' + (name === 'invite' ? 'рассылка заявок выключена' : 'приём заявок выключен') + ', включить можно только в настройках: ' + why, true, more);
+  }
   async function sendForm(f) { // null: просят остановиться, ничего не отправлено
     while (alive() && store.get('friendNext', 0) > Date.now()) await nap(Math.min(store.get('friendNext', 0) - Date.now(), 18e5) + 20, 'friends');
     if (!alive()) return null;
@@ -3012,18 +3078,24 @@
     if (answer) body.set('accept', '1');
     let text;
     sending = true;
-    try { text = await (await request(f.getAttribute('action'), { method: 'POST', body })).text(); } finally { sending = false; }
+    try { text = await (await request(f.getAttribute('action'), { method: 'POST', body })).text(); } catch (e) {
+      if (e.kind === 'halt' && e.where) stopFriends(answer ? 'accept' : 'invite', 'сайт отклонил ' + (answer ? 'одобрение заявки' : 'заявку') + '. ' + e.message, e.more); // запрет именно на этот запрос
+      throw e;
+    } finally { sending = false; }
     if (/Слишком часто/i.test(text)) { // просьба сайта: ждём с запасом и не торопимся
       store.set('friendNext', Date.now() + (settings.careful ? 60 : 2) * MINUTE);
-      say('друзья: сайт просит реже, жду ' + (settings.careful ? 'час' : 'две минуты'));
+      say('друзья: сайт просит реже, жду ' + (settings.careful ? 'час' : 'две минуты'), false, heard(text));
       return null;
     }
-    return answer || text.includes('Заявка в друзья отправлена');
+    const ok = answer || text.includes('Заявка в друзья отправлена');
+    if (!ok) friendNo = heard(text);
+    return ok;
   }
   async function friendFlow() {
     const idOf = (f) => (f.querySelector('input[name=id]') || {}).value;
     const total = { asked: 0, accepted: 0 };
-    let flops = 0, refused = 0, fresh = 0, social = 0; // flops: ошибки подряд; refused: отказы сайта подряд; когда последний раз смотрели новичков и Беседку
+    const nodded = new Set(); // кому уже отправили одобрение
+    let flops = 0, refused = 0, fresh = 0, social = 0, deaf = false; // flops: ошибки подряд; refused: отказы сайта подряд; когда последний раз смотрели новичков и Беседку
     while (alive()) {
       let pause = 6e4;
       const before = total.asked + total.accepted;
@@ -3032,13 +3104,16 @@
         await calmTurn();
         if (!alive()) break;
         if (settings.accept) {
-          for (const f of (await page('/profile?tab=friends')).querySelectorAll('form[action^="/profile/friends/answer"]')) if (settings.accept && (await sendForm(f))) { total.accepted++; friendsDay = ''; }
+          for (const f of (await page('/profile?tab=friends')).querySelectorAll('form[action^="/profile/friends/answer"]')) {
+            if (nodded.has(idOf(f)) && !deaf) { deaf = true; say('друзья: заявка снова среди входящих, хотя одобрение уже отправлено'); }
+            if (settings.accept && (await sendForm(f))) { total.accepted++; friendsDay = ''; nodded.add(idOf(f)); }
+          }
           pause = 3e5;
         }
         const every = settings.careful ? NEWS_CALM : NEWS, news = Date.now() - fresh >= every; // первыми зовём только что зарегистрировавшихся
         const walk = Date.now() - store.get('playersDone.' + user, 0) > WALK_AGAIN;
         if (settings.invite && !news && !walk) pause = Math.min(3e5, Math.max(1000, fresh + every - Date.now()));
-        else if (settings.invite && alive() && store.get('friendPause', 0) < Date.now()) {
+        else if (settings.invite && alive()) {
           friendsDay = ''; // кто-то мог принять нашу заявку: перечитать друзей к следующему кругу
           pause = walk ? 5000 : Math.min(3e5, every);
           if (news) fresh = Date.now();
@@ -3051,13 +3126,12 @@
             if (asked.has(idOf(f))) continue; // второй раз не зовём: человек мог отказать
             const ok = await sendForm(f);
             if (ok === null) break;
-            if (!ok) { refused++; continue; }
+            if (!ok) { refused++; say('друзья: сайт не принял заявку, отказов подряд: ' + refused, false, friendNo); continue; }
             asked.add(idOf(f)); keep('asked', [...asked]); refused = 0; total.asked++;
           }
           if (refused >= 3) { // похоже на предел сайта
             refused = 0; pause = 6e4;
-            store.set('friendPause', Date.now() + 18e5);
-            say('друзья: сайт не принимает заявки, пауза 30 минут');
+            stopFriends('invite', 'сайт не принял три заявки подряд, отправлено за сеанс ' + total.asked, friendNo);
           } else if (!news && alive() && settings.invite) {
             const next = [...d.querySelectorAll('a')].find((a) => a.textContent.trim().startsWith('Дальше')), href = next ? next.getAttribute('href') : '';
             playersUrl = href.startsWith('/players') ? href : FIRST_PAGE;
@@ -3070,7 +3144,8 @@
       } catch (e) {
         if (e.kind === 'halt') break;
         flops++;
-        say('друзья: ' + e.message, true);
+        if (!(e instanceof Trouble)) remember(e, 'друзья');
+        say('друзья: ' + e.message + onWhat(e) + (flops > 1 ? ' Ошибок подряд: ' + flops + '.' : ''), true, e.more);
         pause = settings.careful ? Math.min(flops, 8) * 18e5 : 3e5;
       }
       if (alive()) await nap(pause, 'friends');
@@ -3127,7 +3202,7 @@
       await take(await act([item('upgrade', { objId: o.id })]));
       await restart();
       const later = G.find((x) => x.id === o.id) || {};
-      say((later.level || 0) > (o.level || 0) ? nm(o.item) + ': уровень ' + later.level : nm(o.item) + ': сервер не принял улучшение');
+      say((later.level || 0) > (o.level || 0) ? nm(o.item) + ': уровень ' + later.level : nm(o.item) + ': сервер не принял улучшение' + answerTo('upgrade'), !((later.level || 0) > (o.level || 0)));
     }
   }
   function streak(days) { // сколько игровых дней подряд ходит: до сегодня или до вчера
@@ -3345,7 +3420,7 @@
     try {
       for (const u of todo) {
         if (!alive()) break;
-        if (vain) { say('сервер не засчитал ни одного из последних подарков: прекращаю раздачу до следующего обхода', true); break; }
+        if (vain) { say('сервер не засчитал ни одного из последних подарков: прекращаю раздачу до следующего обхода' + answerTo('remoteTrickTreating'), true); break; }
         if (!anyRoom()) { // может, сервер засчитал не всё: сверимся, прежде чем останавливаться
           await confirm();
           if (!anyRoom()) { dry = true; break; }
@@ -3579,7 +3654,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     const text = (l) => l.map((x) => nm(x.item) + ' (' + x.count + ')').join(', '), out = await act([deal]);
     const ok = out.some((e) => e.msg === 'SERVER_TRADER_EXCHANGE_SUCCESFULL');
     await take(out);
-    say((ok ? 'обменялся с Торговцем друга' : 'Торговец друга отказал') + ': за ' + text(deal.want) + ' отдаю ' + text(deal.give), !ok);
+    say((ok ? 'обменялся с Торговцем друга' : 'Торговец друга отказал') + ': за ' + text(deal.want) + ' отдаю ' + text(deal.give) + (ok ? '' : answerTo('remoteExchange')), !ok);
     await goTo(user); await restart(); // остатки на складе теперь другие
   }
   async function readTrades() {
@@ -4146,9 +4221,9 @@ const walk = guests().walk; // у кого не было мест или лим�
   }
   function trouble(e, again) { // запомнить беду человеческими словами и сказать, сколько ждать
     key = null;
-    if (['TimeoutError', 'AbortError'].includes(e.name)) e = new Trouble('net', 'Сайт игры отвечает слишком медленно.'); // оборвалось посреди ответа
+    if (['TimeoutError', 'AbortError'].includes(e.name)) e = new Trouble('net', 'Сайт игры отвечает слишком медленно.', { where: 'обрыв посреди ответа, ' + e.name }); // оборвалось посреди ответа
     const kind = e instanceof Trouble ? e.kind : 'bug', calmly = settings.careful;
-    if (kind === 'bug') { console.error('autoZF:', e); store.set('errors', [...store.get('errors', []), { t: Date.now(), v: VERSION, phase: shared.phase, text: String(e.stack || e.message).replace(/https?:\/\/\S+?(?=:\d+:\d+)/g, '').slice(0, 600) }].slice(-10)); shareReport(60); }
+    if (kind === 'bug') { console.error('autoZF:', e); remember(e, shared.phase); shareReport(60); }
     shared.trouble = kind;
     if (kind === 'maint') store.set('repairs', Date.now());
     if (kind === 'halt') { shared.problem = e.message; return 0; } // причину halt() уже записал
@@ -4165,14 +4240,15 @@ const walk = guests().walk; // у кого не было мест или лим�
     }
     const most = (calmly ? CALM_TRIES : TRIES)[kind] || 20, enough = again && (n >= most || all >= 20); // дальше без человека не разобраться
     const wait = Math.max(e.wait || 0, MINUTE * (kind === 'maint' ? 30 : calmly ? CALM_WAIT[Math.min(n, CALM_WAIT.length) - 1] : kind === 'login' ? 5 : Math.min(all, 15)));
-    const next = enough ? '' : again ? ' Следующая попытка через ' + Math.round(wait / MINUTE) + ' мин.' : '';
+    const more = kind === 'bug' ? 'Место в коде: ' + String(e.stack || '').split('\n').slice(0, 4).join(' | ').replace(/https?:\/\/\S+?(?=:\d+:\d+)/g, '').slice(0, 500) : e.more;
+    const next = onWhat(e) + (n > 1 ? ' Ошибок подряд: ' + n + '.' : '') + (enough ? '' : again ? ' Следующая попытка через ' + Math.round(wait / MINUTE) + ' мин.' : '');
     if (kind === 'login') {
       shared.problem = 'Вы не вошли на сайт. Войдите' + (again ? ', и autoZF продолжит сам.' : ' и повторите.');
-      if (enough) halt('Вход на сайт не выполнен, попыток подряд: ' + n + '. Войдите сами и запустите autoZF снова.', 'login'); else say('вход на сайт не выполнен.' + next, true);
+      if (enough) halt('Вход на сайт не выполнен, попыток подряд: ' + n + '. Войдите сами и запустите autoZF снова.', 'login', undefined, e); else say('вход на сайт не выполнен.' + next, true, more);
       return wait;
     }
     shared.problem = kind === 'bug' ? 'Внутренняя ошибка autoZF: ' + e.message : e.message;
-    if (enough) halt(shared.problem + ' Ошибок подряд: ' + n + '.', kind); else say(shared.problem + (again && !calmly ? ' Попробую снова.' : '') + next, true);
+    if (enough) halt(shared.problem + ' Ошибок подряд: ' + n + '.', kind, undefined, { where: e.where, more }); else say(shared.problem + (again && !calmly ? ' Попробую снова.' : '') + next, true, more);
     return wait;
   }
   let toldCare = '';
@@ -4199,7 +4275,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     if (home) farmDetail();
     shareReport(); // первый отчёт не ждёт конца круга
     if (alive()) { doing('Встречает гостей'); await stage('guests', async () => { await hostGuests(); await answerKnocks(); }); }
-    if (alive() && (ordinary() || goal() === 'guests')) { doing('Читает Беседку, новости и обмены'); try { if (ordinary() || on('besedka')) await readBesedka(); if (ordinary()) { await readNews(); await readTrades(); } } catch (e) { if (e.kind !== 'net') throw e; } } // без неё круг тоже полезен
+    if (alive() && (ordinary() || goal() === 'guests')) { doing('Читает Беседку, новости и обмены'); try { if (ordinary() || on('besedka')) await readBesedka(); if (ordinary()) { await readNews(); await readTrades(); } } catch (e) { if (e.kind !== 'net') throw e; say('Беседка, новости и обмены прочитаны не полностью: ' + e.message + onWhat(e) + ' Круг продолжаю', false, e.more); } } // без неё круг тоже полезен
     if (alive()) { doing('Раздаёт подарки'); await stage('gifts', wishGifts); }
     // «Ходить в гости»: один проход, только ивентовые постройки. Обычные ёлки в этой цели не нужны совсем.
     if (alive() && touring()) await stage('knocks', eventWalk);
@@ -4335,7 +4411,7 @@ const walk = guests().walk; // у кого не было мест или лим�
         for (const pause of RETRY) {
           await nap(pause, 'hero');
           key = null;
-          try { return await open(); } catch (e) { if (!['net', 'odd'].includes(e.kind)) throw e; }
+          try { return await open(); } catch (e) { if (!['net', 'odd'].includes(e.kind)) throw e; say('отправка коллекций: связь не вернулась. ' + e.message + onWhat(e), false, e.more); }
         }
         halt('Нет связи с игрой. Дошёл ли последний предмет, неизвестно: ' + run.now + '. При новом запуске остатки будут прочитаны заново.');
       };
@@ -4354,7 +4430,7 @@ const walk = guests().walk; // у кого не было мест или лим�
           if (bad >= 0) halt('Предмета «' + nm(ids[bad]) + '» больше нет в коллекции.');
           let got = [], lost = false;
           unsure = [...ids];
-          try { got = await send(evs); } catch (x) { if (!['net', 'odd'].includes(x.kind)) throw x; lost = true; }
+          try { got = await send(evs); } catch (x) { if (!['net', 'odd'].includes(x.kind)) throw x; lost = true; say('отправка коллекций: ответа нет, сверяю остаток. ' + x.message + onWhat(x), false, x.more); }
           const start = fired, answer = (id, test) => got.find((x) => x && String(x.id) === String(evId - ids.length + 1 + ids.indexOf(id)) && test(x)), code = (x) => x && x.type === 'alert' && /^[A-Z0-9_]+$/.test(x.msg);
           const sure1 = new Set(ids.filter((id) => answer(id, (x) => x.action === 'sendOk')));
           if (sure1.size === ids.length) for (const id of ids) S.collectionItems[id] = had[id] - 1;
@@ -4413,8 +4489,7 @@ const walk = guests().walk; // у кого не было мест или лим�
   async function lead() {
     if (waiting || !wanted() || !navigator.locks) return;
     waiting = new AbortController();
-    try { await navigator.locks.request('autozf', { signal: waiting.signal }, loop); } catch (e) { if (e.name !== 'AbortError') console.error('autoZF:', e); }
-    waiting = null;
+    try { await navigator.locks.request('autozf', { signal: waiting.signal }, loop); } catch (e) { if (e.name !== 'AbortError') { console.error('autoZF:', e); remember(e, 'главный цикл'); say('работа прервалась, через 5 секунд начну заново: ' + e.message, true); finish(); await nap(5000); } } finally { waiting = null; }
     if (wanted()) lead(); // пока заканчивали, кнопку нажали снова
   }
   // Новую версию ставит Tampermonkey, но открытая страница работает на старой. Раз в 10 минут открываем рядом невидимую
@@ -4427,7 +4502,7 @@ const walk = guests().walk; // у кого не было мест или лим�
   async function checkInstalled() {
     if (looking || installed || Date.now() - looked < LOOK * (settings.careful ? 6 : 1) || (settings.careful && !shared.nextAt) || location.pathname !== HOME || !wanted()) return;
     looking = true; looked = Date.now();
-    await queued(async () => { await pace(); await lookFrame(); answered(); }).catch(() => {});
+    await queued(async () => { await pace(); await lookFrame(); answered(); }).catch((e) => trace('не посмотрел, стоит ли новая версия: ' + e.message));
     looking = false;
     renew();
   }
@@ -4616,6 +4691,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     h3 { font-size: 15px; margin: 0 0 4px; }
     p { margin: 0; }
     .soft { color: var(--soft); font-size: 13px; }
+    .more { display: block; overflow-wrap: anywhere; }
     .tour { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow-y: auto; margin: 8px 0; }
 
     .pill { position: fixed; right: 14px; bottom: 14px; z-index: 2147483646; display: flex; align-items: center; gap: 8px; min-height: 40px;
@@ -4711,7 +4787,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     const cell = (name) => { const value = h('dd'), gain = h('dd', { className: 'gain' }); return { name, value, gain, el: h('div', {}, h('dt', { textContent: name }), value, gain) }; };
     const level = cell('Уровень'), xp = cell('Опыт'), coins = cell('Монеты');
     const stats = h('dl', { className: 'stats' }, level.el, xp.el, coins.el), session = h('p', { className: 'soft' });
-    const list = h('ol', { className: 'log' }), journal = h('section', {}, h('h3', { textContent: 'Журнал' }), list);
+    const list = h('ol', { className: 'log' }), journal = h('section', {}, h('h3', { textContent: 'Журнал' }), list, faultsView());
     const modeName = h('b'), modeWhy = h('p', { className: 'soft' });
     const modeLine = h('div', { className: 'mode' }, h('div', {}, modeName, modeWhy), h('button', { type: 'button', className: 'second', textContent: 'Сменить', onclick: () => { show('settings'); fields.mode.focus(); } }));
     const mySelf = h('button', { type: 'button', className: 'second', onclick: () => { mySelf.disabled = true; mySelf.textContent = 'Открываю игру'; playMyself(); } });
@@ -4733,7 +4809,7 @@ const walk = guests().walk; // у кого не было мест или лим�
       note.hidden = !bad && !blocked && !stopped && navigator.locks;
       seen.hidden = !stopped || blocked || busy;
       noteText.textContent = !navigator.locks ? 'Браузер устарел: обновите его, чтобы autoZF заработал.' : blocked ? 'Сайт сообщил о стороннем скрипте, поэтому autoZF ничего не делает. Напишите в поддержку игры (раздел «Поддержка» на сайте) и спросите, можно ли вам им пользоваться. Чтобы играть самому, выключите autoZF в Tampermonkey и обновите страницу.' : bad;
-      if (stopped && !blocked && navigator.locks) noteText.textContent = stopped.why + ' Поэтому ' + new Date(stopped.t).toLocaleString('ru', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) + ' autoZF прекратил все действия. Проверьте сайт и игру сами. Продолжит он, только если вы нажмёте «Запустить».';
+      if (stopped && !blocked && navigator.locks) noteText.textContent = stopped.why + onWhat(stopped) + (stopped.more && !stopped.why.includes('«') ? ' ' + stopped.more : '') + ' Поэтому ' + new Date(stopped.t).toLocaleString('ru', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) + ' autoZF прекратил все действия. Проверьте сайт и игру сами. Продолжит он, только если вы нажмёте «Запустить».';
       enter.hidden = shared.trouble !== 'login' && (stopped || {}).kind !== 'login'; again.hidden = !(busy && run && shared.trouble && shared.nextAt);
       mySelf.textContent = mySelf.disabled ? mySelf.textContent : run || busy ? 'Остановить и играть самому' : 'Играть самому';
       const me = shared.me, base = shared.base, m = shared.mode;
@@ -4747,7 +4823,7 @@ const walk = guests().walk; // у кого не было мест или лим�
       if (base) session.textContent = 'Прирост за сеанс, с ' + new Date(base.at).toLocaleString('ru', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) + '. ' + (shared.cycles ? 'Кругов: ' + shared.cycles + '.' : '');
       const mark = shared.log.length + ':' + (shared.log.at(-1) || {}).t;
       journal.hidden = !shared.log.length;
-      if (mark !== drawn) { drawn = mark; list.replaceChildren(...shared.log.slice(-60).reverse().map((line) => h('li', {}, h('time', { textContent: clock(line.t) }), h('span', { className: line.bad ? 'bad' : '', textContent: line.text })))); }
+      if (mark !== drawn) { drawn = mark; list.replaceChildren(...shared.log.slice(-60).reverse().map((line) => h('li', {}, h('time', { textContent: clock(line.t) }), h('span', { className: line.bad ? 'bad' : '' }, line.text, line.more ? h('span', { className: 'soft more', textContent: line.more }) : null)))); }
     });
     return el;
   }
@@ -4805,7 +4881,7 @@ const walk = guests().walk; // у кого не было мест или лим�
         found = await findPlayers(q, +level.value || 0);
         if (found.exact && found.list.length === 1 && !found.cut) to = found.list[0];
         text = !found.list.length ? 'Никого не нашёл. Проверьте ник.' : to ? 'Найден один игрок. Проверьте, что это он.' : (found.exact ? 'Подходят несколько игроков, выберите нужного.' : 'Точного совпадения нет. Вот похожие, выберите нужного или уточните ник и уровень.') + (found.cut ? ' Показаны не все: ник слишком общий.' : '');
-      } catch (x) { text = x instanceof Trouble ? x.message : 'Не получилось найти: ' + x.message; }
+      } catch (x) { text = x instanceof Trouble ? x.message : 'Не получилось найти: ' + x.message; trace('поиск игрока не удался: ' + x.message + onWhat(x)); }
       seeking = false; draw();
     } }, h('label', {}, 'Ник игрока', name), h('label', {}, 'Уровень, можно не указывать', level), find);
     const all = button('Отправить всё', () => { const p = to; if (!p || !p.friend || working() || wanted() || !permitted(() => { show('parcel'); parcelCount(p); })) return; parcelCount(p); }, 'big');
@@ -5105,7 +5181,7 @@ const walk = guests().walk; // у кого не было мест или лим�
         store.set('shareListed', { slot, at: Date.now() });
       }
       store.set('shareFail', '');
-    } catch (e) { store.set('shareFail', String(e.message).slice(0, 120)); } finally { sharing = false; draw(); }
+    } catch (e) { const why = String(e.message).slice(0, 120); if (store.get('shareFail', '') !== why) trace('отчёт не ушёл: ' + why); store.set('shareFail', why); } finally { sharing = false; draw(); }
   }
   async function eraseReports() { // затирает всё, что отправила эта установка
     const slots = store.get('shareSlots', []);
@@ -5133,7 +5209,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     const flip = button(''), look = button('Показать последний'), wipe = button('Удалить отправленные'), text = h('textarea', { readOnly: true, rows: 10, hidden: true, ariaLabel: 'Отправленный отчёт' });
     flip.onclick = () => { if (shareChoice()) choose(false); else { choosing = () => {}; show('home'); } };
     look.onclick = () => { text.value = (store.get('shareSent', null) || {}).text || ''; text.hidden = !text.hidden; };
-    wipe.onclick = async () => { wipe.disabled = true; try { await eraseReports(); text.hidden = true; told.textContent = 'Отправленные отчёты затёрты.'; } catch (e) { told.textContent = 'Удалить не получилось: ' + e.message + '. Попробуйте ещё раз.'; } wipe.disabled = false; draw(); };
+    wipe.onclick = async () => { wipe.disabled = true; try { await eraseReports(); text.hidden = true; told.textContent = 'Отправленные отчёты затёрты.'; } catch (e) { told.textContent = 'Удалить не получилось: ' + e.message + '. Попробуйте ещё раз.'; trace('отчёты не удалились: ' + e.message); } wipe.disabled = false; draw(); };
     const state = h('p', { className: 'soft' });
     views.push(() => {
       const yes = shareChoice() === true, sent = store.get('shareSent', null), fail = store.get('shareFail', '');
@@ -5161,7 +5237,7 @@ const walk = guests().walk; // у кого не было мест или лим�
       el.replaceChildren(...list.map((c) => {
         const button = h('button', { type: 'button', className: 'second', textContent: 'Активировать', onclick: async () => {
           button.disabled = true;
-          try { answer.textContent = c.code + ': ' + (await usePromo(c.code)); } catch (e) { answer.textContent = c.code + ': ' + e.message; button.disabled = false; }
+          try { answer.textContent = c.code + ': ' + (await usePromo(c.code)); } catch (e) { answer.textContent = c.code + ': ' + e.message; button.disabled = false; trace('промокод не отправился: ' + e.message + onWhat(e)); }
           draw();
         } });
         return h('div', { className: 'promo' }, h('div', {}, h('b', { textContent: 'Промокод ' + c.code }), c.prize ? h('p', { className: 'soft', textContent: c.prize }) : null), button);
@@ -5192,6 +5268,25 @@ const walk = guests().walk; // у кого не было мест или лим�
     const line = (r) => '  ' + r.at + ' (' + r.id + ')' + (r.pack ? ' ← ' + r.gift + ' (' + r.pack + ')' : '') + ': ' + (r.kind === 'cone' && r.res === 'ok' ? 'доступно, собрано, сервер засчитал' : how[r.res] + (r.why || ''))
       + (r.lim ? '; по данным сервера перед попыткой ' + r.lim[0] + ' из ' + r.lim[1] : '') + (r.srv && r.res === 'ok' ? '; ответ ' + r.srv : '');
     return [(e.n || 'Игрок без имени') + ', уровень ' + e.l + ', ' + new Date(e.t).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' }), ...(e.err ? ['  ' + e.err] : e.rows.length ? e.rows.map(line) : ['  ивентовых построек нет'])].join('\n');
+  }
+  function faultsView() { // последние ошибки вместе с тем, что ответил сайт: журнал короткий, а разбираться приходится и назавтра
+    const list = h('ol', { className: 'log' }), note = h('p', { className: 'soft', role: 'status' }), rows = () => store.get('faults', []).slice().reverse();
+    const when = (t) => new Date(t).toLocaleString('ru', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }), line = (x) => x.text + (x.n > 1 ? ' (раз: ' + x.n + ')' : '');
+    const copy = h('button', { type: 'button', className: 'second', textContent: 'Скопировать ошибки', onclick: async () => {
+      try { await navigator.clipboard.writeText(rows().map((x) => when(x.t) + ' ' + x.v + ' ' + line(x) + (x.more ? '\n' + x.more : '')).join('\n\n')); note.textContent = 'Скопировано. В ответах сайта могут быть ники: не выкладывайте в открытый доступ.'; } catch (e) { note.textContent = 'Браузер не дал скопировать.'; }
+    } });
+    const el = h('details', {}, h('summary', { textContent: 'Последние ошибки' }), list, copy, note);
+    let drawn = '';
+    const show = () => {
+      const all = rows(), mark = el.open + ':' + all.length + ':' + (all[0] || {}).t;
+      el.hidden = !all.length;
+      if (mark === drawn) return;
+      drawn = mark;
+      list.replaceChildren(...(el.open ? all : []).map((x) => h('li', {}, h('time', { textContent: when(x.t) }), h('span', {}, line(x), x.more ? h('span', { className: 'soft more', textContent: x.more }) : null))));
+    };
+    el.ontoggle = show;
+    views.push(show);
+    return el;
   }
   function tourView(only) { // only: журнал цели «…копать клады», виден лишь при ней; без него — журнал «Ходить в гости»
     const [book, sum, text] = only ? ['hunt.', 'huntSum.', huntLines] : ['tour.', 'tourSum.', tourText];
@@ -5270,6 +5365,7 @@ const walk = guests().walk; // у кого не было мест или лим�
   }
   function hide() { panel.hidden = true; draw(); if (!pill.hidden) pill.focus(); }
   let ready = false, ownTitle = null;
+  const viewBad = new Set(); // об этих сбоях панели уже записали
   function draw() {
     if (!ready) return;
     const busy = working(), stopped = halted(), bad = blocked || stopped || (shared.problem && (busy || wanted()));
@@ -5280,7 +5376,12 @@ const walk = guests().walk; // у кого не было мест или лим�
     pill.hidden = !panel.hidden || !!screen;
     cover.hidden = !screen;
     slow.hidden = !!worker;
-    for (const view of views) view();
+    for (const view of views) try { view(); } catch (e) { // панель сломалась, а ферма должна работать дальше
+      if (viewBad.has(e.message)) continue;
+      viewBad.add(e.message);
+      console.error('autoZF:', e);
+      remember(e, 'панель');
+    }
   }
   function menuItem() { // пункт в меню сайта рядом с «Игроки», если меню нашлось
     const near = document.querySelector('nav a[href^="/players"], header a[href^="/players"]');
