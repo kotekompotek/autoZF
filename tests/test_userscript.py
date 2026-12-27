@@ -1579,6 +1579,20 @@ def test_old_consent_keeps_only_the_old_reports_until_answered(web):
     assert not panel.get_by_text("Отчёты стали чаще и подробнее").is_visible()
 
 
+def test_report_tells_the_request_but_not_the_answer(web):
+    """В ответе сайта бывают имена: он остаётся в браузере, автору уходит только запрос и код."""
+    browser = web(quick_beat())
+    browser.site.failing = lambda url, data: {"status": 502, "body": REFUSED, "headers": {"content-type": "text/html; charset=utf-8"}} if data and '"EVT"' in data else None  # fmt: skip
+    page = browser.open(**{"autozf.share": True, "autozf.shareTerms": 3} | QUIET)
+    launch(page)
+    wait_state(page, "s.trouble === 'net'")
+    page.evaluate("localStorage['autozf.shareLast'] = 0; localStorage['autozf.shareHot'] = true")
+    page.wait_for_function("(localStorage['autozf.shareSent'] || '').includes('ответ 502')")
+    text = last_report(page)
+    assert "POST /zombiesp/go (" in text and "Вася" not in text and "Лимит заявок" not in text
+    assert "Вася" in page.evaluate("localStorage['autozf.faults']")
+
+
 def test_important_news_go_out_soon_and_silence_sends_nothing(web):
     browser = web(quick_beat())
     page = browser.open(**{
@@ -1842,7 +1856,8 @@ def test_server_refusals_are_written_to_the_journal(web, careful, tries):
         f"1.103.b{n}" for n in range(1, tries + 1)
     ]
     lines = [line["text"] for line in state(page)["log"] if "сервер отказал" in line["text"]]
-    assert lines[-1] == "сервер отказал: SERVER_TOO_FAST_BURY" + (" (3)" if tries > 1 else "")
+    head = "сервер отказал: SERVER_TOO_FAST_BURY" + (" (3)" if tries > 1 else "") + " ← bury"
+    assert lines[-1].startswith(head)
     assert len(lines) == (
         2 if careful else 1
     )  # аккуратный режим ещё объясняет, почему не повторяет
@@ -4304,6 +4319,100 @@ def test_whole_list_is_walked_once_a_day(web):
     page.wait_for_function("localStorage['autozf.playersDone.1.103.777']")
     page.wait_for_timeout(7000)
     assert browser.site.lists == ["новички", "весь"]
+
+
+REFUSED = "<html><head><title>Стоп</title></head><body><nav>Меню</nav><main>Лимит заявок, Вася</main></body></html>"  # fmt: skip
+
+
+@pytest.mark.parametrize("code", [403, 429])
+def test_forbidden_friend_request_is_explained_and_switches_the_mailing_off(web, code):
+    """Видно, какой запрос отклонили и что ответил сайт; после нового запуска заявки сами не пойдут."""
+    browser = web()
+    site = browser.site
+    site.failing = lambda url, data: {"status": code, "body": REFUSED, "headers": {"content-type": "text/html; charset=utf-8"}} if url.endswith("/friends/add") else None  # fmt: skip
+    stored = {"autozf.settings": {"invite": True, "accept": False}, "autozf.asked.1.103.777": ["31"]}  # fmt: skip
+    page = browser.open("/about", **stored | QUIET)
+    launch(page)
+    wait_halt(page)
+    page.wait_for_function("!JSON.parse(localStorage['autozf.settings']).invite")
+    stop = saved(page, "halt")
+    assert "POST /profile/friends/add, ответ " + str(code) in stop["where"]
+    assert stop["more"] == "Ответ: «Стоп Лимит заявок, Вася»"
+    wait_state(page, "s.log.some((l) => l.text.includes('рассылка заявок выключена'))")
+    faults = saved(page, "faults")
+    assert "Защита сработала" in faults[0]["text"] and "/profile/friends/add" in faults[0]["text"]
+    assert all("Вася" in x["more"] and "Вася" not in x["text"] for x in faults[:2])
+    site.failing = None
+    page.reload()
+    launch(page)
+    wait_state(page, "s.active && s.cycles >= 1")
+    page.wait_for_timeout(1500)
+    assert not [path for path, _ in site.posts if path.endswith("/add")]
+
+
+def test_three_refused_requests_switch_the_mailing_off(web):
+    browser = web()
+    browser.site.refuse, browser.site.newcomers = "Игрок не принимает заявки", [71, 72, 73, 74]
+    stored = {"autozf.settings": {"careful": False, "invite": True, "invitePace": 15, "accept": False}, "autozf.asked.1.103.777": ["31"]}  # fmt: skip
+    page = browser.open("/about", **stored | QUIET)
+    launch(page)
+    wait_state(page, "s.log.some((l) => l.text.includes('рассылка заявок выключена'))")
+    page.wait_for_timeout(5000)
+    assert len(browser.site.posts) == 3 and not saved(page, "settings").get("invite")
+    assert saved(page, "halt") is None and saved(page, "on") is True  # остальная работа идёт
+    one = next(x for x in saved(page, "faults") if "не принял заявку" in x["text"])
+    assert one["more"] == "Ответ: «Игрок не принимает заявки»"
+
+
+def test_site_error_tells_what_was_asked_and_answered(web):
+    """Ошибка посреди круга: запрос, действие, этап и ответ. Чужой текст в отчёт не уходит."""
+    browser = web()
+    site = browser.site
+    site.failing = lambda url, data: {"status": 502, "body": REFUSED, "headers": {"content-type": "text/html; charset=utf-8"}} if data and '"EVT"' in data else None  # fmt: skip
+    page = browser.open("/about", **QUIET)
+    launch(page)
+    wait_state(page, "s.trouble === 'net'")
+    line = next(x for x in state(page)["log"] if "ответил ошибкой 502" in x["text"])
+    assert "POST /zombiesp/go (" in line["text"] and "ответ 502 через" in line["text"]
+    assert "этап «" in line["text"] and line["more"] == "Ответ: «Стоп Лимит заявок, Вася»"
+    panel = page.get_by_role("dialog", name="autoZF")
+    panel.get_by_text("Последние ошибки").click()
+    panel.get_by_role("button", name="Скопировать ошибки").wait_for()
+    assert "Лимит заявок, Вася" in panel.inner_text()
+
+
+def test_broken_panel_does_not_stop_the_farm(web):
+    """Сбой в рисовании панели записан, а круг идёт дальше."""
+    broken = with_items().replace("for (const view of views) try { view(); }", "for (const view of views) try { view(); if (mine) throw new Error('панель'); }")  # fmt: skip
+    assert broken != with_items()
+    page = web(broken).open("/about", **QUIET)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert [x["phase"] for x in saved(page, "errors")] == ["панель"]
+
+
+def test_broken_loop_starts_again(web):
+    """Главный цикл оборвался: причина в журнале, работа начинается заново."""
+    line = "begin(); fails = {}; fine = 0; toldCare = '';"
+    source = with_items()
+    assert source.count(line) == 1
+    page = web(source.replace(line, line + " if (!window.fell) { window.fell = 1; throw new Error('обрыв'); }")).open("/about", **QUIET)  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert any("работа прервалась" in x and "обрыв" in x for x in log_of(page))
+    assert saved(page, "errors")[0]["phase"] == "главный цикл"
+
+
+def test_full_storage_is_reported(web):
+    browser = web()
+    page = browser.open("/about", **QUIET)
+    page.evaluate("""() => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) {
+        if (k.startsWith('autozf.days.')) throw new DOMException('мало места', 'QuotaExceededError'); return set.call(this, k, v); }; }""")
+    launch(page)
+    wait_state(
+        page,
+        "s.log.some((l) => /браузер не сохранил запись «days» .QuotaExceededError/.test(l.text))",
+    )
 
 
 def test_friend_request_pace_follows_the_setting(web):
