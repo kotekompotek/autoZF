@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.33.0
+// @version      1.34.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.33.0';
+  const VERSION = '1.34.0';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -481,7 +481,8 @@
     if (hunting() && (!HUNT_ONLY.has(e.action) || (e.action === 'remoteDig' && !((digsLeft(huntAt) || {}).now > 0)))) return false; // в этой цели только бесплатные действия гостя, лопаты только бесплатные
     if (e.action === 'remoteExchange') return e.type === 'trader' && e.give.length > 0 && e.give.every((x) => spare(bare(x.item)) >= x.count);
     if (e.type === 'game') return freeGames(G.find((o) => o.id === e.objId)).some((g) => g.id === e.extraId);
-    if (['stop', 'cancel', 'moveToStorage'].includes(e.action)) { const o = scene.get(e.objId); return e.type === 'item' && clearing() && homeward.has(e.objId) && (e.action === 'moveToStorage' ? canStore(o) : movable(o)); }
+    if (['stop', 'cancel', 'moveToStorage'].includes(e.action)) { const o = scene.get(e.objId); if (e.type === 'item' && e.action === 'stop' && !clearing()) return relief.has(e.objId) && movable(o) && (isWorker(o) || isCook(o) && !orders(o).length); // смена между поварами и рабочими
+      return e.type === 'item' && clearing() && homeward.has(e.objId) && (e.action === 'moveToStorage' ? canStore(o) : movable(o)); }
     if (e.action === 'sell' && e.objId !== undefined && (clearing() || goal() === 'story' && !isJunk(e.objId))) return mayDestroy(e.objId); // в «Очистке» и «Сюжете» с поля уходят только грядки
     if (e.action === 'sendFreeGifts') return ((IT.FREE_GIFTS || {}).freeGifts || []).some((g) => bare(g.item) === e.itemId);
     return true;
@@ -1009,6 +1010,8 @@
       // Работающих бывает больше, чем мозгов: купленный кончился или сосед откопался. Тогда лишних сервер отзывает сам, и снова их не отправить.
       take(o) { const was = held(o), after = busy - was + brainCost(o); if (known && after > total) { waiting++; busy -= was; return false; } busy = after; return true; },
       get waiting() { return waiting; },
+      get room() { return known ? total - busy : Infinity; }, // сколько мозгов свободно
+      free(o) { busy -= held(o); }, // отправляем домой: мозг освободится
     };
   }
   // «Шопинг» просит купить пять дровосеков, даже если мозги заняты: лишние подождут дома. Покупаем, только если и остальное в задании нам по силам.
@@ -1805,7 +1808,7 @@
     if (zombie) for (const [id, n] of Object.entries(HUMAN_KEEP)) { const k = Math.min(n, st[id] || 0); if (k) { st[id] -= k; plan.hold[id] = k; } } // на Зомбиум
     const seen = new Set(), merge = (u) => { for (const k of ['lack', 'crops', 'dishes', 'sets', 'hold']) for (const [id, n] of Object.entries(u[k])) plan[k][id] = (plan[k][id] || 0) + n; plan.crafts.push(...u.crafts.map((c) => ({ ...c, unit: u }))); };
     // Загрузка: сколько часов грядок и поваров уже обещано стройкам. По ней и получается, сколько строек вести сразу.
-    const load = { beds: 0, cook: 0 }, room = { beds: G.filter(isPlot).length / 2 * AHEAD, cook: G.filter(isCook).length * AHEAD };
+    const load = { beds: 0, cook: 0 }, room = { beds: G.filter(isPlot).length / 2 * AHEAD, cook: cooksAtWork() * AHEAD };
     const cost = (u) => ({ beds: Object.entries(u.crops).reduce((a, [x, n]) => a + n * Math.min(...seeds().filter((i) => bare(i.storageItem) === x && canSow(i)).map((i) => i.harvestTime / 3600), 99), 0),
       cook: Object.entries(u.dishes).reduce((a, [x, n]) => a + n * ((needs().recipe[x] || {}).cookingTime || 0) / 3600, 0) });
     const fits = (c, part = 1) => ['beds', 'cook'].every((k) => !c[k] || load[k] < room[k] * part), carry = (c) => { for (const k of Object.keys(c)) load[k] += c[k]; };
@@ -1961,23 +1964,68 @@
   // только когда на складе уже keep: этого хватит, пока созреет самое долгое из того, что посадим вместо продуктов, и сами продукты.
   function pantry(dish) {
     if (!dish) return {};
-    const rate = G.filter(isCook).length * 3600 / dish.r.cookingTime, all = dish.parts.map((x) => ({ id: x.id, eaten: x.count * rate, hours: x.seed.harvestTime / 3600 }));
+    const rate = cooksAtWork() * 3600 / dish.r.cookingTime, all = dish.parts.map((x) => ({ id: x.id, eaten: x.count * rate, hours: x.seed.harvestTime / 3600 }));
     const quests = questCrops().flatMap((t) => [...t.seeds]).map((id) => IT[id]).filter((i) => canBuy(i, Infinity)); // их урожай просят задания: им не меньше половины поля
     const usual = seeds().filter((i) => canBuy(i, Infinity) && i.harvestTime > 0).reduce((a, i) => (!a || profit(i) > profit(a) ? i : a), null);
     const longest = Math.max(...[usual, ...quests].filter(Boolean).map((i) => i.harvestTime / 3600));
     const share = Math.min(1, G.filter(isPlot).length * (quests.length ? 0.5 : 1) / all.reduce((a, x) => a + x.eaten * (x.hours + 0.25), 0));
     return Object.fromEntries(all.map((x) => [x.id, { beds: Math.ceil(x.eaten * (x.hours + 0.25) * share), keep: Math.ceil(x.eaten * (x.hours + longest) * share) }]));
   }
-  function cooks() { // забрать блюда и поставить в очередь те, что просят задания (plan_cooks)
-    const ev = [], have = stock(), graves = G.filter(isCook), coming = {};
+  // Мозги между поварами и рабочими. Поднятый повар держит два мозга, даже когда варить нечего: 26.12.2026 он простоял так 14 часов.
+  // Рабочий, пока у дерева есть брёвна, ходит без остановки и мозг сам не отдаёт. Поэтому повара без заказов отправляем домой,
+  // а когда продукты появились, отзываем рабочих, у которых ходка только началась. Стольких рабочих оставляем в любом случае:
+  const crewLeft = () => (goal() === 'story' ? 3 : 1);
+  function cooksAtWork() { // скольким поварам хватит мозгов: под остальных ни грядок, ни строек не планируем
+    const team = G.filter(isCook), b = brains(), room = b.have - selfBrain() - (G.some(isWorker) ? crewLeft() : 0);
+    return S.brainsCount == null || !(b.have > 0) || !team.length ? team.length : Math.min(team.length, Math.max(1, Math.floor(room / Math.max(1, brainCost(team[0])))));
+  }
+  let relief = new Set(); // кого сейчас отправляем домой ради мозгов: только им можно послать stop
+  let shiftNote = '';
+  function callBack(desk, cost) { // отозвать рабочих, чтобы хватило на повара; [] — нельзя или не нужно
+    const crew = G.filter((o) => isWorker(o) && holds(o) > 0 && !relief.has(o.id)), left = (o) => (o.jobEndTime || 0) - now(), out = [];
+    let stays = crew.reduce((a, o) => a + holds(o), 0), room = desk.room;
+    for (const o of crew.filter(movable).sort((a, b) => left(b) - left(a))) { // чем больше осталось идти, тем меньше потеряем
+      if (room >= cost) break;
+      if (stays - holds(o) < crewLeft()) continue;
+      stays -= holds(o); room += holds(o); out.push(o);
+    }
+    return room >= cost ? out : [];
+  }
+  // desk: свободные мозги. first: кого отправить домой, это уходит раньше рабочих; ev: заказы поварам.
+  function cooks(desk) { // забрать блюда и поставить в очередь те, что просят задания (plan_cooks)
+    const ev = [], first = [], have = stock(), share = !clearing(), coming = {}, busyCook = (g) => [g.currentRecipe, ...(g.pendingRecipes || [])].some(Boolean);
+    const graves = G.filter(isCook).sort((a, b) => busyCook(b) - busyCook(a) || !!b.isUp - !!a.isUp); // сначала те, кто уже варит или стоит у котла
+    relief = new Set();
     for (const g of graves) for (const r of [g.currentRecipe, ...(g.pendingRecipes || [])]) if (r) coming[bare(r)] = (coming[bare(r)] || 0) + 1;
     const orders = openTasks('cook').map((t) => { const r = needs().recipe[t.items[0]]; return r && { r, left: t.left - (coming[r.id] || 0) }; }).filter(Boolean);
     for (const [d, n] of Object.entries(partChain().dishes)) { const r = needs().recipe[d]; orders.push({ r, left: n - (coming[r.id] || 0) }); }
     const dish = saleDish(), hold = dish ? unsold() : {};
     if (dish) orders.push({ r: dish.r, left: Infinity, hold }); // последним: сначала задания, и их продукты не трогаем
+    const fits = (o, st = have) => Math.max(0, Math.min(o.left, ...o.r.ingridients.map((x) => Math.floor(((st[bare(x.item)] || 0) - ((o.hold || {})[bare(x.item)] || 0)) / (x.count || 1))))); // сколько блюд выйдет
+    const soon = { ...have }; // и то, что созреет за время одной ходки: ради такого простоя повара не гоняем
+    for (const o of G) if (T(o) === 'seed' && o.jobFinishTime <= now() + 15 * MINUTE) { const id = bare(IT[bare(o.item)].storageItem || ''); soon[id] = (soon[id] || 0) + 1; }
+    let cooking = graves.filter(busyCook).length;
+    const gets = (g) => { // достанется ли повару мозг
+      if (g.isUp) return true;
+      const cost = brainCost(g);
+      if (desk.room < cost && share) {
+        // Первого повара поднимаем ради любого блюда, остальных только ради заданий и построек и если работы больше чем на одну очередь.
+        const asked = orders.filter((o) => o.left !== Infinity).reduce((a, o) => a + fits(o), 0);
+        if (!cooking || busyCook(g) || asked >= 3) for (const o of callBack(desk, cost)) { desk.free(o); relief.add(o.id); first.push(item('stop', { objId: o.id })); }
+      }
+      return desk.take(g);
+    };
     for (const g of graves) {
-      for (const m of g.materials || []) ev.push(item('pick', { objId: g.id, itemId: bare(m) }));
+      for (const m of g.materials || []) (g.isUp && !busyCook(g) ? first : ev).push(item('pick', { objId: g.id, itemId: bare(m) }));
       let queued = (g.pendingRecipes || []).length;
+      if (!busyCook(g)) {
+        if (!orders.some((o) => fits(o) > 0)) { // варить нечего
+          if (g.isUp && share && movable(g) && !orders.some((o) => fits(o, soon) > 0)) { desk.free(g); relief.add(g.id); first.push(item('stop', { objId: g.id })); }
+          continue;
+        }
+        if (!gets(g)) continue; // без мозга заказ только запер бы продукты в его очереди
+        cooking++;
+      } else if (!g.isUp && !gets(g)) continue;
       for (const o of orders) while (o.left > 0 && queued < 2 && o.r.ingridients.every((x) => (have[bare(x.item)] || 0) - ((o.hold || {})[bare(x.item)] || 0) >= (x.count || 1))) {
         for (const x of o.r.ingridients) have[bare(x.item)] -= x.count || 1;
         ev.push(item('cook', { objId: g.id, itemId: o.r.id, extraId: null, repeat: false }));
@@ -1985,7 +2033,11 @@
       }
       if (!g.isUp && queued) ev.push(item('start', { objId: g.id })); // очередь сама не начинается
     }
-    return ev;
+    const home1 = [...relief].map((id) => scene.get(id)).filter(Boolean), idle = home1.filter(isCook).length, back = home1.length - idle;
+    const note = (idle ? 'поварам варить нечего: отправляю домой ' + idle + ', их мозги достаются рабочим' : '') + (idle && back ? '; ' : '') + (back ? 'есть что варить: отзываю рабочих ' + back + ', их мозги нужны повару' : '');
+    if (note && note !== shiftNote) say(note);
+    shiftNote = note;
+    return { first, ev };
   }
   function crafts(budget) { // изготовить в своих постройках то, что просят задания (plan_crafts)
     const ev = [], have = stock(), mine = {}, byPlan = {};
@@ -2674,6 +2726,7 @@
     const real = Date.now(); // записи переживают перезагрузку страницы, а now() начинается с нуля: до 1.29.0 соседи из-за этого «отдыхали» лишние часы
     const buried = new Set((S.burySlots || []).map((x) => x.user).filter(Boolean)), was = store.get('bury.' + user, {}), rest = Object.fromEntries(Object.entries(was.rest || {}).filter(([, until]) => until > real)), sentNow = {};
     for (const [u, at] of Object.entries(was.sent || {})) if (!buried.has(u) && at + BURY_REST > real) rest[u] = Math.max(rest[u] || 0, at + BURY_REST); // прошлый раз не лёг: сервер отказал
+    for (const u of was.held || []) if (!buried.has(u) && !(was.rest || {})[u]) rest[u] = real + BURY_REST; // сосед выбрался сам: 26.12.2026 бот сразу закапывал его же и получал SERVER_TOO_FAST_BURY
     const bots = Array.from({ length: 10 }, (_, i) => FV.channelid + '.' + FV.siteid + '.b' + (i + 1)).filter((u) => !buried.has(u) && !rest[u]);
     const bury = (slot) => { const u = bots.shift(); sentNow[u] = real; ev.push({ type: 'bury', action: 'bury', user: u, slot }); };
     // Игрока самого закопали: закапывать соседей сервер не даёт (SERVER_CANT_DIG_WHILE_BURIED), и лишних мозгов не будет. Откапываемся сами,
@@ -2696,14 +2749,15 @@
       }
       if (swapped) say('откапываю соседей и закапываю других для задания: ' + swapped);
     }
-    if (on('bury')) keep('bury', { rest, sent: sentNow });
+    if (on('bury')) keep('bury', { rest, sent: sentNow, held: [...buried].filter((u) => /\.b\d+$/.test(u) && !rest[u]) });
     if (!remoteClear) await placeWorkers();
-    const desk = brainDesk(), kitchen = on('cook') ? cooks().filter((e) => e.action !== 'start' || desk.take(G.find((o) => o.id === e.objId))) : []; // повару мозг нужнее: он зарабатывает больше
+    const desk = brainDesk(), shift = on('cook') ? cooks(desk) : { first: [], ev: [] }, kitchen = shift.ev; // повару мозг нужнее: он зарабатывает больше
     const busy = new Set(G.map((o) => o.target && o.target.id).filter(Boolean));
     const crew = on('workers') && !remoteClear ? route(G.filter(isWorker)) : [];
     for (const g of crew) for (const mat of g.materials || []) ev.push(item('pick', { objId: g.id, itemId: mat.slice(1) })); // сначала у всех: пока добыча не забрана, рабочий держит мозг
+    ev.push(...shift.first);
     for (const g of crew) {
-      if (g.jobEndTime > t || (crewNow && !crewNow.has(g.id))) continue; // в «Очистке» работают только те, кто в плане
+      if (relief.has(g.id) || g.jobEndTime > t || (crewNow && !crewNow.has(g.id))) continue; // в «Очистке» работают только те, кто в плане
       const kind = T(g).startsWith('wood') ? 'woodTree' : 'stone', own = g.target && g.target.id;
       const c = G.filter((o) => T(o) === kind && o.materialCount > 0 && reachable(o) && (o.id === own || !busy.has(o.id)))
         .sort((a, b) => a.materialCount - b.materialCount || (a.id !== own) - (b.id !== own) || Math.hypot(a.x - g.x, a.y - g.y) - Math.hypot(b.x - g.x, b.y - g.y))[0];
