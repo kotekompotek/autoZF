@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.35.0
+// @version      1.36.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.35.0';
+  const VERSION = '1.36.0';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -125,7 +125,7 @@
     ]],
     ['Друзья', [
       ['accept', 'Принимать заявки в друзья', '', true],
-      ['invite', 'Самому рассылать заявки', 'Скрипт будет звать в друзья незнакомых игроков со страницы «Игроки»: каждого один раз. Если сайт откажет три раза подряд, сделает паузу на полчаса.', false],
+      ['invite', 'Самому рассылать заявки', 'Скрипт будет звать в друзья незнакомых игроков со страницы «Игроки»: каждого один раз. Сначала обойдёт весь список, потом будет заглядывать только в новичков, раз в 5 минут (в аккуратном режиме раз в полчаса). Если сайт откажет три раза подряд, сделает паузу на полчаса.', false],
       ['invitePace', 'Заявок в минуту, не больше', 'На 20 сайт отвечает «Слишком часто», на 16 принимает все.', 9, { min: 1, max: 15 }],
     ]],
     ['Опасное', [
@@ -2996,6 +2996,8 @@
   // Дружба идёт своим потоком, не дожидаясь игровых кругов. Время следующей заявки хранится в браузере,
   // поэтому предел (настройка invitePace, обычно 9 в минуту) общий для вкладок и переживает перезагрузку.
   const FIRST_PAGE = '/players?sort=id';
+  // Просьба 27.12.2026 «сразу отправлять заявки вновь прибывшим»: новичков смотрим часто, это одна страница. Весь список после полного обхода перечитываем раз в сутки.
+  const NEWS = 3e5, NEWS_CALM = 18e5, WALK_AGAIN = 24 * 36e5;
   // Аккуратный режим не занимается друзьями одновременно с игрой: только в паузе между кругами и если с сайтом всё в порядке.
   const calmTurn = async () => { while (alive() && settings.careful && (!shared.nextAt || shared.trouble)) await nap(1000, 'friends'); };
   let sending = false; // заявка уходит прямо сейчас: страницу не обновлять
@@ -3021,7 +3023,7 @@
   async function friendFlow() {
     const idOf = (f) => (f.querySelector('input[name=id]') || {}).value;
     const total = { asked: 0, accepted: 0 };
-    let flops = 0, refused = 0, fresh = 0; // flops: ошибки подряд; refused: отказы сайта подряд; когда последний раз смотрели новичков
+    let flops = 0, refused = 0, fresh = 0, social = 0; // flops: ошибки подряд; refused: отказы сайта подряд; когда последний раз смотрели новичков и Беседку
     while (alive()) {
       let pause = 6e4;
       const before = total.asked + total.accepted;
@@ -3033,14 +3035,17 @@
           for (const f of (await page('/profile?tab=friends')).querySelectorAll('form[action^="/profile/friends/answer"]')) if (settings.accept && (await sendForm(f))) { total.accepted++; friendsDay = ''; }
           pause = 3e5;
         }
-        if (settings.invite && alive() && store.get('friendPause', 0) < Date.now()) {
+        const every = settings.careful ? NEWS_CALM : NEWS, news = Date.now() - fresh >= every; // первыми зовём только что зарегистрировавшихся
+        const walk = Date.now() - store.get('playersDone.' + user, 0) > WALK_AGAIN;
+        if (settings.invite && !news && !walk) pause = Math.min(3e5, Math.max(1000, fresh + every - Date.now()));
+        else if (settings.invite && alive() && store.get('friendPause', 0) < Date.now()) {
           friendsDay = ''; // кто-то мог принять нашу заявку: перечитать друзей к следующему кругу
-          pause = 5000;
-          const news = Date.now() - fresh > 2 * 36e5; // раз в два часа первыми зовём только что зарегистрировавшихся
+          pause = walk ? 5000 : Math.min(3e5, every);
           if (news) fresh = Date.now();
           const d = await page(news ? '/players?sort=id-desc' : playersUrl);
           // раз в два часа ещё и те, кто пишет в Беседку: это активные игроки
-          const lively = news ? [...(await page('/besedka')).querySelectorAll('form[action^="/besedka/friend"]')] : [];
+          const chat = news && Date.now() - social > 2 * 36e5, lively = chat ? [...(await page('/besedka')).querySelectorAll('form[action^="/besedka/friend"]')] : [];
+          if (chat) social = Date.now();
           for (const f of [...lively, ...d.querySelectorAll('form[action^="/profile/friends/add"]')]) {
             if (!alive() || !settings.invite || refused >= 3) break;
             if (asked.has(idOf(f))) continue; // второй раз не зовём: человек мог отказать
@@ -3057,7 +3062,7 @@
             const next = [...d.querySelectorAll('a')].find((a) => a.textContent.trim().startsWith('Дальше')), href = next ? next.getAttribute('href') : '';
             playersUrl = href.startsWith('/players') ? href : FIRST_PAGE;
             keep('players', playersUrl);
-            if (!next) pause = 9e5; // список пройден: новички появятся позже
+            if (!next) keep('playersDone', Date.now()); // список пройден: дальше только новички
           }
         }
         if (total.asked + total.accepted > before) say('друзья: за сеанс отправлено заявок ' + total.asked + (total.accepted ? ', одобрено входящих ' + total.accepted : '') + (friends ? '; друзей сейчас ' + friends.length : ''));

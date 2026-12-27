@@ -4270,6 +4270,42 @@ def test_friend_requests_are_slow_and_never_repeated(web):
     assert left > 0  # следующая заявка не раньше чем через 6,5 с, в какой бы вкладке ни шла работа
 
 
+def test_newcomers_are_asked_within_minutes_after_the_list_is_walked(web):
+    """Весь список обойдён: дальше читаем только страницу новичков и новому игроку пишем сразу."""
+    source = with_items()
+    assert source.count("NEWS = 3e5") == 1
+    browser = web(source.replace("NEWS = 3e5", "NEWS = 3e3"))
+    site = browser.site
+    stored = {"autozf.settings": {"careful": False, "invite": True, "invitePace": 15, "accept": False}}  # fmt: skip
+    page = browser.open(**stored, **{"autozf.guests.1.103.777": busy_day(), "autozf.asked.1.103.777": ["13", "14", "31"],
+                                     "autozf.playersDone.1.103.777": int(time.time() * 1000)})  # fmt: skip
+    launch(page)
+    for _ in range(60):
+        page.wait_for_timeout(200)
+        if len(site.lists) >= 2:
+            break
+    assert set(site.lists) == {"новички"} and not site.posts
+    site.newcomers = [77, 13, 14]
+    for _ in range(60):
+        page.wait_for_timeout(200)
+        if site.posts:
+            break
+    assert [(path.rsplit("/", 1)[1], data["id"][0]) for path, data in site.posts] == [("add", "77")]
+    page.wait_for_timeout(4500)
+    assert len(site.posts) == 1 and set(site.lists) == {"новички"}  # второй раз не зовём
+
+
+def test_whole_list_is_walked_once_a_day(web):
+    browser = web()
+    stored = {"autozf.settings": {"careful": False, "invite": True, "invitePace": 15, "accept": False}}  # fmt: skip
+    page = browser.open(**stored, **{"autozf.guests.1.103.777": busy_day(),
+                                     "autozf.asked.1.103.777": ["13", "14", "31"]})  # fmt: skip
+    launch(page)
+    page.wait_for_function("localStorage['autozf.playersDone.1.103.777']")
+    page.wait_for_timeout(7000)
+    assert browser.site.lists == ["новички", "весь"]
+
+
 def test_friend_request_pace_follows_the_setting(web):
     browser = web()
     stored = {"autozf.settings": {"careful": False, "invite": True, "invitePace": 15}}
