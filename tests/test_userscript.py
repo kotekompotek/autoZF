@@ -1016,6 +1016,13 @@ def with_items(*rows):
     return SOURCE.replace(mark, "    " + code + mark.strip(), 1)
 
 
+def brisk(source):
+    """Заявки в друзья раз в 4 секунды вместо 15: тест проверяет порядок, а не темп."""
+    line = "60e3 / settings.invitePace"
+    assert source.count(line) == 1
+    return source.replace(line, "16e3 / settings.invitePace")
+
+
 def trader(**extra):
     fence = {"id": TRADER, "type": "traderGrave", "name": "Торговец", "buyCoins": 50000}
     return fence | {"level": 10, "objAnim": ["small"]} | extra
@@ -4271,27 +4278,27 @@ def test_guest_name_is_text_and_payers_come_first(web):
 
 
 def test_friend_requests_are_slow_and_never_repeated(web):
-    browser = web()
+    browser = web(brisk(with_items()))
     stored = {"autozf.settings": {"invite": True}, "autozf.guests.1.103.777": busy_day()}
     page = browser.open(**stored, zfAsked=["13"])
     launch(page)
-    for _ in range(40):  # первая заявка сразу, вторая через 6,5 с
+    for _ in range(40):  # первая заявка сразу, вторая через 4 с (в игре через 15)
         page.wait_for_timeout(500)
         if len(browser.site.posts) >= 2:
             break
     sent = [(path.rsplit("/", 1)[1], data["id"][0]) for path, data in browser.site.posts]
     assert sent[:2] == [("answer", "25"), ("friend", "31")] and ("add", "13") not in sent
     left = page.evaluate("JSON.parse(localStorage.getItem('autozf.friendNext')) - Date.now()")
-    assert left > 0  # следующая заявка не раньше чем через 6,5 с, в какой бы вкладке ни шла работа
+    assert left > 0  # следующая заявка ждёт своего времени, в какой бы вкладке ни шла работа
 
 
 def test_newcomers_are_asked_within_minutes_after_the_list_is_walked(web):
     """Весь список обойдён: дальше читаем только страницу новичков и новому игроку пишем сразу."""
     source = with_items()
     assert source.count("NEWS = 3e5") == 1
-    browser = web(source.replace("NEWS = 3e5", "NEWS = 3e3"))
+    browser = web(brisk(source.replace("NEWS = 3e5", "NEWS = 3e3")))
     site = browser.site
-    stored = {"autozf.settings": {"careful": False, "invite": True, "invitePace": 15, "accept": False}}  # fmt: skip
+    stored = {"autozf.settings": {"careful": False, "invite": True, "accept": False}}  # fmt: skip
     page = browser.open(**stored, **{"autozf.guests.1.103.777": busy_day(), "autozf.asked.1.103.777": ["13", "14", "31"],
                                      "autozf.playersDone.1.103.777": int(time.time() * 1000)})  # fmt: skip
     launch(page)
@@ -4311,8 +4318,8 @@ def test_newcomers_are_asked_within_minutes_after_the_list_is_walked(web):
 
 
 def test_whole_list_is_walked_once_a_day(web):
-    browser = web()
-    stored = {"autozf.settings": {"careful": False, "invite": True, "invitePace": 15, "accept": False}}  # fmt: skip
+    browser = web(brisk(with_items()))
+    stored = {"autozf.settings": {"careful": False, "invite": True, "accept": False}}  # fmt: skip
     page = browser.open(**stored, **{"autozf.guests.1.103.777": busy_day(),
                                      "autozf.asked.1.103.777": ["13", "14", "31"]})  # fmt: skip
     launch(page)
@@ -4351,9 +4358,9 @@ def test_forbidden_friend_request_is_explained_and_switches_the_mailing_off(web,
 
 
 def test_three_refused_requests_switch_the_mailing_off(web):
-    browser = web()
+    browser = web(brisk(with_items()))
     browser.site.refuse, browser.site.newcomers = "Игрок не принимает заявки", [71, 72, 73, 74]
-    stored = {"autozf.settings": {"careful": False, "invite": True, "invitePace": 15, "accept": False}, "autozf.asked.1.103.777": ["31"]}  # fmt: skip
+    stored = {"autozf.settings": {"careful": False, "invite": True, "accept": False}, "autozf.asked.1.103.777": ["31"]}  # fmt: skip
     page = browser.open("/about", **stored | QUIET)
     launch(page)
     wait_state(page, "s.log.some((l) => l.text.includes('рассылка заявок выключена'))")
@@ -4415,18 +4422,19 @@ def test_full_storage_is_reported(web):
     )
 
 
-def test_friend_request_pace_follows_the_setting(web):
+@pytest.mark.parametrize("careful", [True, False])
+@pytest.mark.parametrize(("saved_pace", "gap"), [(15, 15_000), (9, 15_000), (2, 30_000)])
+def test_friend_requests_go_four_a_minute_at_most(web, careful, saved_pace, gap):
+    """Прежние 9 и 15 в минуту сами становятся четырьмя, меньшее число остаётся."""
     browser = web()
-    stored = {"autozf.settings": {"careful": False, "invite": True, "invitePace": 15}}
-    page = browser.open(**stored, **{"autozf.guests.1.103.777": busy_day()})
-    started = time.monotonic()
+    stored = {"careful": careful, "invite": True, "accept": False, "invitePace": saved_pace}
+    page = browser.open("/about", **{"autozf.settings": stored} | QUIET)
     launch(page)
-    for _ in range(130):
-        page.wait_for_timeout(200)
-        if len(browser.site.posts) >= 3:
-            break
-    assert len(browser.site.posts) >= 3 and time.monotonic() - started >= 8  # раз в 4 секунды
-    assert page.evaluate("JSON.parse(localStorage['autozf.friendNext']) - Date.now()") <= 4000
+    left = page.wait_for_function(
+        "JSON.parse(localStorage['autozf.friendNext'] || '0') - Date.now() > 0"
+        " && JSON.parse(localStorage['autozf.friendNext']) - Date.now()"
+    ).json_value()
+    assert gap - 3000 < left <= gap
 
 
 def test_slows_down_when_the_site_asks(web):
@@ -5193,8 +5201,8 @@ def search_beside(browser, page):
 @pytest.mark.parametrize("careful", [True, False])
 def test_requests_never_overlap_even_from_two_tabs(web, careful):
     """Ферма, заявки в друзья и поиск игроков из соседней вкладки идут через одну очередь."""
-    browser = web()
-    stored = {"careful": careful, "invite": True, "invitePace": 15}
+    browser = web(brisk(with_items()))
+    stored = {"careful": careful, "invite": True}
     page = browser.open("/about", **{"autozf.settings": stored})
     watch(page, 5)
     search_beside(browser, page)
