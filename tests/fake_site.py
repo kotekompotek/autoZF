@@ -94,6 +94,7 @@ class FakeSite:
             [13, 14],
             [],
         )  # кого показывает «Игроки» первыми; какие списки читали
+        self.everyone = (13, 14)  # кого показывает полный список игроков
         self.bury_slots, self.bury_refusal = [], ""  # места для соседей; чем сервер отказывает
         self.stored, self.brains, self.buffs, self.pits = (
             [],
@@ -241,7 +242,7 @@ class FakeSite:
             body += '<input name="code"><button>Ок</button></form></main>'
         elif path == "/players":
             newest = parse_qs(query).get("sort") == ["id-desc"]
-            body = "".join(form("add", n) for n in (self.newcomers if newest else (13, 14)))
+            body = "".join(form("add", n) for n in (self.newcomers if newest else self.everyone))
             self.lists.append("новички" if newest else "весь")
         style = "<style>* { color: red !important; font-size: 40px }</style>"
         return f"<!doctype html><html><head>{style}</head><body>{menu}{body}</body></html>"

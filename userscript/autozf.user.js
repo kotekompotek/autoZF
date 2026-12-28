@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.37.1
+// @version      1.37.2
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.37.1';
+  const VERSION = '1.37.2';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -3072,7 +3072,8 @@
     if (!alive()) return null;
     await calmTurn();
     if (!alive()) return null;
-    store.set('friendNext', Date.now() + Math.ceil(60e3 / settings.invitePace));
+    const hold = () => store.set('friendNext', Date.now() + Math.ceil(60e3 / settings.invitePace));
+    hold();
     const body = new URLSearchParams(), answer = f.getAttribute('action').includes('/answer');
     for (const i of f.querySelectorAll('input[name]')) body.append(i.name, i.value);
     if (answer) body.set('accept', '1');
@@ -3081,7 +3082,7 @@
     try { text = await (await request(f.getAttribute('action'), { method: 'POST', body })).text(); } catch (e) {
       if (e.kind === 'halt' && e.where) stopFriends(answer ? 'accept' : 'invite', 'сайт отклонил ' + (answer ? 'одобрение заявки' : 'заявку') + '. ' + e.message, e.more); // запрет именно на этот запрос
       throw e;
-    } finally { sending = false; }
+    } finally { sending = false; hold(); } // заявка могла постоять в очереди запросов: промежуток считаем от ответа
     if (/Слишком часто/i.test(text)) { // просьба сайта: ждём с запасом и не торопимся
       store.set('friendNext', Date.now() + (settings.careful ? 60 : 2) * MINUTE);
       say('друзья: сайт просит реже, жду ' + (settings.careful ? 'час' : 'две минуты'), false, heard(text));
@@ -3121,18 +3122,20 @@
           // раз в два часа ещё и те, кто пишет в Беседку: это активные игроки
           const chat = news && Date.now() - social > 2 * 36e5, lively = chat ? [...(await page('/besedka')).querySelectorAll('form[action^="/besedka/friend"]')] : [];
           if (chat) social = Date.now();
+          let cut = false; // страница не дочитана: вернёмся к ней
           for (const f of [...lively, ...d.querySelectorAll('form[action^="/profile/friends/add"]')]) {
             if (!alive() || !settings.invite || refused >= 3) break;
+            if (Date.now() - fresh >= every) { cut = true; break; } // страница из 50 игроков длится 13 минут и больше: новички важнее
             if (asked.has(idOf(f))) continue; // второй раз не зовём: человек мог отказать
             const ok = await sendForm(f);
-            if (ok === null) break;
+            if (ok === null) { cut = true; break; }
             if (!ok) { refused++; say('друзья: сайт не принял заявку, отказов подряд: ' + refused, false, friendNo); continue; }
             asked.add(idOf(f)); keep('asked', [...asked]); refused = 0; total.asked++;
           }
           if (refused >= 3) { // похоже на предел сайта
             refused = 0; pause = 6e4;
             stopFriends('invite', 'сайт не принял три заявки подряд, отправлено за сеанс ' + total.asked, friendNo);
-          } else if (!news && alive() && settings.invite) {
+          } else if (!news && !cut && alive() && settings.invite) {
             const next = [...d.querySelectorAll('a')].find((a) => a.textContent.trim().startsWith('Дальше')), href = next ? next.getAttribute('href') : '';
             playersUrl = href.startsWith('/players') ? href : FIRST_PAGE;
             keep('players', playersUrl);
