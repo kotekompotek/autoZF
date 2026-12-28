@@ -4317,6 +4317,40 @@ def test_newcomers_are_asked_within_minutes_after_the_list_is_walked(web):
     assert len(site.posts) == 1 and set(site.lists) == {"новички"}  # второй раз не зовём
 
 
+def test_newcomer_does_not_wait_for_the_end_of_a_long_page(web):
+    """На странице 50 игроков, это 13 минут: новичка зовём раньше, а к недочитанной странице возвращаемся."""
+    source = with_items()
+    assert source.count("NEWS = 3e5") == 1
+    browser = web(brisk(source.replace("NEWS = 3e5", "NEWS = 6e3")))
+    site = browser.site
+    site.everyone, site.newcomers = range(40, 60), []
+    stored = {"autozf.settings": {"careful": False, "invite": True, "accept": False}}
+    page = browser.open("/about", **stored | QUIET, **{"autozf.asked.1.103.777": ["31"]})
+    launch(page)
+    for _ in range(200):
+        page.wait_for_timeout(200)
+        if site.posts:
+            site.newcomers = [77]
+        if len(site.posts) >= 6:
+            break
+    sent = [int(data["id"][0]) for _, data in site.posts]
+    assert 77 in sent[1:5]
+    assert [n for n in sent if n != 77] == list(
+        range(40, 40 + len(sent) - 1)
+    )  # никого не пропустили
+
+
+def test_pause_between_requests_starts_after_the_answer(web):
+    """Заявка постояла в очереди или сайт отвечал долго: следующая всё равно не раньше чем через 15 секунд."""
+    slow = """const go = window.fetch.bind(window); window.fetch = async (url, o) => { if (!String(url).endsWith('/add')) return go(url, o);
+      await new Promise((f) => setTimeout(f, 3000)); const r = await go(url, o); localStorage.answered = Date.now(); return r; };"""
+    page = web(slow + with_items()).open(
+        "/about", **{"autozf.settings": {"careful": False, "invite": True, "accept": False}} | QUIET
+    )
+    launch(page)
+    page.wait_for_function("localStorage.answered && JSON.parse(localStorage['autozf.friendNext']) - localStorage.answered >= 15000")  # fmt: skip
+
+
 def test_whole_list_is_walked_once_a_day(web):
     browser = web(brisk(with_items()))
     stored = {"autozf.settings": {"careful": False, "invite": True, "accept": False}}  # fmt: skip
