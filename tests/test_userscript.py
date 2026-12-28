@@ -548,18 +548,98 @@ def test_rest_of_neighbours_does_not_depend_on_page_reload(web):
     assert [e["user"][6:] for e in browser.site.did("bury")] == ["b4", "b5", "b6", "b7"]
 
 
-def test_next_round_comes_soon_after_digging_out(web):
-    """Откопали сразу: закапывать соседей начинаем через минуту, а не через четверть часа."""
+def test_digging_out_comes_first_and_neighbours_follow_in_the_same_round(web):
+    """Откопаться надо раньше остальных дел, а соседей закопать сразу, а не через круг."""
     browser = web()
     browser.site.dig_now, browser.site.extra = True, {"buriedBy": "1.103.555"}
-    browser.site.objects = [o for o in browser.site.objects if o["item"] != "@P_1"]
-    page = browser.open(
-        **{"autozf.settings": {"careful": False}, "autozf.guests.1.103.777": busy_day()}
-    )
+    browser.site.bury_slots = [{"enabled": True, "user": None} for _ in range(2)]
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
     launch(page)
     wait_state(page, "s.cycles === 1 && s.nextAt")
-    assert len(browser.site.did("digOut")) == 1
-    assert state(page)["nextAt"] / 1000 - time.time() < 90
+    deeds = [e["action"] for e in browser.site.events]
+    assert deeds[0] == "digOut" and deeds.count("digOut") == 1 and deeds.count("bury") == 2
+    log = log_of(page)
+    assert any("сразу откопался" in line for line in log), log
+    assert not any("сервер отказал" in line for line in log), log
+
+
+def test_burial_at_the_end_of_the_round_does_not_wait_for_the_next_one(web):
+    """Закопали посреди круга: бот видит это при последнем чтении фермы и паузу не ждёт."""
+    browser = web()
+    site, real = browser.site, browser.site.event
+    site.dig_now = True
+    site.bury_slots = [{"enabled": True, "user": f"1.103.b{n}"} for n in (1, 2)]
+
+    def event(e):
+        if e["type"] == "players" or e["action"] == "sendFreeGifts":
+            site.extra = {"buriedBy": "1.103.555"}
+            site.event = real
+        return real(e)
+
+    site.event = event
+    page = browser.open(**{"autozf.guests.1.103.777": busy_day()})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert site.event == real, "никто не закопал: проверка пустая"
+    assert len(site.did("digOut")) == 1 and "buriedBy" not in site.extra
+    left = state(page)["nextAt"] / 1000 - time.time()
+    assert left > 14 * 60, "места заняты соседями, лишний круг не нужен"
+
+
+def test_lost_link_never_stops_the_bot_and_work_goes_on_by_itself(web):
+    """Обрыв связи не ошибка сайта: сколько бы ни длился, решение человека не нужно."""
+    browser = web()
+    page = browser.open("/about", **QUIET)
+    page.context.set_offline(True)
+    page.route("**/*", lambda route: route.abort("internetdisconnected"))
+    launch(page)
+    waits = [1, 2, 5, 10, 15, 15, 15]
+    for n, wait in enumerate(waits, 1):
+        wait_state(page, f"s.nextAt && s.log.filter((x) => x.bad).length === {n}")
+        left = (state(page)["nextAt"] - page.evaluate("Date.now()")) / 60e3
+        assert wait - 0.2 < left <= wait
+        if n < len(waits):
+            page.get_by_role("button", name="Продолжить сейчас").click()
+    assert saved(page, "halt") is None and saved(page, "on") is True
+    assert "работа продолжится сама" in log_of(page)[-1]
+    page.unroute("**/*")
+    page.context.set_offline(False)  # кнопку не нажимаем: бот замечает сам
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert any("связь вернулась, продолжаю работу" in line for line in log_of(page))
+    assert state(page)["problem"] == ""
+
+
+def test_link_lost_in_the_middle_of_the_round_repeats_nothing(web):
+    """Оборвалось посреди круга: новый круг читает ферму заново и сделанного не повторяет."""
+    browser = web()
+    page = browser.open("/about", **QUIET)
+    seen = []
+
+    def cut(route):
+        body = route.request.post_data or ""
+        if "EVT" in body and not seen:
+            seen.append(1)
+            route.fallback()
+        elif len(seen) == 1:
+            seen.append(2)
+            route.abort("connectionreset")
+        else:
+            route.fallback()
+
+    page.route("**/zombiesp/go", cut)
+    launch(page)
+    wait_state(page, "s.nextAt && s.log.filter((x) => x.bad).length === 1")
+    done = [e["objId"] for e in browser.site.did("pick")]
+    page.get_by_role("button", name="Продолжить сейчас").click()
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    picks = [e["objId"] for e in browser.site.did("pick")]
+    assert all(picks.count(x) == 1 for x in done), picks
+    assert any("связь вернулась" in line for line in log_of(page))
+
+
+def test_page_is_not_reloaded_without_network(web):
+    """Без сети вместо сайта откроется страница ошибки, и скрипта на ней не будет."""
+    assert "|| !navigator.onLine) return;" in SOURCE.split("function renew()")[1][:400]
 
 
 def test_paid_dig_out_stops_everything(web):
