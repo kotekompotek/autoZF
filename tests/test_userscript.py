@@ -2648,6 +2648,13 @@ def test_beds_do_not_take_a_reserved_place(web, seats):
     assert beds and (max(beds) < 8) == seats
 
 
+def later_on_the_right(site):
+    """Правые грядки созреют позже. Иначе места слева и справа равны, и выбор между ними решала одна миллисекунда."""
+    for o in site.objects:
+        if o["id"] in (14, 15, 16, 17) and o["item"] == "@P_1":
+            o["jobFinishTime"] = 12_000_000
+
+
 def crowded_story(web, row, leave=4, coins=20000, goal="story", allowed=True, broken=("", "")):
     """Ферма сплошь в грядках 4×4, постройка 8×8 встанет только на место четырёх."""
     house = building(HOUSE, needs(S_1=500), buyCoins=2000) | {"objAnim": ["single"]}
@@ -2656,6 +2663,7 @@ def crowded_story(web, row, leave=4, coins=20000, goal="story", allowed=True, br
         assert not old or source.count(old) == 1, old
         source = source.replace(old, new) if old else source
     browser, site = clear_farm(web, bed_row(row), {}, brains=0, size=(16, 8), source=source)
+    later_on_the_right(site)
     site.coins, site.prices, site.missions = coins, {"S_1": 22}, [OPEN]
     page = browser.open(
         **{
@@ -2732,6 +2740,7 @@ def crowded_for_cook(web, row, soon=False, hole=None, **settings):
         source = source.replace("shared.nextAt = Date.now() + delay;",
                                 "delay = 1500; shared.nextAt = Date.now() + delay;")  # fmt: skip
     browser, site = clear_farm(web, bed_row(row), {}, brains=0, size=(16, 8), source=source)
+    later_on_the_right(site)
     site.objects = [o for o in site.objects if o["id"] != hole]
     site.coins, site.prices, site.missions = 90000, {"S_1": 22}, [OPEN]
     allowed = {"goal": "story", "moreCooks": True, "cookPlots": True} | settings
