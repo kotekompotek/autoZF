@@ -159,11 +159,26 @@ def state(page):
     return page.evaluate("JSON.parse(localStorage.getItem('autozf.state') || '{}')")
 
 
+DOZE = """async () => ({ autozf: Object.fromEntries(['state', 'on', 'halt', 'errors', 'faults', 'last']
+  .map((k) => [k, localStorage['autozf.' + k]])), now: Date.now(), page: document.readyState,
+  shown: !!document.querySelector('.pill'), locks: await navigator.locks.query() })"""
+
+
 def wait_state(page, condition):
-    page.wait_for_function(
-        f"(() => {{ const s = JSON.parse(localStorage.getItem('autozf.state') || '{{}}');"
-        f" return {condition}; }})()"
-    )
+    """Дождаться состояния. Не дождались — показать, чем был занят скрипт: редкое зависание иначе не разобрать."""
+    from playwright.sync_api import Error
+
+    try:
+        page.wait_for_function(
+            f"(() => {{ const s = JSON.parse(localStorage.getItem('autozf.state') || '{{}}');"
+            f" return {condition}; }})()"
+        )
+    except Error as error:
+        try:
+            error.add_note("Чем занят скрипт: " + str(page.evaluate(DOZE))[:6000])
+        except Error as broken:
+            error.add_note("Страница не отвечает: " + str(broken)[:300])
+        raise
 
 
 def launch(page):
