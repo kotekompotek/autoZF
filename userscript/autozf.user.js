@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.37.2
+// @version      1.38.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.37.2';
+  const VERSION = '1.38.0';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -77,7 +77,7 @@
       ['islands', 'Заходить на другие свои острова', 'Только туда, где вы уже были и куда проезд бесплатный: собрать урожай, посадить заново на готовых грядках, отправить рабочих. Ничего не строит и не покупает, кроме семян. Новое: вживую ещё не проверено.', false],
       ['moreCooks', 'Покупать поваров', '50 000 монет каждый, всего до четырёх, если на них хватает мозгов. Повар окупается меньше чем за сутки, но его два мозга заберёт у рабочих. Трёх поваров просит задание «Шопинг».', false],
       ['cookPlots', 'Убирать пустые грядки под поваров', 'Для цели «Сюжет» и только вместе с покупкой поваров. Когда повару негде встать, бот перестаёт сажать на нужном месте и убирает грядки, как только они опустеют. Растения не трогает, под одного повара убирает не больше 12, на ферме оставляет не меньше 100.', false],
-      ['bury', 'Закапывать соседей-ботов', 'Каждый даёт мозг для работника. Живых игроков скрипт не трогает. Если закопали вас, сам откапывается: пока вы в земле, закапывать соседей нельзя.', true],
+      ['bury', 'Закапывать соседей-ботов', 'Каждый даёт мозг для работника. Живых игроков скрипт не трогает. Если закопали вас, сразу откапывается сам: пока вы в земле, закапывать соседей нельзя.', true],
     ]],
     ['Постройки', [
       ['upgrade', 'Улучшать постройки', 'Когда на складе есть всё нужное.', true],
@@ -305,6 +305,7 @@
   const alive = () => mine && !cancelled && (shared.task !== '' || wanted());
 
   class Trouble extends Error { constructor(kind, text, info = {}) { super(text); Object.assign(this, { kind, where: info.where || '', more: info.more || '' }); } } // where: какой запрос и чем кончился, more: что ответили
+  const lostLink = (text, info) => Object.assign(new Trouble('net', text, info), { lost: true }); // ответа нет совсем: сайт ничего не запрещал, это обрыв связи
   const LOGIN = (info) => new Trouble('login', 'Вы не вошли на сайт.', info);
   const onWhat = (x) => (x && x.where ? ' Запрос: ' + x.where + '.' : '');
   // Полная остановка до решения человека: запрет, ограничение, блокировка, проверка «вы не робот», неизвестный отказ. Действует на все вкладки
@@ -372,7 +373,7 @@
       try {
         r = await fetch(url, { ...options, signal: AbortSignal.timeout(limit) });
         body = await r.arrayBuffer();
-      } catch (e) { throw new Trouble('net', e.name === 'TimeoutError' ? 'Сайт игры отвечает слишком медленно.' : 'Сайт игры не отвечает.', { where: about(e.name === 'TimeoutError' ? 'ответа нет' : 'ошибка сети ' + e.name + ' «' + String(e.message).slice(0, 80) + '»') }); } finally { answered(); }
+      } catch (e) { throw lostLink(e.name === 'TimeoutError' ? 'Сайт игры отвечает слишком медленно.' : 'Сайт игры не отвечает.', { where: about(e.name === 'TimeoutError' ? 'ответа нет' : 'ошибка сети ' + e.name + ' «' + String(e.message).slice(0, 80) + '»') }); } finally { answered(); }
       const told = r.redirected ? 'ответ ' + r.status + ' со страницы ' + placeOf(r.url) : 'ответ ' + r.status, where = about(told);
       if (r.redirected && new URL(r.url).pathname.startsWith('/login')) throw LOGIN({ where });
       if (r.ok) return Object.assign(new Response(body), { where });
@@ -715,11 +716,29 @@
     await start();
     countCash();
     if (!home && !stay) { await goTo(user); await start(); } // игру закрыли на другом острове
+    await digMeOut(start);
     const me = { level: S.level, xp: S.experience, coins: S.gameMoney };
     if (!shared.base || shared.base.user !== user) shared.base = { ...me, user, at: Date.now() };
     shared.me = me; shared.trouble = shared.problem = '';
     spent = {}; checkKnocks(was); knockNews(); questNews();
     publish();
+  }
+
+  // Игрока самого закопали: закапывать соседей сервер не даёт (SERVER_CANT_DIG_WHILE_BURIED). Откапываемся, как кнопкой в игре, при каждом
+  // чтении своей фермы и раньше всех дел: до 1.38.0 просьба ждала начала круга и своей очереди. Обычно сервер откапывает сразу и бесплатно;
+  // если отложит, в состоянии есть buriedUntil. Зомбаксы сверяются сразу после ответа.
+  let wasUnder = false, risen = false; // были ли закопаны в прошлый раз; откопались, а соседей ещё не проверили
+  async function digMeOut(start) {
+    if (wasUnder && !S.buriedBy) { risen = true; say('вы откопаны'); }
+    wasUnder = !!S.buriedBy;
+    if (!wasUnder || !home || !alive() || parcel || !on('bury') || S.buriedUntil > now() || !allowedNow('selfDig')) return;
+    await act([{ type: 'bury', action: 'digOut', user, slot: -1 }]);
+    await start(); countCash();
+    wasUnder = !!S.buriedBy;
+    banned.set('selfDig', Date.now() + (wasUnder ? 30 : 1) * MINUTE);
+    if (wasUnder) return say('вас закопал другой игрок: попросил откопать, жду сервер. Остальная работа идёт, но соседей закапывать пока нельзя');
+    risen = true;
+    say('вас закопал другой игрок: сразу откопался, работа идёт дальше');
   }
 
   // ---------------------------------------------------------------- сводка за день и задания
@@ -2286,7 +2305,6 @@
   }
   // Кладоискатель, Звездочёт, Рыбак: забрать мешки (materials здесь число) и отправить искать, если отдыхает.
   const isDigger = (o) => /^diggerGrave/.test(T(o));
-  let wasUnder = false; // был ли игрок закопан в прошлом круге
   let waitingBrains = 0; // скольким не хватило мозга в прошлом круге
   function diggers(desk) {
     return G.filter(isDigger).flatMap((o) => [
@@ -2810,16 +2828,8 @@
     for (const u of was.held || []) if (!buried.has(u) && !(was.rest || {})[u]) rest[u] = real + BURY_REST; // сосед выбрался сам: 26.12.2026 бот сразу закапывал его же и получал SERVER_TOO_FAST_BURY
     const bots = Array.from({ length: 10 }, (_, i) => FV.channelid + '.' + FV.siteid + '.b' + (i + 1)).filter((u) => !buried.has(u) && !rest[u]);
     const bury = (slot) => { const u = bots.shift(); sentNow[u] = real; ev.push({ type: 'bury', action: 'bury', user: u, slot }); };
-    // Игрока самого закопали: закапывать соседей сервер не даёт (SERVER_CANT_DIG_WHILE_BURIED), и лишних мозгов не будет. Откапываемся сами,
-    // как кнопкой в игре. Обычно сразу; если сервер отложит, в состоянии есть buriedUntil. Зомбаксы при этом сторожит restart().
-    const under = !!S.buriedBy, digging = under && S.buriedUntil > t;
-    if (on('bury') && under && !digging && allowedNow('selfDig')) {
-      banned.set('selfDig', Date.now() + 30 * MINUTE);
-      ev.push({ type: 'bury', action: 'digOut', user, slot: -1 });
-      say('вас закопал другой игрок: откапываюсь. До этого соседей закапывать нельзя, и мозгов для рабочих меньше');
-    }
-    if (on('bury') && wasUnder && !under) say('вы откопаны: снова закапываю соседей ради мозгов');
-    wasUnder = under;
+    const under = !!S.buriedBy; // самих закопали и ещё не откопали: digMeOut()
+    risen = false;
     if (on('bury') && !under) (S.burySlots || []).forEach((x, slot) => { if (x.enabled && !x.user && bots.length) bury(slot); });
     if (on('bury') && !under && goal() === 'story' && (S.playerStatus || {}).canBury !== false) { // места заняты своими же соседями-ботами: меняем их на отдохнувших
       const mine = (S.burySlots || []).map((x, slot) => ({ ...x, slot })).filter((x) => /\.b\d+$/.test(x.user || '')), n = Math.max(0, ...plotQuests().flatMap(undone).filter((x) => ['bury', 'digOut'].includes(x.t.type)).map((x) => x.left));
@@ -3149,7 +3159,7 @@
         flops++;
         if (!(e instanceof Trouble)) remember(e, 'друзья');
         say('друзья: ' + e.message + onWhat(e) + (flops > 1 ? ' Ошибок подряд: ' + flops + '.' : ''), true, e.more);
-        pause = settings.careful ? Math.min(flops, 8) * 18e5 : 3e5;
+        pause = e.lost ? lostWait(flops) : settings.careful ? Math.min(flops, 8) * 18e5 : 3e5;
       }
       if (alive()) await nap(pause, 'friends');
     }
@@ -4213,26 +4223,38 @@ const walk = guests().walk; // у кого не было мест или лим�
   let fails = {}, connected = 0, screenedAt = 0;
   // Сколько раз подряд пробуем и сколько минут ждём между попытками. Дольше — только решение человека.
   const TRIES = { login: 12, maint: 12, server: 3 }, CALM_TRIES = { login: 3, maint: 12, net: 5, odd: 3, server: 3, bug: 3 }, CALM_WAIT = [5, 15, 30, 60];
+  // Обрыв связи (ответа нет совсем) не запрет и не ошибка сайта: число попыток не ограничено, человек не нужен. Сначала пробуем скоро, потом раз в 15 минут.
+  const LOST_WAIT = [1, 2, 5, 10, 15], lostWait = (n) => LOST_WAIT[Math.min(n, LOST_WAIT.length) - 1] * MINUTE;
+  let lostAt = 0, lostNow = false; // когда пропала связь; последняя беда была обрывом
+  addEventListener('online', async () => { // интернет вернулся: конца паузы не ждём
+    if (!lostNow) return;
+    await nap(5000);
+    if (lostNow && mine && shared.nextAt) wake('loop');
+  });
 
   async function open() { // открыть игровую сессию, если её нет
     if (shared.trouble && shared.trouble !== 'login') { shared.trouble = shared.problem = ''; publish(); } // новая попытка: прежняя ошибка уже не важна, в журнале она осталась
     if (key === null || Date.now() - connected > 12 * 60 * MINUTE) { doing('Открывает игру'); await connect(); connected = Date.now(); }
     await restart();
+    if (lostAt) { say('связь вернулась, продолжаю работу. Перерыв: ' + left(Date.now() - lostAt)); lostAt = 0; lostNow = false; wake('friends'); }
     if (filesAt < store.get('repairs', 0)) { await loadFiles(); await restart(); }
     if (step && before && before.user === user) tally(step);
     step = ''; before = { user, xp: S.experience, coins: S.gameMoney };
   }
   function trouble(e, again) { // запомнить беду человеческими словами и сказать, сколько ждать
     key = null;
-    if (['TimeoutError', 'AbortError'].includes(e.name)) e = new Trouble('net', 'Сайт игры отвечает слишком медленно.', { where: 'обрыв посреди ответа, ' + e.name }); // оборвалось посреди ответа
+    if (['TimeoutError', 'AbortError'].includes(e.name)) e = lostLink('Сайт игры отвечает слишком медленно.', { where: 'обрыв посреди ответа, ' + e.name }); // оборвалось посреди ответа
     const kind = e instanceof Trouble ? e.kind : 'bug', calmly = settings.careful;
     if (kind === 'bug') { console.error('autoZF:', e); remember(e, shared.phase); shareReport(60); }
+    const lost = kind === 'net' && !!e.lost, row = lost ? 'lost' : kind;
+    lostNow = lost && again;
+    if (lostNow && !lostAt) lostAt = Date.now();
     shared.trouble = kind;
     if (kind === 'maint') store.set('repairs', Date.now());
     if (kind === 'halt') { shared.problem = e.message; return 0; } // причину halt() уже записал
     if (fine >= 30) fails = {}; // после прошлой беды долго всё шло хорошо: это не «подряд»
     fine = 0;
-    const n = (fails[kind] = (fails[kind] || 0) + 1), all = Object.entries(fails).reduce((a, [k, x]) => a + (k === 'other' ? 0 : x), 0);
+    const n = (fails[row] = (fails[row] || 0) + 1), all = Object.entries(fails).reduce((a, [k, x]) => a + (['other', 'lost'].includes(k) ? 0 : x), 0);
     if (kind === 'other') {
       step = ''; // в другом окне играет человек: его прирост не наш
       const soon = Date.now() - screenedAt < MINUTE; // это была наша же вкладка с игрой, её уже закрыли
@@ -4241,17 +4263,17 @@ const walk = guests().walk; // у кого не было мест или лим�
       if (!soon || !again) say('игра открыта в другом окне' + (again ? ', жду ' + wait + ' минут' : ''));
       return soon ? 5000 : wait * MINUTE;
     }
-    const most = (calmly ? CALM_TRIES : TRIES)[kind] || 20, enough = again && (n >= most || all >= 20); // дальше без человека не разобраться
-    const wait = Math.max(e.wait || 0, MINUTE * (kind === 'maint' ? 30 : calmly ? CALM_WAIT[Math.min(n, CALM_WAIT.length) - 1] : kind === 'login' ? 5 : Math.min(all, 15)));
+    const most = (calmly ? CALM_TRIES : TRIES)[kind] || 20, enough = again && !lost && (n >= most || all >= 20); // дальше без человека не разобраться
+    const wait = Math.max(e.wait || 0, lost ? lostWait(n) : MINUTE * (kind === 'maint' ? 30 : calmly ? CALM_WAIT[Math.min(n, CALM_WAIT.length) - 1] : kind === 'login' ? 5 : Math.min(all, 15)));
     const more = kind === 'bug' ? 'Место в коде: ' + String(e.stack || '').split('\n').slice(0, 4).join(' | ').replace(/https?:\/\/\S+?(?=:\d+:\d+)/g, '').slice(0, 500) : e.more;
-    const next = onWhat(e) + (n > 1 ? ' Ошибок подряд: ' + n + '.' : '') + (enough ? '' : again ? ' Следующая попытка через ' + Math.round(wait / MINUTE) + ' мин.' : '');
+    const next = onWhat(e) + (n > 1 ? ' Ошибок подряд: ' + n + '.' : '') + (enough ? '' : again ? ' Следующая попытка через ' + Math.round(wait / MINUTE) + ' мин.' + (lost ? ' Когда связь вернётся, работа продолжится сама.' : '') : '');
     if (kind === 'login') {
       shared.problem = 'Вы не вошли на сайт. Войдите' + (again ? ', и autoZF продолжит сам.' : ' и повторите.');
       if (enough) halt('Вход на сайт не выполнен, попыток подряд: ' + n + '. Войдите сами и запустите autoZF снова.', 'login', undefined, e); else say('вход на сайт не выполнен.' + next, true, more);
       return wait;
     }
     shared.problem = kind === 'bug' ? 'Внутренняя ошибка autoZF: ' + e.message : e.message;
-    if (enough) halt(shared.problem + ' Ошибок подряд: ' + n + '.', kind, undefined, { where: e.where, more }); else say(shared.problem + (again && !calmly ? ' Попробую снова.' : '') + next, true, more);
+    if (enough) halt(shared.problem + ' Ошибок подряд: ' + n + '.', kind, undefined, { where: e.where, more }); else say(shared.problem + (again && !calmly && !lost ? ' Попробую снова.' : '') + next, true, more);
     return wait;
   }
   let toldCare = '';
@@ -4292,7 +4314,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     refusalNote(); fails = {}; shared.cycles++; goalNote();
     // пока обходили друзей, урожай мог созреть: тогда следующий круг через минуту
     const t = now();
-    const times = ripe() || idleCook() || (wasUnder && !S.buriedBy) /* только что откопались: пора закапывать соседей */ ? [t] : [...G.map((o) => o.jobFinishTime || o.jobEndTime), S.buriedBy ? S.buriedUntil : 0].filter((x) => x > t), signed = (n) => (n >= 0 ? '+' : '−') + Math.abs(n).toLocaleString('ru');
+    const times = ripe() || idleCook() || (risen && on('bury') && (S.burySlots || []).some((x) => x.enabled && !x.user)) /* откопались в конце круга, а места для соседей пустые */ ? [t] : [...G.map((o) => o.jobFinishTime || o.jobEndTime), S.buriedBy ? S.buriedUntil : 0].filter((x) => x > t), signed = (n) => (n >= 0 ? '+' : '−') + Math.abs(n).toLocaleString('ru');
     say('круг закончен: опыт ' + signed(S.experience - was.xp) + ', монеты ' + signed(S.gameMoney - was.coins));
     const daily = (touring() || hunting()) && !walkLeft, [least, most] = settings.careful ? [15, 60] : [1, 15], back = settings.careful && WALKS[goal()] && walkLeft, ready1 = back ? 0 : times.length ? Math.min(...times) - t : most * MINUTE;
     const wait = daily ? Math.max(began + DAY - Date.now(), MINUTE) : Math.min(Math.max(ready1 + 5e3, least * MINUTE), most * MINUTE);
@@ -4527,7 +4549,7 @@ const walk = guests().walk; // у кого не было мест или лим�
   }
   // Переходим только на уже установленную версию и только пока ждём следующего круга, а человек ничего не делает.
   function renew() {
-    if (!installed || Date.now() - touched < 2 * MINUTE || location.pathname !== HOME || sending || pending || !wanted()) return;
+    if (!installed || Date.now() - touched < 2 * MINUTE || location.pathname !== HOME || sending || pending || !wanted() || !navigator.onLine) return; // без сети вместо сайта откроется страница ошибки, и работа не вернётся
     if (shared.nextAt - Date.now() < 15e3) return; // идёт круг или он вот-вот начнётся
     store.set('opened', !panel.hidden);
     publish(true);
