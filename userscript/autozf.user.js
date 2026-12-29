@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.38.0
+// @version      1.39.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.38.0';
+  const VERSION = '1.39.0';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -126,8 +126,8 @@
     ]],
     ['Друзья', [
       ['accept', 'Принимать заявки в друзья', '', true],
-      ['invite', 'Самому рассылать заявки', 'Скрипт будет звать в друзья незнакомых игроков со страницы «Игроки»: каждого один раз. Сначала обойдёт весь список, потом будет заглядывать только в новичков, раз в 5 минут (в аккуратном режиме раз в полчаса). Если сайт запретит заявку или откажет три раза подряд, рассылка выключится, и включить её сможете только вы.', false],
-      ['invitePace', 'Заявок в минуту, не больше', 'Больше 4 поставить нельзя: после долгой рассылки по 9 в минуту сайт однажды ответил запретом.', 4, { min: 1, max: 4 }],
+      ['invite', 'Самому рассылать заявки', 'Скрипт будет звать в друзья незнакомых игроков со страницы «Игроки»: каждого один раз. Сначала обойдёт весь список, потом будет заглядывать только в новичков, раз в 5 минут (в аккуратном режиме раз в полчаса). За сутки не больше 450 заявок, примерно за 8 часов: сайт принимает 500, остальные 50 остаются вам. Когда заявки на сегодня закончатся, рассылка сама продолжится завтра. Если сайт запретит заявку или откажет три раза подряд, рассылка выключится, и включить её сможете только вы.', false],
+      ['invitePace', 'Заявок в минуту, не больше', 'Больше 4 поставить нельзя: после долгой рассылки по 9 в минуту сайт однажды ответил запретом. Новые заявки идут ещё реже, примерно раз в минуту, чтобы дневного запаса хватило на 8 часов.', 4, { min: 1, max: 4 }],
     ]],
     ['Опасное', [
       ['turbo', 'Скорость «Турбо»', 'Без пауз на ходьбу и работу: до 20 действий за полсекунды. Человек так играть не может, и сайту это видно. Включайте на свой риск.', false, { danger: true }],
@@ -980,11 +980,16 @@
     // сначала задание, которому осталось меньше всего: короткие закрываются и открывают следующие
     const left = (i) => Math.min(...tasks.filter((t) => t.left > 0 && !t.food && !t.lot && t.seeds.has(i.id)).map((t) => t.left));
     const lacking = (kind) => tasks.filter((t) => t[kind] && t.left > 0).sort((a, b) => b.left / b.of - a.left / a.of).map((t) => ok.find((i) => t.seeds.has(i.id))).find(Boolean); // чего не хватает сильнее
-    // «Сюжет», монет хватает: постройку держит самый долгий урожай, он раньше продуктов для блюд на продажу. Но не больше половины поля, чтобы повара не встали
+    // «Сюжет», монет хватает: постройку держит самый долгий урожай, он раньше продуктов для блюд на продажу. Не больше половины поля, чтобы повара не встали, пока монеты нужны
     if (goal() === 'story' && (shared.mode || {}).name !== 'coins') {
       const parts = tasks.filter((t) => t.plot), sown = growing(new Set(parts.flatMap((t) => [...t.seeds]))) + parts.reduce((a, t) => a + t.of - Math.max(0, t.left), 0); // уже растёт и посажено сейчас
       const plot = sown * 2 < G.filter(isPlot).length && best(ok.filter((i) => parts.some((t) => t.left > 0 && t.seeds.has(i.id))), (i) => [-parts.findIndex((t) => t.left > 0 && t.seeds.has(i.id)), i.harvestTime]);
       if (plot) return plot;
+      if (storyPlan().rich) { // монет с запасом: продавать блюда незачем, вторая половина поля тоже сюжету. Сначала то, что просят открытые задания
+        const other = best(quest.filter((i) => tasks.some((t) => !t.plot && !t.food && !t.lot && t.left > 0 && t.seeds.has(i.id))), (i) => [-left(i), profit(i)]);
+        const more = other || best(ok.filter((i) => parts.some((t) => t.left > 0 && t.seeds.has(i.id))), (i) => [-parts.findIndex((t) => t.left > 0 && t.seeds.has(i.id)), i.harvestTime]);
+        if (more) return more;
+      }
     }
     const food = lacking('food') || (quest.length ? null : lacking('lot'));
     if (food) return food;
@@ -1120,6 +1125,8 @@
     return null;
   }
 
+  // «Сюжет»: монет «с запасом», когда после всего, что видно в плане, останется ещё столько же и не меньше RICH. Тогда поле важнее дохода.
+  const RICH = 100000;
   const TILL = 5000; // на семена и заготовки: краска требует по тысяче монет вперёд
   // Сколько монет не трогаем покупками, кроме семян и грядок: хватит один раз засеять всё поле самым выгодным, но не больше TILL.
   function seedPrice() { // почём засеять грядку: самое дешёвое из почти самых прибыльных. Самое прибыльное бывает по 550 монет ради 50
@@ -1966,6 +1973,8 @@
     }
     // отложенным помогают только друзья: просим то, чего меньше всего не хватает ближайшей постройке
     for (const row of plan.stuck.slice(0, 6)) for (const [id, n] of Object.entries(row.hard)) if (!plan.hard[id]) { plan.hard[id] = n; plan.lack[id] = Math.max(plan.lack[id] || 0, n); }
+    const bill = due + plan.focus.reduce((a, x) => a + (x.buy || (x.need || {}).COINS || 0), 0), spare = S.gameMoney - settings.reserve - TILL;
+    plan.rich = goal() === 'story' && spare >= bill + Math.max(bill, RICH);
     plan.collections = Object.keys(plan.sets);
     const all = goal() === 'story' ? items.filter((i) => i.type === 'building' && i.buyCoins > 0 && !i.buyCash && sold(i.id)) : [];
     plan.count = [all.filter((i) => best[i.id] && (best[i.id].level || 0) >= top(i.id) || !top(i.id) && G.some((o) => bare(o.item) === i.id)).length, all.length];
@@ -3070,6 +3079,15 @@
   const NEWS = 3e5, NEWS_CALM = 18e5, WALK_AGAIN = 24 * 36e5;
   // Аккуратный режим не занимается друзьями одновременно с игрой: только в паузе между кругами и если с сайтом всё в порядке.
   const calmTurn = async () => { while (alive() && settings.careful && (!shared.nextAt || shared.trouble)) await nap(1000, 'friends'); };
+  // 28.12.2026 с 09:20 по 01:14 сайт принял ровно 500 заявок, на 501-й ответил «Заявки в друзья на сегодня закончились. Попробуйте завтра».
+  // Просьба пользователя 30.12.2026: десятую часть оставлять игроку, остальное растягивать на несколько часов.
+  const ASK_LIMIT = 500, ASK_OURS = Math.floor(ASK_LIMIT * 0.9), ASK_GAP = 8 * 36e5 / ASK_OURS;
+  const askedToday = () => { const d = store.get('askDay.' + user, {}); return d.day === mskDay() ? d.n : 0; };
+  function askLater(till, why, more = '') { // до этого времени никого не зовём, потом рассылка продолжится сама
+    keep('askFull', till);
+    say('друзья: ' + why + '. Продолжу сам ' + new Date(till).toLocaleString('ru', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }), false, more);
+  }
+  const nextDay = () => Date.parse(mskDay() + 'T21:10:00Z'); // десять минут после полуночи по Москве
   let friendNo = ''; // чем сайт ответил на заявку, которую не принял
   let sending = false; // заявка уходит прямо сейчас: страницу не обновлять
   // Сайт отказал: дальше решает человек. Галочка снимается, поэтому после нового запуска рассылка сама не начнётся.
@@ -3082,9 +3100,10 @@
     if (!alive()) return null;
     await calmTurn();
     if (!alive()) return null;
-    const hold = () => store.set('friendNext', Date.now() + Math.ceil(60e3 / settings.invitePace));
-    hold();
     const body = new URLSearchParams(), answer = f.getAttribute('action').includes('/answer');
+    if (!answer && askedToday() >= ASK_OURS) { askLater(nextDay(), 'на сегодня хватит, отправлено ' + askedToday() + ' из ' + ASK_LIMIT + ' заявок, остальные оставлены вам'); return null; }
+    const hold = () => store.set('friendNext', Date.now() + Math.ceil(Math.max(60e3 / settings.invitePace, answer ? 0 : ASK_GAP)));
+    hold();
     for (const i of f.querySelectorAll('input[name]')) body.append(i.name, i.value);
     if (answer) body.set('accept', '1');
     let text;
@@ -3099,6 +3118,14 @@
       return null;
     }
     const ok = answer || text.includes('Заявка в друзья отправлена');
+    if (!answer) {
+      const sent = askedToday();
+      if (ok) keep('askDay', { day: mskDay(), n: sent + 1 });
+      else if (/Заявки в друзья на сегодня закончились/i.test(text)) { // дневной предел сайта: не спорим, ждём новых суток. Сутки сменились, а сайт ещё отказывает: спросим через три часа
+        askLater(sent ? nextDay() : Date.now() + 3 * 36e5, 'заявки на сегодня закончились, с полуночи по Москве отправлено ' + sent, heard(text));
+        return null;
+      }
+    }
     if (!ok) friendNo = heard(text);
     return ok;
   }
@@ -3123,7 +3150,8 @@
         }
         const every = settings.careful ? NEWS_CALM : NEWS, news = Date.now() - fresh >= every; // первыми зовём только что зарегистрировавшихся
         const walk = Date.now() - store.get('playersDone.' + user, 0) > WALK_AGAIN;
-        if (settings.invite && !news && !walk) pause = Math.min(3e5, Math.max(1000, fresh + every - Date.now()));
+        if (settings.invite && store.get('askFull.' + user, 0) > Date.now()) pause = Math.min(3e5, Math.max(1000, store.get('askFull.' + user, 0) - Date.now()));
+        else if (settings.invite && !news && !walk) pause = Math.min(3e5, Math.max(1000, fresh + every - Date.now()));
         else if (settings.invite && alive()) {
           friendsDay = ''; // кто-то мог принять нашу заявку: перечитать друзей к следующему кругу
           pause = walk ? 5000 : Math.min(3e5, every);

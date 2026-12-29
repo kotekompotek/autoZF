@@ -1113,9 +1113,10 @@ def with_items(*rows):
 
 def brisk(source):
     """Заявки в друзья раз в 4 секунды вместо 15: тест проверяет порядок, а не темп."""
-    line = "60e3 / settings.invitePace"
-    assert source.count(line) == 1
-    return source.replace(line, "16e3 / settings.invitePace")
+    for line, fast in (("60e3 / settings.invitePace", "16e3 / settings.invitePace"), ("ASK_GAP = 8 * 36e5", "ASK_GAP = 2e3")):  # fmt: skip
+        assert source.count(line) == 1
+        source = source.replace(line, fast)
+    return source
 
 
 def trader(**extra):
@@ -3277,6 +3278,40 @@ def test_story_sows_for_a_building_before_the_dish_for_sale(web, goal):
     assert sown.count("REED") == 2 if goal == "story" else sown.count("REED") <= 2
 
 
+@pytest.mark.parametrize(
+    ("coins", "asked", "sown"),
+    [
+        (
+            90_000,
+            False,
+            (5, 0, 5),
+        ),  # монеты ещё нужны: половина поля постройке, остальное поварам на продажу
+        (900_000, False, (10, 0, 0)),  # монет с запасом: всё поле постройке
+        (900_000, True, (7, 3, 0)),  # урожай для открытого задания не вытесняем
+    ],
+)
+def test_rich_story_gives_the_whole_field_to_buildings(web, coins, asked, sown):
+    """29.12.2026 при 800 тысячах монет половина поля кормила поваров, а Школа ждала урожая ещё трое суток."""
+    reed = {"id": "REED", "type": "seed", "name": "Бамбук", "buyCoins": 10, "xp": 0, "level": 1,
+            "harvestTime": 57600, "storageItem": "@S_REED", "objAnim": ["ground"]}  # fmt: skip
+    poppy = reed | {"id": "POPPY", "name": "Мак", "harvestTime": 3600, "storageItem": "@S_POPPY"}
+    rows = [*kitchen(), reed, poppy, thing("S_REED"), thing("S_POPPY"), building(HOUSE, needs(S_REED=40)),
+            quest_of("Q_1", ("pick", "S_POPPY", 3))]  # fmt: skip
+    browser = web(with_items(*rows))
+    site = browser.site
+    site.objects = [site.obj(n, "GROUND", 4 * n, 0) for n in range(1, 11)]
+    site.objects += [site.obj(60, "COOK", 60, 60), site.obj(61, HOUSE, 70, 70, level=0)]
+    site.storage, site.coins, site.prices = {}, coins, {"S_1": 22}
+    site.missions = [OPEN] if asked else []
+    page = browser.open(**{"autozf.settings": {"goal": "story", "plots": False}} | QUIET)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    got = [
+        e["itemId"] for e in site.did("buy") if e["objId"] <= 10
+    ]  # без грядок, что бот добавил сам
+    assert (got.count("REED"), got.count("POPPY"), got.count("P_1")) == sown
+
+
 @pytest.mark.parametrize(("goal", "count"), [("story", 3), ("none", 0)])
 def test_story_puts_the_cheapest_decorations_a_quest_asks_for(web, goal, count):
     rows = [{"id": f"D_{n}", "type": "decoration", "name": f"D_{n}", "objAnim": ["small"], "level": 1,
@@ -4445,14 +4480,14 @@ def test_newcomer_does_not_wait_for_the_end_of_a_long_page(web):
 
 
 def test_pause_between_requests_starts_after_the_answer(web):
-    """Заявка постояла в очереди или сайт отвечал долго: следующая всё равно не раньше чем через 15 секунд."""
-    slow = """const go = window.fetch.bind(window); window.fetch = async (url, o) => { if (!String(url).endsWith('/add')) return go(url, o);
+    """Заявка постояла в очереди или сайт отвечал долго: следующая всё равно не раньше чем через 64 секунды."""
+    slow = """const go = window.fetch.bind(window); window.fetch = async (url, o) => { if (!/(add|friend)$/.test(url)) return go(url, o);
       await new Promise((f) => setTimeout(f, 3000)); const r = await go(url, o); localStorage.answered = Date.now(); return r; };"""
     page = web(slow + with_items()).open(
         "/about", **{"autozf.settings": {"careful": False, "invite": True, "accept": False}} | QUIET
     )
     launch(page)
-    page.wait_for_function("localStorage.answered && JSON.parse(localStorage['autozf.friendNext']) - localStorage.answered >= 15000")  # fmt: skip
+    page.wait_for_function("localStorage.answered && JSON.parse(localStorage['autozf.friendNext']) - localStorage.answered >= 64000")  # fmt: skip
 
 
 def test_whole_list_is_walked_once_a_day(web):
@@ -4561,9 +4596,9 @@ def test_full_storage_is_reported(web):
 
 
 @pytest.mark.parametrize("careful", [True, False])
-@pytest.mark.parametrize(("saved_pace", "gap"), [(15, 15_000), (9, 15_000), (2, 30_000)])
-def test_friend_requests_go_four_a_minute_at_most(web, careful, saved_pace, gap):
-    """Прежние 9 и 15 в минуту сами становятся четырьмя, меньшее число остаётся."""
+@pytest.mark.parametrize(("saved_pace", "gap"), [(15, 64_000), (4, 64_000)])
+def test_day_of_requests_is_spread_over_eight_hours(web, careful, saved_pace, gap):
+    """450 заявок за 8 часов: не чаще одной в 64 секунды, какое бы число ни стояло в настройках."""
     browser = web()
     stored = {"careful": careful, "invite": True, "accept": False, "invitePace": saved_pace}
     page = browser.open("/about", **{"autozf.settings": stored} | QUIET)
@@ -4573,6 +4608,83 @@ def test_friend_requests_go_four_a_minute_at_most(web, careful, saved_pace, gap)
         " && JSON.parse(localStorage['autozf.friendNext']) - Date.now()"
     ).json_value()
     assert gap - 3000 < left <= gap
+
+
+def today():
+    return time.strftime("%Y-%m-%d", time.gmtime(time.time() + 3 * 3600))  # сутки по Москве
+
+
+ENOUGH = "Заявки в друзья на сегодня закончились. Попробуйте завтра."
+
+
+@pytest.mark.parametrize(("sent", "wait"), [(7, None), (0, 3 * HOUR)])
+def test_daily_limit_of_requests_is_waited_out(web, sent, wait):
+    """29.12.2026 после такого ответа рассылка выключалась насовсем. Теперь ждём новых суток с одного отказа."""
+    browser = web(brisk(with_items()))
+    site = browser.site
+    site.refuse, site.newcomers = ENOUGH, [71, 72, 73, 74]
+    stored = {"autozf.settings": {"careful": False, "invite": True, "accept": False}, "autozf.asked.1.103.777": ["31"],
+              "autozf.askDay.1.103.777": {"day": today(), "n": sent}}  # fmt: skip
+    page = browser.open("/about", **stored | QUIET)
+    launch(page)
+    wait_state(
+        page,
+        f"s.log.some((l) => l.text.includes('с полуночи по Москве отправлено {sent}. Продолжу сам'))",
+    )
+    page.wait_for_timeout(6000)
+    assert len(site.posts) == 1 and saved(page, "settings")["invite"] is True
+    assert "71" not in saved(page, "asked.1.103.777") and saved(page, "halt") is None
+    left = saved(page, "askFull.1.103.777") - page.evaluate("Date.now()")
+    midnight = (24 - (time.time() / 3600 + 3) % 24) * HOUR + 600_000
+    assert abs(left - (wait or midnight)) < 60_000
+    # сутки прошли: тот же игрок получает заявку, включать ничего не надо
+    site.refuse = False
+    page.evaluate("localStorage['autozf.askFull.1.103.777'] = '1'")
+    page.reload()  # работа продолжается сама
+    for _ in range(100):
+        page.wait_for_timeout(200)
+        if len(site.posts) > 1:
+            break
+    assert site.posts[1][1]["id"][0] == site.posts[0][1]["id"][0]
+
+
+@pytest.mark.parametrize(("day", "goes"), [("today", 2), ("2026-12-01", 4)])
+def test_tenth_of_the_daily_requests_is_left_for_the_player(web, day, goes):
+    """Сайт принимает 500 в сутки: на 450-й останавливаемся сами. Вчерашний счёт не мешает."""
+    browser = web(brisk(with_items()))
+    site = browser.site
+    site.newcomers = [71, 72, 73, 74]
+    stored = {"autozf.settings": {"careful": False, "invite": True, "accept": False}, "autozf.asked.1.103.777": ["31"],
+              "autozf.askDay.1.103.777": {"day": today() if day == "today" else day, "n": 448}}  # fmt: skip
+    page = browser.open("/about", **stored | QUIET)
+    launch(page)
+    if goes == 2:
+        wait_state(
+            page,
+            "s.log.some((l) => l.text.includes('отправлено 450 из 500 заявок, остальные оставлены вам'))",
+        )
+        page.wait_for_timeout(6000)
+        assert len(site.posts) == 2 and saved(page, "askFull.1.103.777") > time.time() * 1000
+    else:
+        for _ in range(150):
+            page.wait_for_timeout(200)
+            if len(site.posts) >= goes:
+                break
+        assert len(site.posts) >= goes and saved(page, "askDay.1.103.777")["n"] <= len(site.posts)
+
+
+def test_incoming_requests_are_accepted_when_ours_are_over(web):
+    browser = web(brisk(with_items()))
+    stored = {
+        "autozf.settings": {"careful": False, "invite": True},
+        "autozf.askFull.1.103.777": 9e12,
+    }
+    page = browser.open("/about", **stored | QUIET)
+    launch(page)
+    wait_state(page, "s.log.some((l) => l.text.includes('одобрено входящих'))")
+    page.wait_for_timeout(3000)
+    assert {path.rsplit("/", 1)[1] for path, _ in browser.site.posts} == {"answer"}
+    assert browser.site.lists == []
 
 
 def test_slows_down_when_the_site_asks(web):
@@ -5361,7 +5473,7 @@ def test_careful_friends_wait_for_the_end_of_the_round(web):
     watch(page, 170)
     launch(page)
     page.wait_for_function(
-        "JSON.parse(localStorage.getItem('spans') || '[]').some((x) => x[2].endsWith('/add'))",
+        r"JSON.parse(localStorage.getItem('spans') || '[]').some((x) => /\/(add|friend)$/.test(x[2]))",
         timeout=40_000,
     )
     list1 = spans(page)
