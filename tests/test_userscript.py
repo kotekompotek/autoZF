@@ -171,7 +171,8 @@ def wait_state(page, condition):
     try:
         page.wait_for_function(
             f"(() => {{ const s = JSON.parse(localStorage.getItem('autozf.state') || '{{}}');"
-            f" return {condition}; }})()"
+            f" return {condition}; }})()",
+            timeout=60_000,  # закрытая вкладка изредка держит замок ещё полминуты, новая его ждёт (видно по записи 30.12.2026)
         )
     except Error as error:
         try:
@@ -1113,10 +1114,9 @@ def with_items(*rows):
 
 def brisk(source):
     """Заявки в друзья раз в 4 секунды вместо 15: тест проверяет порядок, а не темп."""
-    for line, fast in (("60e3 / settings.invitePace", "16e3 / settings.invitePace"), ("ASK_GAP = 8 * 36e5", "ASK_GAP = 2e3")):  # fmt: skip
-        assert source.count(line) == 1
-        source = source.replace(line, fast)
-    return source
+    line = "60e3 / settings.invitePace"
+    assert source.count(line) == 1
+    return source.replace(line, "16e3 / settings.invitePace")
 
 
 def trader(**extra):
@@ -4480,14 +4480,14 @@ def test_newcomer_does_not_wait_for_the_end_of_a_long_page(web):
 
 
 def test_pause_between_requests_starts_after_the_answer(web):
-    """Заявка постояла в очереди или сайт отвечал долго: следующая всё равно не раньше чем через 64 секунды."""
+    """Заявка постояла в очереди или сайт отвечал долго: следующая всё равно не раньше чем через 15 секунд."""
     slow = """const go = window.fetch.bind(window); window.fetch = async (url, o) => { if (!/(add|friend)$/.test(url)) return go(url, o);
       await new Promise((f) => setTimeout(f, 3000)); const r = await go(url, o); localStorage.answered = Date.now(); return r; };"""
     page = web(slow + with_items()).open(
         "/about", **{"autozf.settings": {"careful": False, "invite": True, "accept": False}} | QUIET
     )
     launch(page)
-    page.wait_for_function("localStorage.answered && JSON.parse(localStorage['autozf.friendNext']) - localStorage.answered >= 64000")  # fmt: skip
+    page.wait_for_function("localStorage.answered && JSON.parse(localStorage['autozf.friendNext']) - localStorage.answered >= 15000")  # fmt: skip
 
 
 def test_whole_list_is_walked_once_a_day(web):
@@ -4596,9 +4596,9 @@ def test_full_storage_is_reported(web):
 
 
 @pytest.mark.parametrize("careful", [True, False])
-@pytest.mark.parametrize(("saved_pace", "gap"), [(15, 64_000), (4, 64_000)])
-def test_day_of_requests_is_spread_over_eight_hours(web, careful, saved_pace, gap):
-    """450 заявок за 8 часов: не чаще одной в 64 секунды, какое бы число ни стояло в настройках."""
+@pytest.mark.parametrize(("saved_pace", "gap"), [(15, 15_000), (9, 15_000), (2, 30_000)])
+def test_friend_requests_go_four_a_minute_at_most(web, careful, saved_pace, gap):
+    """Прежние 9 и 15 в минуту сами становятся четырьмя, меньшее число остаётся."""
     browser = web()
     stored = {"careful": careful, "invite": True, "accept": False, "invitePace": saved_pace}
     page = browser.open("/about", **{"autozf.settings": stored} | QUIET)
@@ -4648,29 +4648,21 @@ def test_daily_limit_of_requests_is_waited_out(web, sent, wait):
     assert site.posts[1][1]["id"][0] == site.posts[0][1]["id"][0]
 
 
-@pytest.mark.parametrize(("day", "goes"), [("today", 2), ("2026-12-01", 4)])
-def test_tenth_of_the_daily_requests_is_left_for_the_player(web, day, goes):
-    """Сайт принимает 500 в сутки: на 450-й останавливаемся сами. Вчерашний счёт не мешает."""
+def test_five_hundred_requests_are_not_our_limit(web):
+    """Предел 500 в день действует в игре. Через сайт зовём дальше и сами счёт не обрываем."""
     browser = web(brisk(with_items()))
     site = browser.site
-    site.newcomers = [71, 72, 73, 74]
+    site.newcomers = [71, 72, 73]
     stored = {"autozf.settings": {"careful": False, "invite": True, "accept": False}, "autozf.asked.1.103.777": ["31"],
-              "autozf.askDay.1.103.777": {"day": today() if day == "today" else day, "n": 448}}  # fmt: skip
+              "autozf.askDay.1.103.777": {"day": today(), "n": 499}}  # fmt: skip
     page = browser.open("/about", **stored | QUIET)
     launch(page)
-    if goes == 2:
-        wait_state(
-            page,
-            "s.log.some((l) => l.text.includes('отправлено 450 из 500 заявок, остальные оставлены вам'))",
-        )
-        page.wait_for_timeout(6000)
-        assert len(site.posts) == 2 and saved(page, "askFull.1.103.777") > time.time() * 1000
-    else:
-        for _ in range(150):
-            page.wait_for_timeout(200)
-            if len(site.posts) >= goes:
-                break
-        assert len(site.posts) >= goes and saved(page, "askDay.1.103.777")["n"] <= len(site.posts)
+    page.wait_for_function(
+        "(JSON.parse(localStorage['autozf.askDay.1.103.777']) || {}).n >= 502", timeout=40_000
+    )
+    assert {path for path, _ in site.posts} == {"/profile/friends/add"}
+    assert not any('"friend"' in str(e) for e in site.did("outgoing"))  # игрой заявки не шлём
+    assert saved(page, "askFull.1.103.777") is None
 
 
 def test_incoming_requests_are_accepted_when_ours_are_over(web):
