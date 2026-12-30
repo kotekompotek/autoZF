@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.40.1
+// @version      1.41.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.40.1';
+  const VERSION = '1.41.0';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -98,7 +98,7 @@
       ['friendTrades', 'Меняться с Торговцами друзей', 'По пути, когда друг отдаёт нужное вашим заданиям и постройкам, а всё, что он просит, лишнее. Отменить обмен нельзя.', false, { danger: true }],
       ['collections', 'Менять коллекцию, когда этого просит задание', 'Только для открытого задания и ровно столько, сколько ему не хватает. Хэллоуин, Изумрудную, палача и Временную не меняет никогда.', true],
       ['allSets', 'Менять любые собранные коллекции', 'Полный обмен: бот сам решает, что и когда менять на награду, предмет или в торговле. Вернуть отданное нельзя. Хэллоуин, Изумрудную, палача и Временную не трогает и здесь.', false, { danger: true }],
-      ['wishlist', 'Заполнять список желаний', 'Тем, что нужно заданиям и постройкам.', true],
+      ['wishlist', 'Заполнять список желаний', 'Тем, чего не хватает заданиям и постройкам. Если вещей больше, чем мест, раз в 6 часов они сменяют друг друга. То, что нужно и что поставили вы сами, не трогает.', true],
     ]],
     ['Подарки', [
       ['takeGifts', 'Принимать подарки', '', true],
@@ -3810,33 +3810,60 @@ const walk = guests().walk; // у кого не было мест или лим�
     const owe = (g.came || []).filter((u) => !answered.includes(u)).length;
     say('ответный стук: зашёл к ' + todo.length + ', сервер принял подарков ' + accepted + ' из ' + gifts + (owe ? '; ждут ответа: ' + owe + whyWait((g.came || []).filter((u) => !answered.includes(u))) : ''));
   }
-  async function wishlist() { // пустые слоты желаний: бесплатные подарки, которые задания просят принять (plan_wishlist)
+  // Желания. Друзья дарят и редкие детали, но по одной и не каждый день, поэтому просим всё нужное по очереди (docs/client.md, «Очередь желаний»).
+  const WISH_TURN = 6 * 36e5; // сколько желание стоит, если за местом есть очередь
+  function wishQueue(free, lack, parts, hard) { // Map: вещь → 0 нужна открытому заданию, 1 ждёт постройка, 2 можем сделать сами. Внутри по порядку: сначала главная ветка сюжета
+    const st = stock(), from = waysNow(), never = stuckMissions(), out = new Map();
+    const self = (i) => from.has(i) && from.get(i).kind !== 'set'; // коллекция приходит случайно: подарок всё равно нужен
+    const add = (i, rank) => { if (!free.has(i) && wishable(i) && !(out.get(i) <= rank)) out.set(i, rank); };
+    for (const q of activeMissions().filter((x) => !never.has(bare(x.item))).sort((a, b) => plotRank(a) - plotRank(b))) for (const t of needs().missions[bare(q.item)].tasks) {
+      const d = (q.tasks || {})[t.id] || {}, ids = (t.item || []).map(bare);
+      if (d.finished || !ids.length) continue;
+      if (t.type === 'applyGift') { const i = ids.find((x) => wishable(x) && !free.has(x)); if (i && !ids.some((x) => free.has(x))) add(i, 0); } // засчитывается только подарок
+      if (t.type === 'addStorageItems') add(ids[0], self(ids[0]) ? 2 : 0);
+      if (t.type === 'upgradeBuilding') { // всё до уровня, который просит задание, а не только до следующего
+        const level = Math.max(0, ...G.filter((o) => bare(o.item) === ids[0]).map((o) => o.level || 0)), need = inputsOf(((IT[ids[0]] || {}).upgrades || []).slice(level, t.level || 1).flatMap((u) => u.materials || []));
+        for (const [i, n] of Object.entries(need)) if ((st[i] || 0) < n) add(i, self(i) ? 2 : 0);
+      }
+    }
+    for (const [i] of Object.entries(lack).sort((x, y) => x[1] - y[1])) if (parts.has(i)) add(i, hard[i] ? 1 : 2);
+    return out;
+  }
+  const wishable = (i) => (IT[i] || {}).gift || (IT[i] || {}).type === 'collectionItem';
+  async function wishlist() {
     const free = new Set(((IT.FREE_GIFTS || {}).freeGifts || []).filter((g) => !g.startDate && !g.endDate && !g.limit && !g.mission).map((g) => bare(g.item)));
     const have = (S.wishlist || []).map((w) => (w ? bare(w) : null)), want = [], lack = missingParts();
     for (const q of S.allMissions || []) if (!q.finished && !q.disabled) for (const t of (IT[bare(q.item)] || {}).tasks || []) if (t.type === 'applyGift' && !((q.tasks || {})[t.id] || {}).finished) want.push(...(t.item || []).map(bare));
     want.push(...(story() ? Object.keys(lack) : Object.entries(lack).sort((a, b) => b[1] - a[1]).map(([i]) => i))); // по сюжету: в порядке строек
-    // один слот под редкую деталь, которой не хватает меньше всего: друг может подарить её со своего склада
     const hard = story() ? storyPlan().hard : {};
     const parts = new Set([...Object.keys(hard).map((i) => ({ item: i })), ...G.flatMap((o) => ((IT[bare(o.item)] || {}).upgrades || []).flatMap((u) => u.materials || []))].map((m) => bare(m.item)).filter((i) => (IT[i] || {}).type === 'storage' && IT[i].gift && !free.has(i)));
-    const rare = Object.entries(lack).filter(([i]) => parts.has(i)).sort((a, b) => !!hard[b[0]] - !!hard[a[0]] || a[1] - b[1]).slice(0, 1).map(([i]) => i);
-    const wishable = (i) => (IT[i] || {}).gift || (IT[i] || {}).type === 'collectionItem';
+    const queue = wishQueue(free, lack, parts, hard), gratis = [...new Set(want)].filter((x) => free.has(x));
+    for (const i of queue.keys()) want.push(i);
     const gifts = (q) => ((IT[q] || {}).tasks || []).filter((t) => t.type === 'applyGift').map((t) => (t.item || []).map(bare).filter((i) => wishable(i) && !free.has(i))).filter((x) => x.length);
     for (const q of Object.keys(needs().missions)) if (PLOT.includes(bare(needs().missions[q].chapter || ''))) for (const list of gifts(q)) for (const i of list) parts.add(i); // эти слоты потом можно занять другим
     const never = stuckMissions(); // то, что просили для задания, которое не закрыть, тоже уступает место
     for (const q of activeMissions()) if (never.has(bare(q.item))) for (const t of needs().missions[bare(q.item)].tasks) if (t.type === 'cook') for (const g of (needs().recipe[bare((t.item || [])[0])] || {}).ingridients || []) parts.add(bare(g.item));
-    const asked = goal() === 'story' ? want.filter((i) => !free.has(i) && wishable(i) && !rare.includes(i)).slice(0, 1) : []; // «Прими 100 чеснока»: друг может подарить его только со своего склада
-    const best = [...[...new Set(want)].filter((x) => free.has(x)).slice(0, have.length - rare.length - asked.length), ...asked, ...rare], todo = best.filter((x) => !have.includes(x));
     const mine = new Set(store.get('wishes.' + user, [])); // что ставили сами: постройку уже могли достроить или отложить, а желание держало бы место вечно
+    const at = store.get('wishAt.' + user, {}), t0 = Date.now(), fresh = (x) => t0 - (at[x] || 0) < WISH_TURN, turn = (x) => (at[x] || 0) + (queue.get(x) || 0) * 2 * WISH_TURN;
+    // Желание стоит свой срок, потом место получает тот, кого не просили дольше всех. Нужное игроку, то есть поставленное не нами, остаётся.
+    const pick = (list, n) => { const stay = list.filter((x) => have.includes(x) && (!mine.has(x) || fresh(x))).slice(0, n); return [...stay, ...list.filter((x) => !stay.includes(x)).sort((a, b) => turn(a) - turn(b)).slice(0, n - stay.length)]; };
+    const rare = [...queue.keys()], some = Math.min(gratis.length, Math.max(1, have.length - rare.length)); // бесплатные подарки идут сотнями: им хватает одного места, остальные редкому
+    const best = [...pick(gratis, some), ...pick(rare, have.length - some)], todo = best.filter((x) => !have.includes(x));
     const slots = have.map((w, i) => [w, i]).filter(([w]) => !w || ((free.has(w) || parts.has(w) || mine.has(w)) && !best.includes(w))).sort((a, b) => !!a[0] - !!b[0]).map(([, i]) => i);
     // «Сюжет»: места заняты тем, чего не просят ни стройки, ни задания, а подаркам для них встать некуда. Уступает столько мест, сколько нужно.
     const need = todo.filter((x) => free.has(x)).length;
     if (goal() === 'story') slots.push(...have.map((w, i) => [w, i]).filter(([w, i]) => w && !want.includes(w) && !slots.includes(i)).slice(0, Math.max(0, need - slots.length)).map(([, i]) => i));
     const ev = todo.slice(0, slots.length).map((itemId, k) => ({ type: 'wishlist', action: 'add', itemId, index: slots[k] }));
+    const again = best.filter((x) => have.includes(x) && mine.has(x) && !fresh(x)); // срок вышел, но очередь снова его
+    if (!ev.length && !again.length) return 0;
+    const old = ev.map((e) => have[e.index]).filter(Boolean);
+    if (ev.length) await act(ev);
+    for (const x of [...again, ...ev.map((e) => e.itemId)]) at[x] = t0;
+    keep('wishAt', Object.fromEntries(Object.entries(at).filter(([, x]) => t0 - x < 14 * 864e5)));
     if (!ev.length) return 0;
-    await act(ev);
     keep('wishes', [...new Set([...have.filter((w) => mine.has(w)), ...ev.map((e) => e.itemId)])]);
     await restart();
-    say('в желания: ' + ev.map((e) => nm(e.itemId)).join(', '));
+    say('в желания: ' + ev.map((e) => nm(e.itemId)).join(', ') + (old.length ? ' (вместо: ' + old.map(nm).join(', ') + ')' : ''));
     return ev.length;
   }
   // До пяти лучших мест на ферме по ожидаемой добыче: шансы из справочника сайта, поправленные своими копками.

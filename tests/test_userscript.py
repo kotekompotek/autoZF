@@ -3674,11 +3674,78 @@ def test_story_cooks_from_stock_what_can_not_be_grown(web, hands, cooked):
     assert len([e for e in site.did("cook") if e["itemId"] == "RECIPE_9"]) == cooked
 
 
-@pytest.mark.parametrize(("goal", "asks"), [("story", True), ("none", False)])
-def test_story_wishes_for_a_quest_gift_that_is_never_free(web, goal, asks):
+@pytest.mark.parametrize("goal", ["story", "none"])
+def test_wishes_for_a_quest_gift_that_is_never_free(web, goal):
     more, quest = doing(("applyGift", "GARLIC", 100))
     site, _ = play_goal(web, goal, thing("GARLIC", gift=True), quest, **more)
-    assert ("GARLIC" in [e["itemId"] for e in site.did("add")]) == asks
+    assert "GARLIC" in [e["itemId"] for e in site.did("add")]
+
+
+def wishes(web, slots, *, ours=(), hours=None, storage=None, free=0, goal="story"):
+    """Задание просит дом 3-го уровня. Возвращает, что бот поставил в желания, и его записи."""
+    parts = [thing(x, gift=True) for x in ("PIPE", "BOLT", "NUT", "WOOD", "TILE", "OLD")]
+    more, quest = doing(("upgradeBuilding", HOUSE, 1, {"level": 3}))
+    first = needs(TILE=1, **({PEACE: free} if free else {}))
+    house = building(HOUSE, first, needs(PIPE=20, BOLT=15), needs(NUT=15, WOOD=15))
+    browser = web(with_items(*parts, house, quest))
+    site, now = browser.site, time.time() * 1000
+    site.objects.append(site.obj(60, HOUSE, 60, 60, level=0))
+    site.storage |= {"TILE": 1} | (storage or {})
+    site.missions, site.extra = more["missions"], {"wishlist": slots}
+    page = browser.open(**{
+        "autozf.settings": {"goal": goal}, "autozf.guests.1.103.777": busy_day(),
+        "autozf.wishes.1.103.777": list(ours),
+        "autozf.wishAt.1.103.777": {k: now - h * 36e5 for k, h in (hours or {}).items()},
+    })  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt && !s.problem")
+    asked = [(e["itemId"], e["index"]) for e in site.did("add") if e["type"] == "wishlist"]
+    return asked, saved(page, "wishAt.1.103.777") or {}, page
+
+
+@pytest.mark.parametrize("goal", ["story", "none"])
+def test_wishes_cover_every_level_the_quest_asks_for(web, goal):
+    """30.12.2026: Школе до 3-го уровня нужны болты, трубы, гайки и фанера, а бот просил по одной вещи."""
+    asked, at, _ = wishes(web, [None] * 4, goal=goal)
+    assert asked == [("PIPE", 0), ("BOLT", 1), ("NUT", 2), ("WOOD", 3)]  # TILE уже есть
+    assert set(at) == {"PIPE", "BOLT", "NUT", "WOOD"}
+
+
+def test_wishes_do_not_ask_for_what_is_in_stock(web):
+    asked, _, _ = wishes(web, [None] * 4, storage={"PIPE": 20, "NUT": 14})
+    assert [x for x, _ in asked] == ["BOLT", "NUT", "WOOD"]
+
+
+@pytest.mark.parametrize(
+    ("ours", "hours", "expected"),
+    [
+        # срок вышел у обеих: место получают те, кого ещё не просили
+        (["PIPE", "BOLT"], {"PIPE": 7, "BOLT": 7}, [("NUT", 0), ("WOOD", 1)]),
+        (["PIPE", "BOLT"], {"PIPE": 7, "BOLT": 5}, [("NUT", 0)]),  # одна ещё стоит свой срок
+        (["PIPE", "BOLT"], {"PIPE": 1, "BOLT": 1}, []),
+        (["BOLT"], {"BOLT": 7}, [("NUT", 1)]),  # трубу поставил игрок: её не трогаем
+        # всех уже просили: дольше всех ждёт фанера, потом гайки
+        (["PIPE", "BOLT"], {"PIPE": 7, "BOLT": 8, "NUT": 20, "WOOD": 30}, [("WOOD", 0), ("NUT", 1)]),
+    ],
+)  # fmt: skip
+def test_wishes_take_turns(web, ours, hours, expected):
+    asked, _, page = wishes(web, ["@PIPE", "@BOLT"], ours=ours, hours=hours)
+    assert asked == expected
+    assert any("(вместо: " in line for line in log_of(page)) == bool(expected)
+
+
+def test_wish_that_stays_after_its_turn_starts_a_new_term(web):
+    """Иначе вещь с самым старым сроком держала бы место вечно."""
+    stock = {"NUT": 15, "WOOD": 15}
+    asked, at, _ = wishes(web, ["@PIPE", "@BOLT"], ours=["PIPE", "BOLT"], hours={"PIPE": 7, "BOLT": 9}, storage=stock)  # fmt: skip
+    assert asked == []
+    assert all(time.time() * 1000 - at[x] < 5 * 60e3 for x in ("PIPE", "BOLT")), at
+
+
+def test_free_gifts_get_one_wish_and_rare_parts_the_rest(web):
+    """Бесплатных подарков приходят сотни в день, им хватает одного места."""
+    asked, _, _ = wishes(web, [None] * 4, free=500)
+    assert [x for x, _ in asked] == [PEACE, "PIPE", "BOLT", "NUT"]
 
 
 @pytest.mark.parametrize(("goal", "bought"), [("story", 1), ("none", 0)])
