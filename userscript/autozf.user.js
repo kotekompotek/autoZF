@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.40.0
+// @version      1.40.1
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.40.0';
+  const VERSION = '1.40.1';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -3184,7 +3184,7 @@
         if (e.kind === 'halt') break;
         flops++;
         if (!(e instanceof Trouble)) remember(e, 'друзья');
-        say('друзья: ' + e.message + onWhat(e) + (flops > 1 ? ' Ошибок подряд: ' + flops + '.' : ''), true, e.more);
+        if (!e.lost || (flops === 1 && !lostAt)) say('друзья: ' + e.message + onWhat(e) + (flops > 1 ? ' Ошибок подряд: ' + flops + '.' : ''), true, e.more); // повторы одного обрыва не пишем
         pause = e.lost ? lostWait(flops) : settings.careful ? Math.min(flops, 8) * 18e5 : 3e5;
       }
       if (alive()) await nap(pause, 'friends');
@@ -4251,7 +4251,8 @@ const walk = guests().walk; // у кого не было мест или лим�
   const TRIES = { login: 12, maint: 12, server: 3 }, CALM_TRIES = { login: 3, maint: 12, net: 5, odd: 3, server: 3, bug: 3 }, CALM_WAIT = [5, 15, 30, 60];
   // Обрыв связи (ответа нет совсем) не запрет и не ошибка сайта: число попыток не ограничено, человек не нужен. Сначала пробуем скоро, потом раз в 15 минут.
   const LOST_WAIT = [1, 2, 5, 10, 15], lostWait = (n) => LOST_WAIT[Math.min(n, LOST_WAIT.length) - 1] * MINUTE;
-  let lostAt = 0, lostNow = false; // когда пропала связь; последняя беда была обрывом
+  // В журнал пишем начало и конец обрыва: 29.12.2026 за 15 часов без интернета повторы заняли у игрока почти весь журнал.
+  let lostAt = 0, lostNow = false, lostTries = 0; // когда пропала связь; последняя беда была обрывом; сколько раз с тех пор пробовали
   addEventListener('online', async () => { // интернет вернулся: конца паузы не ждём
     if (!lostNow) return;
     await nap(5000);
@@ -4262,7 +4263,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     if (shared.trouble && shared.trouble !== 'login') { shared.trouble = shared.problem = ''; publish(); } // новая попытка: прежняя ошибка уже не важна, в журнале она осталась
     if (key === null || Date.now() - connected > 12 * 60 * MINUTE) { doing('Открывает игру'); await connect(); connected = Date.now(); }
     await restart();
-    if (lostAt) { say('связь вернулась, продолжаю работу. Перерыв: ' + left(Date.now() - lostAt)); lostAt = 0; lostNow = false; wake('friends'); }
+    if (lostAt) { say('связь вернулась, продолжаю работу. Перерыв: ' + left(Date.now() - lostAt) + ', неудачных попыток: ' + lostTries); lostAt = lostTries = 0; lostNow = false; wake('friends'); }
     if (filesAt < store.get('repairs', 0)) { await loadFiles(); await restart(); }
     if (step && before && before.user === user) tally(step);
     step = ''; before = { user, xp: S.experience, coins: S.gameMoney };
@@ -4274,7 +4275,8 @@ const walk = guests().walk; // у кого не было мест или лим�
     if (kind === 'bug') { console.error('autoZF:', e); remember(e, shared.phase); shareReport(60); }
     const lost = kind === 'net' && !!e.lost, row = lost ? 'lost' : kind;
     lostNow = lost && again;
-    if (lostNow && !lostAt) lostAt = Date.now();
+    const quiet = lostNow && lostAt > 0; // этот обрыв в журнале уже есть
+    if (lostNow) { lostAt = lostAt || Date.now(); lostTries++; }
     shared.trouble = kind;
     if (kind === 'maint') store.set('repairs', Date.now());
     if (kind === 'halt') { shared.problem = e.message; return 0; } // причину halt() уже записал
@@ -4292,14 +4294,14 @@ const walk = guests().walk; // у кого не было мест или лим�
     const most = (calmly ? CALM_TRIES : TRIES)[kind] || 20, enough = again && !lost && (n >= most || all >= 20); // дальше без человека не разобраться
     const wait = Math.max(e.wait || 0, lost ? lostWait(n) : MINUTE * (kind === 'maint' ? 30 : calmly ? CALM_WAIT[Math.min(n, CALM_WAIT.length) - 1] : kind === 'login' ? 5 : Math.min(all, 15)));
     const more = kind === 'bug' ? 'Место в коде: ' + String(e.stack || '').split('\n').slice(0, 4).join(' | ').replace(/https?:\/\/\S+?(?=:\d+:\d+)/g, '').slice(0, 500) : e.more;
-    const next = onWhat(e) + (n > 1 ? ' Ошибок подряд: ' + n + '.' : '') + (enough ? '' : again ? ' Следующая попытка через ' + Math.round(wait / MINUTE) + ' мин.' + (lost ? ' Когда связь вернётся, работа продолжится сама.' : '') : '');
+    const next = onWhat(e) + (n > 1 ? ' Ошибок подряд: ' + n + '.' : '') + (enough ? '' : again ? ' Следующая попытка через ' + Math.round(wait / MINUTE) + ' мин.' + (lost ? ' Дальше пробую сам, всё реже, до раза в 15 минут. Когда связь вернётся, работа продолжится сама.' : '') : '');
     if (kind === 'login') {
       shared.problem = 'Вы не вошли на сайт. Войдите' + (again ? ', и autoZF продолжит сам.' : ' и повторите.');
       if (enough) halt('Вход на сайт не выполнен, попыток подряд: ' + n + '. Войдите сами и запустите autoZF снова.', 'login', undefined, e); else say('вход на сайт не выполнен.' + next, true, more);
       return wait;
     }
     shared.problem = kind === 'bug' ? 'Внутренняя ошибка autoZF: ' + e.message : e.message;
-    if (enough) halt(shared.problem + ' Ошибок подряд: ' + n + '.', kind, undefined, { where: e.where, more }); else say(shared.problem + (again && !calmly && !lost ? ' Попробую снова.' : '') + next, true, more);
+    if (enough) halt(shared.problem + ' Ошибок подряд: ' + n + '.', kind, undefined, { where: e.where, more }); else if (quiet) publish(); else say(shared.problem + (again && !calmly && !lost ? ' Попробую снова.' : '') + next, true, more);
     return wait;
   }
   let toldCare = '';

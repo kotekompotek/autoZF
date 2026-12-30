@@ -609,20 +609,67 @@ def test_lost_link_never_stops_the_bot_and_work_goes_on_by_itself(web):
     page.context.set_offline(True)
     page.route("**/*", lambda route: route.abort("internetdisconnected"))
     launch(page)
-    waits = [1, 2, 5, 10, 15, 15, 15]
+    waits, tried = [1, 2, 5, 10, 15, 15, 15], 0
     for n, wait in enumerate(waits, 1):
-        wait_state(page, f"s.nextAt && s.log.filter((x) => x.bad).length === {n}")
-        left = (state(page)["nextAt"] - page.evaluate("Date.now()")) / 60e3
+        wait_state(page, f"s.nextAt > {tried} && s.trouble")
+        tried = state(page)["nextAt"]
+        left = (tried - page.evaluate("Date.now()")) / 60e3
         assert wait - 0.2 < left <= wait
+        assert (
+            "Сайт игры не отвечает" in state(page)["problem"]
+        )  # на панели причина видна всё время
         if n < len(waits):
             page.get_by_role("button", name="Продолжить сейчас").click()
     assert saved(page, "halt") is None and saved(page, "on") is True
     assert "работа продолжится сама" in log_of(page)[-1]
+    told = [line for line in log_of(page) if "не отвечает" in line]
+    assert len(told) == 1 and len(saved(page, "faults")) == 1, told  # семь попыток, запись одна
     page.unroute("**/*")
     page.context.set_offline(False)  # кнопку не нажимаем: бот замечает сам
     wait_state(page, "s.cycles === 1 && s.nextAt")
-    assert any("связь вернулась, продолжаю работу" in line for line in log_of(page))
+    back = [line for line in log_of(page) if "связь вернулась, продолжаю работу" in line]
+    assert len(back) == 1 and "неудачных попыток: 7" in back[0], back
     assert state(page)["problem"] == ""
+
+
+def test_second_outage_is_written_again(web):
+    """Связь вернулась и пропала снова: это новый обрыв, у него своя запись и свой счёт."""
+    browser = web()
+    page = browser.open("/about", **QUIET)
+    for cycle in (0, 1):
+        page.route("**/zombiesp/go", lambda route: route.abort("connectionreset"))
+        if cycle:  # следующий круг раньше срока: так вкладки просят друг друга
+            page.evaluate("new BroadcastChannel('autozf').postMessage({ resume: true })")
+        else:
+            launch(page)
+        wait_state(page, "s.nextAt && s.trouble === 'net'")
+        page.unroute("**/zombiesp/go")
+        page.get_by_role("button", name="Продолжить сейчас").click()
+        wait_state(page, f"s.cycles === {cycle + 1} && s.nextAt && !s.trouble")
+    log = log_of(page)
+    assert sum("не отвечает" in line for line in log) == 2
+    assert [line.split("попыток: ")[1] for line in log if "связь вернулась" in line] == ["1", "1"]
+
+
+def test_friends_do_not_repeat_the_same_outage(web):
+    """Рассылка пробует снова и снова, но один обрыв — одна запись."""
+    source = brisk(with_items())
+    assert source.count("LOST_WAIT = [1, 2, 5, 10, 15]") == 1
+    browser = web(source.replace("LOST_WAIT = [1, 2, 5, 10, 15]", "LOST_WAIT = [0.02]"))
+    stored = {"autozf.settings": {"careful": False, "invite": True}}
+    page, cut = browser.open("/about", **stored | QUIET), []
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    page.route(
+        "**/profile?tab=friends", lambda route: (cut.append(1), route.abort("connectionreset"))
+    )
+    page.route("**/players*", lambda route: (cut.append(1), route.abort("connectionreset")))
+    for _ in range(150):
+        page.wait_for_timeout(200)
+        if len(cut) >= 4:
+            break
+    assert len(cut) >= 4, "повторов не было: проверка пустая"
+    assert sum("друзья: Сайт игры не отвечает" in line for line in log_of(page)) == 1
 
 
 def test_link_lost_in_the_middle_of_the_round_repeats_nothing(web):
