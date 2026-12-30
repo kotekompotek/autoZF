@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.41.0
+// @version      1.42.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.41.0';
+  const VERSION = '1.42.0';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -97,6 +97,7 @@
       ['tradesAuto', 'Соглашаться на них без вас', 'Только когда всё, что просят взамен, лишнее. Отменить обмен нельзя.', false, { danger: true }],
       ['friendTrades', 'Меняться с Торговцами друзей', 'По пути, когда друг отдаёт нужное вашим заданиям и постройкам, а всё, что он просит, лишнее. Отменить обмен нельзя.', false, { danger: true }],
       ['collections', 'Менять коллекцию, когда этого просит задание', 'Только для открытого задания и ровно столько, сколько ему не хватает. Хэллоуин, Изумрудную, палача и Временную не меняет никогда.', true],
+      ['partSets', 'Менять коллекции ради нужных деталей', 'Только собранные наборы, чья награда нужна открытому заданию или постройке, и не больше, чем нужно. Наборы, которые попросит сюжет, остаются. Вернуть отданное нельзя. Хэллоуин, Изумрудную, палача и Временную не трогает.', false, { danger: true }],
       ['allSets', 'Менять любые собранные коллекции', 'Полный обмен: бот сам решает, что и когда менять на награду, предмет или в торговле. Вернуть отданное нельзя. Хэллоуин, Изумрудную, палача и Временную не трогает и здесь.', false, { danger: true }],
       ['wishlist', 'Заполнять список желаний', 'Тем, чего не хватает заданиям и постройкам. Если вещей больше, чем мест, раз в 6 часов они сменяют друг друга. То, что нужно и что поставили вы сами, не трогает.', true],
     ]],
@@ -453,8 +454,9 @@
   let setMemo = { of: null };
   const setOf = (id) => { if (setMemo.of !== items) setMemo = { of: items, map: new Map((items || []).filter((i) => i.type === 'collection').flatMap((i) => [[i.id, i.id], ...(i.items || []).map((x) => [bare(x), i.id])])) }; return setMemo.map.get(bare(id || '')); }; // коллекция, к которой относится вещь
   const freeSet = (id) => on('allSets') && !SACRED.has(setOf(id)); // можно ли отдать её не ради задания
+  const partSet = (id) => (on('partSets') || on('allSets')) && !SACRED.has(setOf(id)); // можно ли менять её на награду, нужную заданию или постройке
   function takesSet(e) { // действие отдаёт коллекцию, которую отдавать нельзя
-    if (e.action === 'collect') return SACRED.has(e.itemId) || !on('allSets') && !(on('collections') && openTasks('collect').some((t) => t.items.includes(e.itemId) && e.count <= t.left));
+    if (e.action === 'collect') return SACRED.has(e.itemId) || !on('allSets') && !(on('collections') && openTasks('collect').some((t) => t.items.includes(e.itemId) && e.count <= t.left)) && !(on('partSets') && e.count <= (collectionPlan()[e.itemId] || 0));
     const own = scene.get(e.objId) || {}, it = IT[bare(own.item || '')] || {}, spent = e.action === 'craft' ? (it.crafts || []).filter((c) => c.id === e.itemId) : e.action === 'upgrade' ? [(it.upgrades || [])[own.level || 0] || {}] : [];
     if ((e.action === 'sell' && e.itemId && setOf(e.itemId)) || (e.action === 'sendGift' && setOf((e.gift || {}).item))) return true; // не продаём и не дарим вовсе
     return [...(e.action === 'remoteExchange' ? e.give || [] : []), ...spent.flatMap((c) => c.materials || [])].some((x) => setOf(x.item) && !freeSet(x.item));
@@ -838,13 +840,19 @@
     for (const q of activeMissions()) for (const id of [bare(q.item), ...(n.missions[bare(q.item)].open || [])]) for (const x of n.byMission[id] || []) out.add(x);
     return out;
   }
-  function plotSets() { // сколько каких коллекций попросят ещё не открытые задания сюжета; «любая из двух» — пополам
+  function plotSets(whole = false) { // сколько каких коллекций попросят ещё не открытые задания сюжета; «любая из двух» — пополам, а с whole каждой полностью
     const open = new Map((S.allMissions || []).filter((q) => q.finished || !q.disabled).map((q) => [bare(q.item), q])), sets = {};
-    for (const [id, m] of Object.entries(needs().missions)) if (!open.has(id) && PLOT.includes(bare(m.chapter || ''))) for (const t of m.tasks) if (t.type === 'collect') for (const c of t.item || []) sets[bare(c)] = (sets[bare(c)] || 0) + Math.ceil((t.count || 1) / t.item.length);
+    for (const [id, m] of Object.entries(needs().missions)) if (!open.has(id) && PLOT.includes(bare(m.chapter || ''))) for (const t of m.tasks) if (t.type === 'collect') for (const c of t.item || []) sets[bare(c)] = (sets[bare(c)] || 0) + Math.ceil((t.count || 1) / (whole ? 1 : t.item.length));
     return sets;
   }
+  function spareSets() { // { коллекция: сколько собранных наборов можно отдать за награду }: без тех, что просят открытые задания и ещё попросит сюжет
+    const out = {}, later = plotSets(true), near = story() ? new Set() : soon();
+    for (const t of openTasks('collect')) for (const c of t.items) later[c] = (later[c] || 0) + t.left;
+    for (const c of items) if (c.type === 'collection' && partSet(c.id) && (c.items || []).length && !near.has(c.id)) { const n = Math.min(...c.items.map((x) => S.collectionItems[bare(x)] || 0)) - (later[c.id] || 0); if (n > 0) out[c.id] = n; }
+    return out;
+  }
   function collectionPlan() { // сколько раз какую коллекцию можно обменять без потерь для заданий
-    const cols = items.filter((i) => i.type === 'collection'), have = {}, plan = {};
+    const cols = items.filter((i) => i.type === 'collection'), have = {}, plan = {}, quests = on('collections') || on('allSets');
     for (const c of cols) have[c.id] = SACRED.has(c.id) ? 0 : Math.min(...(c.items || [0]).map((x) => S.collectionItems[bare(x)] || 0));
     for (const q of activeMissions()) for (const t of needs().missions[bare(q.item)].tasks) {
       const d = (q.tasks || {})[t.id] || {};
@@ -852,7 +860,13 @@
       if (t.type !== 'collect' || d.finished) continue;
       for (const x of t.item || []) { const id = bare(x), n = Math.min(left, (have[id] || 0) - (plan[id] || 0)); if (n > 0) { plan[id] = (plan[id] || 0) + n; left -= n; } }
     }
-    if (!on('allSets')) return plan; // остальное без разрешения не трогаем
+    if (!on('allSets')) { // остальное без разрешения не трогаем
+      const extra = {}, spares = on('partSets') ? spareSets() : {};
+      if (on('partSets')) for (const [id, n] of Object.entries(partChain().sets)) if (spares[id]) extra[id] = Math.min(n, spares[id]);
+      if (!quests) for (const id of Object.keys(plan)) delete plan[id]; // заданиям менять не разрешили, но их наборы не тратим и на детали
+      for (const [id, k] of Object.entries(extra)) plan[id] = (plan[id] || 0) + k;
+      return plan;
+    }
     if (goal() === 'story') { // обмен засчитывается, только пока задание открыто: наборы для сюжета ждут своего задания, если их не просит стройка
       const later = plotSets(), build = storyPlan().sets;
       for (const c of cols) { const n = have[c.id] - (plan[c.id] || 0) - Math.max(0, (later[c.id] || 0) - (build[c.id] || 0)); if (n > 0) plan[c.id] = (plan[c.id] || 0) + n; }
@@ -1726,7 +1740,7 @@
       for (const [p, each] of from) { const id = bare(p), left = each * n - (st[id] || 0); if (left > 0 && !seen.has(id) && id !== 'COINS' && id !== 'CASH') { seen.add(id); short[id] = left; queue.push([id, left]); } }
     }
     const sets = {}; // коллекция → сколько раз её надо обменять, чтобы хватило деталей
-    for (const i of items) if (i.type === 'collection' && freeSet(i.id)) for (const p of i.prizes || []) { const id = bare(p.item || ''); if (short[id]) sets[i.id] = Math.max(sets[i.id] || 0, Math.ceil(short[id] / (p.count || 1))); }
+    for (const i of items) if (i.type === 'collection' && partSet(i.id)) for (const p of i.prizes || []) { const id = bare(p.item || ''); if (short[id]) sets[i.id] = Math.max(sets[i.id] || 0, Math.ceil(short[id] / (p.count || 1))); }
     return { dishes, sets, collections: Object.keys(sets) };
   }
   // Цель «Сюжет». Порядок найден на модели всего прохождения: сначала Маяк, Ёлка и Пирамида (они делают проволоку,
@@ -1750,8 +1764,10 @@
     const grow = () => { for (let more = true; more;) { more = false; for (const { id, way } of [...benches, ...dishes]) if (!w.has(id) && !('CASH' in way.from) && Object.keys(way.from).every((x) => w.has(x))) { w.set(id, way); more = true; } } };
     grow();
     const dug = new Set((DIG_ODDS.usual.match(/C_\d+/g) || []));
-    for (const c of items) if (c.type === 'collection' && dug.has(c.id) && freeSet(c.id)) for (const p of c.prizes || []) if (!['CASH', 'COINS'].includes(bare(p.item || ''))) add(bare(p.item || ''), { kind: 'set', c });
+    for (const c of items) if (c.type === 'collection' && dug.has(c.id) && partSet(c.id)) for (const p of c.prizes || []) if (!['CASH', 'COINS'].includes(bare(p.item || ''))) add(bare(p.item || ''), { kind: 'set', c });
     grow();
+    w.spare = on('partSets') && !on('allSets') ? spareSets() : {}; w.ready = new Map(); // собранные наборы, которые можно отдать сразу: их награду не ждём от грядок
+    for (const id of Object.keys(w.spare)) for (const p of IT[id].prizes || []) { const x = bare(p.item || ''); if (!['CASH', 'COINS', 'XP'].includes(x)) w.ready.set(x, [...(w.ready.get(x) || []), { id, per: p.count || 1 }]); }
     w.once = new Map(); // мастерская стоит, а продукт для неё взять негде: хватит только на то, что уже лежит на складе
     for (const { id, way } of benches) if (!w.has(id) && !('CASH' in way.from)) w.once.set(id, [...(w.once.get(id) || []), way]);
     w.shut = new Map(dishes.filter(({ id }) => !w.has(id)).map(({ id, way }) => [id, way.from])); // рецепт есть, продуктов взять негде
@@ -1767,6 +1783,12 @@
       n -= had;
       if (n <= 0) return;
       plus(out.lack, id, n);
+      for (const s of w.ready.get(id) || []) { // остаток наборов ведём в том же st, что и склад: один набор на две стройки не пойдёт
+        const key = '#' + s.id, left = key in st ? st[key] : w.spare[s.id], times = Math.min(Math.ceil(n / s.per), left);
+        if (!(times > 0)) continue;
+        st[key] = left - times; plus(out.sets, s.id, times); n -= times * s.per;
+        if (n <= 0) return;
+      }
       const way = w.get(id);
       const shut = !way && !seen.includes(id) && w.shut.get(id); // называем сам недостающий продукт, а не блюдо из него
       if (shut) { plus(out.dishes, id, n); for (const [x, k] of Object.entries(shut)) pull(x, k * n, [...seen, id]); return; }
@@ -2872,8 +2894,8 @@
       const beds = G.filter((o) => T(o) === 'seed' && !o.fertilized && o.jobFinishTime > t + MINUTE), have = stock();
       for (const id of x.items) if ((IT[id] || {}).type === 'fertilizer') for (; (have[id] || 0) > 0 && x.left > 0 && beds.length; have[id]--, x.left--) ev.push(item('fertilize', { objId: beds.shift().id, itemId: id }));
     }
-    const swaps = on('collections') || on('allSets') ? collectionPlan() : {};
-    for (const [id, n] of Object.entries(swaps)) { ev.push(item('collect', { itemId: id, count: n })); say('меняю коллекцию «' + nm(id) + '» (' + n + ')' + (openTasks('collect').some((t) => t.items.includes(id)) ? ': просит задание' : ': разрешён полный обмен')); }
+    const swaps = on('collections') || on('partSets') || on('allSets') ? collectionPlan() : {};
+    for (const [id, n] of Object.entries(swaps)) { ev.push(item('collect', { itemId: id, count: n })); say('меняю коллекцию «' + nm(id) + '» (' + n + ')' + (openTasks('collect').some((t) => t.items.includes(id)) ? ': просит задание' : on('allSets') ? ': разрешён полный обмен' : ': нужна награда, ' + ((IT[id] || {}).prizes || []).map((p) => bare(p.item || '')).filter((x) => x !== 'XP' && (IT[x] || {}).type === 'storage').map(nm).join(', '))); }
     if (ordinary()) setsNote(swaps);
     if (on('answer')) invited(S.gifts || []);
     if ((S.gifts || []).length && on('takeGifts')) {
