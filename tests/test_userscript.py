@@ -609,20 +609,67 @@ def test_lost_link_never_stops_the_bot_and_work_goes_on_by_itself(web):
     page.context.set_offline(True)
     page.route("**/*", lambda route: route.abort("internetdisconnected"))
     launch(page)
-    waits = [1, 2, 5, 10, 15, 15, 15]
+    waits, tried = [1, 2, 5, 10, 15, 15, 15], 0
     for n, wait in enumerate(waits, 1):
-        wait_state(page, f"s.nextAt && s.log.filter((x) => x.bad).length === {n}")
-        left = (state(page)["nextAt"] - page.evaluate("Date.now()")) / 60e3
+        wait_state(page, f"s.nextAt > {tried} && s.trouble")
+        tried = state(page)["nextAt"]
+        left = (tried - page.evaluate("Date.now()")) / 60e3
         assert wait - 0.2 < left <= wait
+        assert (
+            "Сайт игры не отвечает" in state(page)["problem"]
+        )  # на панели причина видна всё время
         if n < len(waits):
             page.get_by_role("button", name="Продолжить сейчас").click()
     assert saved(page, "halt") is None and saved(page, "on") is True
     assert "работа продолжится сама" in log_of(page)[-1]
+    told = [line for line in log_of(page) if "не отвечает" in line]
+    assert len(told) == 1 and len(saved(page, "faults")) == 1, told  # семь попыток, запись одна
     page.unroute("**/*")
     page.context.set_offline(False)  # кнопку не нажимаем: бот замечает сам
     wait_state(page, "s.cycles === 1 && s.nextAt")
-    assert any("связь вернулась, продолжаю работу" in line for line in log_of(page))
+    back = [line for line in log_of(page) if "связь вернулась, продолжаю работу" in line]
+    assert len(back) == 1 and "неудачных попыток: 7" in back[0], back
     assert state(page)["problem"] == ""
+
+
+def test_second_outage_is_written_again(web):
+    """Связь вернулась и пропала снова: это новый обрыв, у него своя запись и свой счёт."""
+    browser = web()
+    page = browser.open("/about", **QUIET)
+    for cycle in (0, 1):
+        page.route("**/zombiesp/go", lambda route: route.abort("connectionreset"))
+        if cycle:  # следующий круг раньше срока: так вкладки просят друг друга
+            page.evaluate("new BroadcastChannel('autozf').postMessage({ resume: true })")
+        else:
+            launch(page)
+        wait_state(page, "s.nextAt && s.trouble === 'net'")
+        page.unroute("**/zombiesp/go")
+        page.get_by_role("button", name="Продолжить сейчас").click()
+        wait_state(page, f"s.cycles === {cycle + 1} && s.nextAt && !s.trouble")
+    log = log_of(page)
+    assert sum("не отвечает" in line for line in log) == 2
+    assert [line.split("попыток: ")[1] for line in log if "связь вернулась" in line] == ["1", "1"]
+
+
+def test_friends_do_not_repeat_the_same_outage(web):
+    """Рассылка пробует снова и снова, но один обрыв — одна запись."""
+    source = brisk(with_items())
+    assert source.count("LOST_WAIT = [1, 2, 5, 10, 15]") == 1
+    browser = web(source.replace("LOST_WAIT = [1, 2, 5, 10, 15]", "LOST_WAIT = [0.02]"))
+    stored = {"autozf.settings": {"careful": False, "invite": True}}
+    page, cut = browser.open("/about", **stored | QUIET), []
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    page.route(
+        "**/profile?tab=friends", lambda route: (cut.append(1), route.abort("connectionreset"))
+    )
+    page.route("**/players*", lambda route: (cut.append(1), route.abort("connectionreset")))
+    for _ in range(150):
+        page.wait_for_timeout(200)
+        if len(cut) >= 4:
+            break
+    assert len(cut) >= 4, "повторов не было: проверка пустая"
+    assert sum("друзья: Сайт игры не отвечает" in line for line in log_of(page)) == 1
 
 
 def test_link_lost_in_the_middle_of_the_round_repeats_nothing(web):
@@ -3627,11 +3674,78 @@ def test_story_cooks_from_stock_what_can_not_be_grown(web, hands, cooked):
     assert len([e for e in site.did("cook") if e["itemId"] == "RECIPE_9"]) == cooked
 
 
-@pytest.mark.parametrize(("goal", "asks"), [("story", True), ("none", False)])
-def test_story_wishes_for_a_quest_gift_that_is_never_free(web, goal, asks):
+@pytest.mark.parametrize("goal", ["story", "none"])
+def test_wishes_for_a_quest_gift_that_is_never_free(web, goal):
     more, quest = doing(("applyGift", "GARLIC", 100))
     site, _ = play_goal(web, goal, thing("GARLIC", gift=True), quest, **more)
-    assert ("GARLIC" in [e["itemId"] for e in site.did("add")]) == asks
+    assert "GARLIC" in [e["itemId"] for e in site.did("add")]
+
+
+def wishes(web, slots, *, ours=(), hours=None, storage=None, free=0, goal="story"):
+    """Задание просит дом 3-го уровня. Возвращает, что бот поставил в желания, и его записи."""
+    parts = [thing(x, gift=True) for x in ("PIPE", "BOLT", "NUT", "WOOD", "TILE", "OLD")]
+    more, quest = doing(("upgradeBuilding", HOUSE, 1, {"level": 3}))
+    first = needs(TILE=1, **({PEACE: free} if free else {}))
+    house = building(HOUSE, first, needs(PIPE=20, BOLT=15), needs(NUT=15, WOOD=15))
+    browser = web(with_items(*parts, house, quest))
+    site, now = browser.site, time.time() * 1000
+    site.objects.append(site.obj(60, HOUSE, 60, 60, level=0))
+    site.storage |= {"TILE": 1} | (storage or {})
+    site.missions, site.extra = more["missions"], {"wishlist": slots}
+    page = browser.open(**{
+        "autozf.settings": {"goal": goal}, "autozf.guests.1.103.777": busy_day(),
+        "autozf.wishes.1.103.777": list(ours),
+        "autozf.wishAt.1.103.777": {k: now - h * 36e5 for k, h in (hours or {}).items()},
+    })  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt && !s.problem")
+    asked = [(e["itemId"], e["index"]) for e in site.did("add") if e["type"] == "wishlist"]
+    return asked, saved(page, "wishAt.1.103.777") or {}, page
+
+
+@pytest.mark.parametrize("goal", ["story", "none"])
+def test_wishes_cover_every_level_the_quest_asks_for(web, goal):
+    """30.12.2026: Школе до 3-го уровня нужны болты, трубы, гайки и фанера, а бот просил по одной вещи."""
+    asked, at, _ = wishes(web, [None] * 4, goal=goal)
+    assert asked == [("PIPE", 0), ("BOLT", 1), ("NUT", 2), ("WOOD", 3)]  # TILE уже есть
+    assert set(at) == {"PIPE", "BOLT", "NUT", "WOOD"}
+
+
+def test_wishes_do_not_ask_for_what_is_in_stock(web):
+    asked, _, _ = wishes(web, [None] * 4, storage={"PIPE": 20, "NUT": 14})
+    assert [x for x, _ in asked] == ["BOLT", "NUT", "WOOD"]
+
+
+@pytest.mark.parametrize(
+    ("ours", "hours", "expected"),
+    [
+        # срок вышел у обеих: место получают те, кого ещё не просили
+        (["PIPE", "BOLT"], {"PIPE": 7, "BOLT": 7}, [("NUT", 0), ("WOOD", 1)]),
+        (["PIPE", "BOLT"], {"PIPE": 7, "BOLT": 5}, [("NUT", 0)]),  # одна ещё стоит свой срок
+        (["PIPE", "BOLT"], {"PIPE": 1, "BOLT": 1}, []),
+        (["BOLT"], {"BOLT": 7}, [("NUT", 1)]),  # трубу поставил игрок: её не трогаем
+        # всех уже просили: дольше всех ждёт фанера, потом гайки
+        (["PIPE", "BOLT"], {"PIPE": 7, "BOLT": 8, "NUT": 20, "WOOD": 30}, [("WOOD", 0), ("NUT", 1)]),
+    ],
+)  # fmt: skip
+def test_wishes_take_turns(web, ours, hours, expected):
+    asked, _, page = wishes(web, ["@PIPE", "@BOLT"], ours=ours, hours=hours)
+    assert asked == expected
+    assert any("(вместо: " in line for line in log_of(page)) == bool(expected)
+
+
+def test_wish_that_stays_after_its_turn_starts_a_new_term(web):
+    """Иначе вещь с самым старым сроком держала бы место вечно."""
+    stock = {"NUT": 15, "WOOD": 15}
+    asked, at, _ = wishes(web, ["@PIPE", "@BOLT"], ours=["PIPE", "BOLT"], hours={"PIPE": 7, "BOLT": 9}, storage=stock)  # fmt: skip
+    assert asked == []
+    assert all(time.time() * 1000 - at[x] < 5 * 60e3 for x in ("PIPE", "BOLT")), at
+
+
+def test_free_gifts_get_one_wish_and_rare_parts_the_rest(web):
+    """Бесплатных подарков приходят сотни в день, им хватает одного места."""
+    asked, _, _ = wishes(web, [None] * 4, free=500)
+    assert [x for x, _ in asked] == [PEACE, "PIPE", "BOLT", "NUT"]
 
 
 @pytest.mark.parametrize(("goal", "bought"), [("story", 1), ("none", 0)])
