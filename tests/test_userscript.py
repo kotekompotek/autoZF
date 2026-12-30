@@ -3626,6 +3626,73 @@ def test_full_exchange_keeps_collections_for_later_story_quests(web, goal, chapt
     assert site.did("collect")[0]["count"] == left
 
 
+@pytest.mark.parametrize(("chosen", "gone"), [
+    ({}, {"C_1": 2}),  # без разрешения только заданию
+    ({"partSets": True}, {"C_1": 2, "C_2": 1}),  # краска нужна одна: меняем один набор, а не все пять
+    ({"partSets": True, "collections": False}, {"C_2": 1}),
+])  # fmt: skip
+@pytest.mark.parametrize("goal", ["story", "none"])
+def test_sets_go_for_a_part_that_is_needed(web, goal, chosen, gone):
+    """Награды двух наборов: C_1 даёт вещь, которая никому не нужна, C_2 краску для дома."""
+    sets = [STARS | {"id": "C_1", "items": ["@C_1_1"], "prizes": [{"item": "@INK"}]},
+            STARS | {"id": "C_2", "items": ["@C_2_1"], "prizes": [{"item": "@PAINT"}, {"item": "@XP", "count": 9}]}]  # fmt: skip
+    sets += [STARS | {"id": c, "items": [f"@{c}_1"]} for c in SACRED]
+    ids = ("C_1", "C_2", *SACRED)
+    quest = quest_of("Q_1", ("collect", "C_1", 2))
+    browser = web(with_items(*sets, *(STAR | {"id": c + "_1"} for c in ids), thing("PAINT"), thing("INK"), thing("XP"),
+                             building("HUT", needs(PAINT=1)), quest))  # fmt: skip
+    site = browser.site
+    site.objects.append(site.obj(50, "HUT", 50, 50, level=0))
+    site.missions = [OPEN]
+    site.extra = {"wishlist": [None] * 5, "collectionItems": {c + "_1": 5 for c in ids}}
+    page = browser.open(**{"autozf.settings": {"goal": goal, "upgrade": False, **chosen}, "autozf.guests.1.103.777": busy_day()})  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert {e["itemId"]: e["count"] for e in site.did("collect")} == gone
+    told = [e["text"] for e in state(page)["log"] if "нужна награда" in e["text"]]
+    assert [t.split("нужна награда, ")[1] for t in told] == (["PAINT"] if "C_2" in gone else [])
+
+
+@pytest.mark.parametrize(("own", "gone"), [(3, 0), (4, 1), (9, 5)])
+@pytest.mark.parametrize("goal", ["story", "none"])
+def test_sets_for_parts_leave_what_the_story_will_ask(web, goal, own, gone):
+    """Стройке нужно пять красок, а три набора любой из двух коллекций потом попросит сюжет: они остаются."""
+    rows = [STARS, STAR, thing("PAINT"), building("HUT", needs(PAINT=5)), quest_of("Q_1", ("buy", "NONE", 1)),
+            quest_of("Q_9", ("collect", ["C_1", "C_2"], 3), chapter="@chapter_love")]  # fmt: skip
+    browser = web(with_items(*rows))
+    site = browser.site
+    site.objects.append(site.obj(50, "HUT", 50, 50, level=0))
+    site.missions = [OPEN, OPEN | {"item": "@Q_9", "disabled": True}]
+    site.extra = {"wishlist": [None] * 5, "collectionItems": {"C_1_1": own}}
+    page = browser.open(**{"autozf.settings": {"goal": goal, "partSets": True, "upgrade": False}, "autozf.guests.1.103.777": busy_day()})  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert sum(e["count"] for e in site.did("collect")) == gone
+
+
+@pytest.mark.parametrize(("chosen", "gone"), [({"partSets": True}, 2), ({}, 0)])
+def test_ready_sets_come_before_a_long_crop(web, chosen, gone):
+    """31.12.2026: Замок двое суток ждал бы краску с грядок, а она лежала в собранных наборах."""
+    paint = {"id": "P_1", "type": "seed", "name": "Краска", "storageItem": "@PAINT", "harvestTime": 86400,
+             "buyCoins": 5, "level": 1, "objAnim": ["small"]}  # fmt: skip
+    rows = [STARS, STAR, paint, thing("PAINT"), building("HUT", needs(PAINT=2)), quest_of("Q_1", ("buy", "NONE", 1))]  # fmt: skip
+    browser = web(with_items(*rows))
+    site = browser.site
+    site.objects.append(site.obj(50, "HUT", 50, 50, level=0))
+    site.missions = [OPEN]
+    site.extra = {"wishlist": [None] * 5, "collectionItems": {"C_1_1": 9}}
+    page = browser.open(**{"autozf.settings": {"goal": "story", "upgrade": False, **chosen}, "autozf.guests.1.103.777": busy_day()})  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert sum(e["count"] for e in site.did("collect")) == gone
+
+
+def test_sets_for_parts_are_off_until_chosen(web):
+    _, page, _ = sets_farm(web, {})
+    tab(page, "Что делать")
+    assert not page.get_by_label("Менять коллекции ради нужных деталей").is_checked()
+
+
 ROGUE = {
     "exchange": "item('collect', { itemId: 'C_1', count: 1 })",
     "gift": "{ type: 'gift', action: 'sendGift', gift: { item: '@C_1_1', count: 1, user: '1.103.b1', msg: '' } }",
@@ -3637,11 +3704,13 @@ ROGUE = {
 }  # fmt: skip
 
 
-@pytest.mark.parametrize("full", [False, True])
+@pytest.mark.parametrize("mode", ["", "partSets", "allSets"])
 @pytest.mark.parametrize("way", ROGUE)
-def test_last_check_stops_everything_that_spends_collections(web, way, full):
+def test_last_check_stops_everything_that_spends_collections(web, way, mode):
     """Даже если в плане появится такое действие, последняя проверка его не выпустит."""
-    kept = "C_29" if full else "C_1"  # при полном обмене заперты только четыре коллекции
+    kept = (
+        "C_29" if mode == "allSets" else "C_1"
+    )  # при полном обмене заперты только четыре коллекции
     crafts = [{"id": "7", "level": 0, "result": "@CR_44", "materials": [{"item": f"@{kept}_1", "count": 1}]}]  # fmt: skip
     hut = building("HUT", needs(**{kept: 1}), crafts=crafts)
     source = with_items(STARS | {"id": kept, "items": [f"@{kept}_1"]}, STAR | {"id": kept + "_1"}, hut).replace(
@@ -3652,7 +3721,7 @@ def test_last_check_stops_everything_that_spends_collections(web, way, full):
     site.storage["CR_44"] = 50
     site.objects.append(site.obj(50, "HUT", 50, 50, level=0))
     site.extra = {"wishlist": [None] * 5, "collectionItems": {kept + "_1": 5}}
-    page = browser.open(**{"autozf.settings": {"allSets": full, "upgrade": False, "craft": False, "craftSell": False}, "autozf.guests.1.103.777": busy_day()})  # fmt: skip
+    page = browser.open(**{"autozf.settings": {**({mode: True} if mode else {}), "upgrade": False, "craft": False, "craftSell": False}, "autozf.guests.1.103.777": busy_day()})  # fmt: skip
     launch(page)
     wait_state(page, "s.cycles === 1 && s.nextAt")
     assert [
