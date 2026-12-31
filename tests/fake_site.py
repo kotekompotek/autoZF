@@ -79,6 +79,10 @@ class FakeSite:
         self.key, self.keys, self.events, self.posts, self.paths, self.other = 1, 0, [], [], [], []
         self.dug, self.missions, self.talk, self.news = [], [], [], ""
         self.swaps, self.level, self.wishes = "", 3, {}
+        self.lots, self.deal = (
+            {},
+            "",
+        )  # обмены сайта: номер → (отдаём, получаем); deal: чем кончаются
         self.gifts, self.levels = [], {}
         self.album, self.people = [], []  # коллекции в справочнике; кого находит поиск игроков
         self.refusing, self.silent = {}, False  # каким предметам отказ; сервер не пишет sendOk
@@ -188,6 +192,10 @@ class FakeSite:
             return route.fulfill(body=self.game(data["data"][0], data["crc"][0]))
         if request.method == "POST":
             self.posts.append((url.path, parse_qs(request.post_data)))
+            if url.path.startswith("/obmen/") and (
+                lot := self.lots.pop(url.path.split("/")[2], None)
+            ):
+                self.trade(*lot)
             return route.fulfill(content_type="text/html", body=self.refuse or SENT)
         headers = {"content-type": "text/html; charset=utf-8"}
         if self.csp:
@@ -291,6 +299,21 @@ class FakeSite:
             reply["events"] = [x for a in answers for x in (a if isinstance(a, list) else [a])]
         text = json.dumps(reply)
         return zlib.compress(f"{md5(text)}${text}".encode())
+
+    def trade(self, give, want):
+        """Вещи набора C в поддельном справочнике зовутся C_1. robbed: набор забрали, детали не дали."""
+        sets = self.extra.get("collectionItems", {})
+        for x in give:
+            if (part := x["item"][1:] + "_1") in sets and self.deal != "late":
+                sets[part] -= x["count"]
+                assert sets[part] >= 0
+        for x in want:
+            if not self.deal:
+                self.storage[x["item"][1:]] = self.storage.get(x["item"][1:], 0) + x["count"]
+            if self.deal == "gift":
+                self.gifts.append(
+                    {"id": 900, "item": x["item"], "count": x["count"], "user": "1.103.20"}
+                )
 
     def visitor(self, event):
         """Гость на чужой ферме. Пределы и отказы как в игре, платное записываем в paid."""
@@ -494,6 +517,9 @@ class FakeSite:
             else:
                 self.stored.append({"item": target["item"], "count": 1})
         if action == "remoteExchange":
+            if self.deal == "late":
+                return {"id": event["id"], "type": "alert", "msg": "SERVER_TRADER_TO_LATE"}
+            self.trade(event["give"], event["want"])
             msg = "SERVER_TRADER_EXCHANGE_SUCCESFULL"
             return {"id": event["id"], "type": "alert", "msg": msg}
         if action == "remoteFertilizeFruitTree":

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.42.0
+// @version      1.43.2
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.42.0';
+  const VERSION = '1.43.2';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -98,6 +98,7 @@
       ['friendTrades', 'Меняться с Торговцами друзей', 'По пути, когда друг отдаёт нужное вашим заданиям и постройкам, а всё, что он просит, лишнее. Отменить обмен нельзя.', false, { danger: true }],
       ['collections', 'Менять коллекцию, когда этого просит задание', 'Только для открытого задания и ровно столько, сколько ему не хватает. Хэллоуин, Изумрудную, палача и Временную не меняет никогда.', true],
       ['partSets', 'Менять коллекции ради нужных деталей', 'Только собранные наборы, чья награда нужна открытому заданию или постройке, и не больше, чем нужно. Наборы, которые попросит сюжет, остаются. Вернуть отданное нельзя. Хэллоуин, Изумрудную, палача и Временную не трогает.', false, { danger: true }],
+      ['setTrades', 'Менять лишние коллекции на редкие детали у игроков', 'Болты, гайки, фанеру и пружины, которых не хватает открытому заданию и которые вы не можете сделать сами. У Торговцев друзей и на странице «Торговля» (там нужен свой Торговец). Наборы для сюжета остаются, кроме «Любовных»: их отдаёт не больше одного за деталь. Вернуть отданное нельзя. Хэллоуин, Изумрудную, палача и Временную не трогает.', false, { danger: true }],
       ['allSets', 'Менять любые собранные коллекции', 'Полный обмен: бот сам решает, что и когда менять на награду, предмет или в торговле. Вернуть отданное нельзя. Хэллоуин, Изумрудную, палача и Временную не трогает и здесь.', false, { danger: true }],
       ['wishlist', 'Заполнять список желаний', 'Тем, чего не хватает заданиям и постройкам. Если вещей больше, чем мест, раз в 6 часов они сменяют друг друга. То, что нужно и что поставили вы сами, не трогает.', true],
     ]],
@@ -456,6 +457,7 @@
   const freeSet = (id) => on('allSets') && !SACRED.has(setOf(id)); // можно ли отдать её не ради задания
   const partSet = (id) => (on('partSets') || on('allSets')) && !SACRED.has(setOf(id)); // можно ли менять её на награду, нужную заданию или постройке
   function takesSet(e) { // действие отдаёт коллекцию, которую отдавать нельзя
+    if (e.action === 'remoteExchange' && swapRate(e.give, e.want)) return false;
     if (e.action === 'collect') return SACRED.has(e.itemId) || !on('allSets') && !(on('collections') && openTasks('collect').some((t) => t.items.includes(e.itemId) && e.count <= t.left)) && !(on('partSets') && e.count <= (collectionPlan()[e.itemId] || 0));
     const own = scene.get(e.objId) || {}, it = IT[bare(own.item || '')] || {}, spent = e.action === 'craft' ? (it.crafts || []).filter((c) => c.id === e.itemId) : e.action === 'upgrade' ? [(it.upgrades || [])[own.level || 0] || {}] : [];
     if ((e.action === 'sell' && e.itemId && setOf(e.itemId)) || (e.action === 'sendGift' && setOf((e.gift || {}).item))) return true; // не продаём и не дарим вовсе
@@ -522,7 +524,7 @@
     if (takesSet(e) || costly(e)) return false;
     const i = IT[bare(e.itemId || '')];
     if (hunting() && (!HUNT_ONLY.has(e.action) || (e.action === 'remoteDig' && !((digsLeft(huntAt) || {}).now > 0)))) return false; // в этой цели только бесплатные действия гостя, лопаты только бесплатные
-    if (e.action === 'remoteExchange') return e.type === 'trader' && e.give.length > 0 && e.give.every((x) => spare(bare(x.item)) >= x.count);
+    if (e.action === 'remoteExchange') return e.type === 'trader' && e.give.length > 0 && (swapRate(e.give, e.want) > 0 || e.give.every((x) => spare(bare(x.item)) >= x.count));
     if (e.type === 'game') return freeGames(G.find((o) => o.id === e.objId)).some((g) => g.id === e.extraId);
     if (['stop', 'cancel', 'moveToStorage'].includes(e.action)) { const o = scene.get(e.objId); if (e.type === 'item' && e.action === 'stop' && !clearing()) return relief.has(e.objId) && movable(o) && (isWorker(o) || isCook(o) && !orders(o).length); // смена между поварами и рабочими
       return e.type === 'item' && clearing() && homeward.has(e.objId) && (e.action === 'moveToStorage' ? canStore(o) : movable(o)); }
@@ -848,7 +850,7 @@
   function spareSets() { // { коллекция: сколько собранных наборов можно отдать за награду }: без тех, что просят открытые задания и ещё попросит сюжет
     const out = {}, later = plotSets(true), near = story() ? new Set() : soon();
     for (const t of openTasks('collect')) for (const c of t.items) later[c] = (later[c] || 0) + t.left;
-    for (const c of items) if (c.type === 'collection' && partSet(c.id) && (c.items || []).length && !near.has(c.id)) { const n = Math.min(...c.items.map((x) => S.collectionItems[bare(x)] || 0)) - (later[c.id] || 0); if (n > 0) out[c.id] = n; }
+    for (const c of items) if (c.type === 'collection' && !SACRED.has(c.id) && (c.items || []).length && !near.has(c.id)) { const n = Math.min(...c.items.map((x) => S.collectionItems[bare(x)] || 0)) - (later[c.id] || 0); if (n > 0) out[c.id] = n; }
     return out;
   }
   function collectionPlan() { // сколько раз какую коллекцию можно обменять без потерь для заданий
@@ -1956,9 +1958,9 @@
         const need = inputsOf(IT[id].upgrades[o.level || 0].materials), left = { ...st }, u = unfold(need, left, w), row = { id, o, to, level: (o.level || 0) + 1, need, hard: u.hard, lack: u.lack, food: Object.fromEntries(Object.keys({ ...u.crops, ...u.hold }).filter((x) => (w.get(x) || {}).kind === 'crop').map((x) => [x, (u.crops[x] || 0) + (u.hold[x] || 0)])) };
         if (Object.keys(u.hard).length) { plan.stuck.push(row); continue; }
         const c = cost(u);
-        if (!fits(c, broke && list !== quest ? TIGHT : 1)) { Object.assign(st, left); continue; } // свои детали отложенная стройка бережёт от тех, кто дальше в очереди
+        if (!fits(c, broke && list !== quest && !(quest || []).includes(list[0]) ? TIGHT : 1)) { Object.assign(st, left); continue; } // свои детали отложенная стройка бережёт от тех, кто дальше в очереди
         carry(c);
-        u.asked = row.asked = list === quest;
+        u.asked = row.asked = list === quest || (quest || []).includes(list[0]);
         Object.assign(st, left); merge(u); plan.focus.push(row);
         if (list === hubs || asked.has(id)) for (let l = (o.level || 0) + 1; l < Math.min(to, top(id)); l++) sprout(inputsOf(IT[id].upgrades[l].materials)); // следующие уровни тоже понадобятся: урожай для них растим сразу
         for (const [x, n] of Object.entries(need)) if (x !== 'COINS') plan.parts[x] = (plan.parts[x] || 0) + n;
@@ -1966,7 +1968,15 @@
     };
     if (goal() === 'story') { // постройка, без которой не закрыть открытое задание: дефицитная деталь сначала ей, иначе её съедят узловые
       const pool = { ...st }; for (const [id, n] of Object.entries(kept)) pool[id] = (pool[id] || 0) + n;
-      quest = questParts(w, best, open, pool).asked.filter(([id]) => best[id]); quest.forEach(([id]) => asked.add(id)); consider(quest);
+      quest = questParts(w, best, open, pool).asked.filter(([id]) => best[id]); quest.forEach(([id]) => asked.add(id));
+      // 31.12.2026 краска Купидона ждала Школу, которой не хватало ещё и болтов. На что всё уже есть до нужного заданию уровня, достраивается первым.
+      const all = ([id, to]) => inputsOf(IT[id].upgrades.slice(best[id].level || 0, to).flatMap((u) => u.materials || [])), ready = quest.filter((x) => Object.entries(all(x)).every(([i, n]) => (i === 'COINS' ? S.gameMoney - settings.reserve - TILL : pool[i] || 0) >= n));
+      quest = [...ready, ...quest.filter((x) => !ready.includes(x))];
+      for (const x of ready) { // и следующие её уровни никто не разберёт на детали
+        consider([x]);
+        for (const [i, n] of Object.entries(inputsOf(IT[x[0]].upgrades.slice((best[x[0]].level || 0) + 1, x[1]).flatMap((u) => u.materials || [])))) { const k = Math.min(n, st[i] || 0); if (k) { st[i] -= k; plan.hold[i] = (plan.hold[i] || 0) + k; } }
+      }
+      consider(quest);
     }
     consider(hubs); plan.first = { ...plan.hold }; // они делают детали для всего остального, поэтому материалы сначала им
     if (goal() === 'story') { // потом то, что просят открытые задания, и только потом прочие постройки
@@ -3696,12 +3706,53 @@ const walk = guests().walk; // у кого не было мест или лим�
   }
   // Торговец друга: он на работе, обмены остались, предложение не для кого-то одного. Берём, только если нужное нам, а отдаём лишнее.
   const TRADE_COINS = 35000; // столько в сутки, по цене продажи, игра даёт получить от других
+  // Лишние коллекции на редкие детали (просьба 31.12.2026): только эти четыре, только целыми наборами и только то, чего не сделать самим.
+  const SWAP_PARTS = ['CR_53', 'CR_57', 'CR_55', 'CR_13'], LOVE_SET = 'C_33'; // Болт, Гайка, Фанера, Пружина; «Любовная», которую разрешено отдавать и из запаса сюжета
+  function rareNeeds() { // { деталь: сколько не хватает открытым заданиям до нужного им уровня постройки }
+    const need = {}, st = stock(), from = waysNow(), never = stuckMissions();
+    for (const q of activeMissions()) if (!never.has(bare(q.item))) for (const t of needs().missions[bare(q.item)].tasks) {
+      const d = (q.tasks || {})[t.id] || {}, id = bare((t.item || [])[0] || '');
+      if (d.finished || t.type !== 'upgradeBuilding') continue;
+      const level = Math.max(0, ...G.filter((o) => bare(o.item) === id).map((o) => o.level || 0));
+      for (const [i, n] of Object.entries(inputsOf(((IT[id] || {}).upgrades || []).slice(level, t.level || 1).flatMap((u) => u.materials || [])))) need[i] = (need[i] || 0) + n;
+    }
+    return Object.fromEntries(SWAP_PARTS.map((i) => [i, (need[i] || 0) - (st[i] || 0)]).filter(([i, n]) => n > 0 && !(from.has(i) && from.get(i).kind !== 'set')));
+  }
+  function swapSets() { // { коллекция: сколько наборов можно отдать другим }: без запаса сюжету и без тех, что нужны нам самим ради награды
+    const out = spareSets(), own = Math.min(...((IT[LOVE_SET] || {}).items || [0]).map((x) => S.collectionItems[bare(x)] || 0)), asked = openTasks('collect').filter((t) => t.items.includes(LOVE_SET)).reduce((a, t) => a + t.left, 0);
+    if (own > asked) out[LOVE_SET] = own - asked;
+    if (on('partSets') || on('allSets')) for (const [id, n] of Object.entries(partChain().sets)) if (out[id]) out[id] = Math.max(0, out[id] - n);
+    return out;
+  }
+  const swapping = () => on('setTrades') && !store.get('swapStop.' + user, null);
+  function swapRate(give, want) { // give отдаём, want получаем → сколько нужных деталей выходит за набор; 0: такой обмен не берём
+    if (!swapping() || !(give || []).length || !(want || []).length || ![...give, ...want].every((x) => IT[bare(x.item)] && x.count > 0)) return 0;
+    const own = swapSets(), need = rareNeeds(), gone = {}, got = {};
+    for (const x of give) gone[bare(x.item)] = (gone[bare(x.item)] || 0) + x.count;
+    for (const x of want) got[bare(x.item)] = (got[bare(x.item)] || 0) + x.count;
+    if (Object.entries(gone).some(([id, n]) => IT[id].type !== 'collection' || SACRED.has(id) || n > (own[id] || 0))) return 0;
+    const useful = Object.entries(got).reduce((a, [id, n]) => a + Math.min(n, need[id] || 0), 0), coins = Object.entries(got).reduce((a, [id, n]) => a + (IT[id].sellCoins || 0) * n, 0);
+    if (!useful || (gone[LOVE_SET] || 0) > useful || coins > TRADE_COINS - (S.receivedGiftsCoins || 0)) return 0;
+    return useful / Object.values(gone).reduce((a, n) => a + n, 0);
+  }
+  const shotOf = (give, want) => ({ sets: give.flatMap((x) => (IT[bare(x.item)].items || []).map((i) => [bare(i), S.collectionItems[bare(i)] || 0])), parts: want.filter((x) => IT[bare(x.item)].type === 'storage').map((x) => [bare(x.item), stock()[bare(x.item)] || 0, x.count]) });
+  function settle(shot) { // после обмена сверяем склад: набор ушёл, а деталей нет — больше не меняемся, решает человек
+    const lost = shot.sets.some(([id, n]) => (S.collectionItems[id] || 0) < n), have = stock(), due = shot.parts.filter(([id, n, k]) => (have[id] || 0) < n + k);
+    if (!lost) return say('обмен не состоялся, коллекции на месте');
+    if (!due.length) return say('обмен сверен со складом: ' + shot.parts.map(([id, n]) => nm(id) + ' ' + n + ' → ' + (have[id] || 0)).join(', '));
+    if (due.every(([id]) => (S.gifts || []).some((g) => bare(g.item || '') === id))) return say('обмен состоялся, детали лежат в окне подарков');
+    keep('swapStop', { at: Date.now(), parts: due.map(([id]) => id) });
+    say('коллекции отданы, а деталей на складе нет: ' + due.map(([id]) => nm(id)).join(', ') + '. Больше так не меняюсь. Чтобы разрешить снова, выключите и включите «Менять лишние коллекции на редкие детали у игроков»', true);
+  }
   function friendDeal(objects) {
-    if (!on('friendTrades')) return null;
+    if (!settings.setTrades && store.get('swapStop.' + user, null)) keep('swapStop', null);
+    if (!on('friendTrades') && !swapping()) return null;
     const list = (a) => (a || []).map((x) => ({ item: '@' + bare(x.item), count: x.count || 1 })), need = tradeNeeds();
     for (const o of objects) {
       if (T(o) !== 'traderGrave' || !o.started || !(o.countExchange > 0) || (o.user && o.user !== user)) continue;
       const give = list(o.want), want = list(o.give), id = (x) => bare(x.item);
+      if (swapRate(give, want)) return { type: 'trader', action: 'remoteExchange', objId: o.id, give, want };
+      if (!on('friendTrades')) continue;
       if (!give.length || !want.some((x) => need[id(x)]) || ![...give, ...want].every((x) => IT[id(x)])) continue;
       if (give.length > 1 && give.some((x) => IT[id(x)].type === 'collection')) continue; // коллекция и её же предметы считались бы дважды
       if (!give.every((x) => spare(id(x)) >= x.count)) continue;
@@ -3712,16 +3763,19 @@ const walk = guests().walk; // у кого не было мест или лим�
     return null;
   }
   async function dealWith(deal) {
-    const text = (l) => l.map((x) => nm(x.item) + ' (' + x.count + ')').join(', '), out = await act([deal]);
+    const text = (l) => l.map((x) => nm(x.item) + ' (' + x.count + ')').join(', '), shot = swapRate(deal.give, deal.want) ? shotOf(deal.give, deal.want) : null, out = await act([deal]);
     const ok = out.some((e) => e.msg === 'SERVER_TRADER_EXCHANGE_SUCCESFULL');
     await take(out);
     say((ok ? 'обменялся с Торговцем друга' : 'Торговец друга отказал') + ': за ' + text(deal.want) + ' отдаю ' + text(deal.give) + (ok ? '' : answerTo('remoteExchange')), !ok);
     await goTo(user); await restart(); // остатки на складе теперь другие
+    if (shot) settle(shot);
   }
   async function readTrades() {
     if (!settings.trades || Date.now() - tradesAt < ((shared.mode || {}).name === 'parts' ? 10 : 30) * MINUTE) return;
     tradesAt = Date.now();
+    if (!settings.setTrades && store.get('swapStop.' + user, null)) keep('swapStop', null);
     const need = tradeNeeds(), ids = new Map(), lots = new Map();
+    if (swapping()) for (const [id, n] of Object.entries(rareNeeds())) need[id] = Math.max(need[id] || 0, n);
     for (const i of items) if (i.name && ['collection', 'collectionItem', 'storage'].includes(i.type)) { const k = i.name.toLowerCase(); ids.set(k, (ids.get(k) || new Set()).add(i.id)); }
     const side = (card, name) => [...card.querySelectorAll(name + ' .ob-item')].map((x) => {
       const title = ((x.querySelector('.ob-name') || {}).textContent || '').trim(), found = [...(ids.get(title.toLowerCase()) || [])];
@@ -3737,8 +3791,10 @@ const walk = guests().walk; // у кого не было мест или лим�
     const tips = good.map((l) => ({ no: l.no, give: text(l.give), want: text(l.want), lack: l.want.map((x) => [x.title, x.n - spare(x.id)]).filter(([, n]) => n > 0).map(([t, n]) => t + ': ' + n).join(', ') })).sort((a, b) => !!a.lack - !!b.lack);
     const known = store.get('trades.' + user, { tips: [] }).tips.filter((t) => !t.lack).map((t) => t.no);
     for (const t of tips) if (!t.lack && !known.includes(t.no)) say('полезный обмен № ' + t.no + ': получим ' + t.give + ', отдадим ' + t.want);
+    const sides = (l) => [l.want, l.give].map((list) => list.map((x) => ({ item: '@' + x.id, count: x.n }))), rate = (l) => (l.give.every((x) => x.id) ? swapRate(...sides(l)) : 0);
+    const swap = swapping() && hasTrader() && good.filter((l) => l.form && !store.get('dealt.' + user, []).includes(l.no) && rate(l) > 0).sort((a, b) => rate(b) - rate(a))[0];
     // соглашаемся на один обмен за раз: после него остатки на складе уже другие, пересчитаем в следующем круге
-    const deal = settings.tradesAuto && hasTrader() && tips.find((t) => !t.lack && lots.get(t.no).form && !(store.get('dealt.' + user, [])).includes(t.no));
+    const shot = swap && shotOf(...sides(swap)), deal = swap ? tips.find((t) => t.no === swap.no) : settings.tradesAuto && hasTrader() && tips.find((t) => !t.lack && lots.get(t.no).form && !(store.get('dealt.' + user, [])).includes(t.no));
     if (deal) {
       keep('dealt', [...store.get('dealt.' + user, []), deal.no].slice(-100));
       const body = new URLSearchParams(new FormData(lots.get(deal.no).form));
@@ -3746,6 +3802,7 @@ const walk = guests().walk; // у кого не было мест или лим�
       const told = d.querySelector('[role=alert], [role=status], .flash, .alert, .notice, .error');
       say('согласился на обмен № ' + deal.no + ': получаем ' + deal.give + ', отдаём ' + deal.want + (told ? '. Сайт: ' + told.textContent.replace(/\s+/g, ' ').trim().slice(0, 160) : ''));
       tradesAt = 0;
+      if (shot) { await goTo(user); await restart(); settle(shot); }
     }
     keep('trades', { all: lots.size, tips: tips.slice(0, 20), trader: hasTrader() });
   }
@@ -3822,6 +3879,8 @@ const walk = guests().walk; // у кого не было мест или лим�
       if (ev.length) sentTo.push(u);
       if (ev.length || !p) answered.push(u); else wait[u] = Date.now() + 36e5; // мест или лимита нет: зайдём через час
       if (ev.length) { await take(await act(ev)); gifts += ev.length; }
+      const deal = v && alive() ? friendDeal(v.gameObjects) : null; // обход друзей раз в сутки, а сюда заходим весь день
+      if (deal) await dealWith(deal);
     }
     saveGuests();
     if (!todo.length) return;
@@ -3866,7 +3925,10 @@ const walk = guests().walk; // у кого не было мест или лим�
     const never = stuckMissions(); // то, что просили для задания, которое не закрыть, тоже уступает место
     for (const q of activeMissions()) if (never.has(bare(q.item))) for (const t of needs().missions[bare(q.item)].tasks) if (t.type === 'cook') for (const g of (needs().recipe[bare((t.item || [])[0])] || {}).ingridients || []) parts.add(bare(g.item));
     const mine = new Set(store.get('wishes.' + user, [])); // что ставили сами: постройку уже могли достроить или отложить, а желание держало бы место вечно
-    const at = store.get('wishAt.' + user, {}), t0 = Date.now(), fresh = (x) => t0 - (at[x] || 0) < WISH_TURN, turn = (x) => (at[x] || 0) + (queue.get(x) || 0) * 2 * WISH_TURN;
+    const at = store.get('wishAt.' + user, {}), t0 = Date.now(), fresh = (x) => t0 - (at[x] || 0) < WISH_TURN, was = store.get('wishSeen.' + user, {}), seen = Object.fromEntries([...queue.keys()].map((x) => [x, was[x] || t0]));
+    // Срок ожидания у второй и третьей группы идёт с того дня, как вещь понадобилась: 31.12.2026 Бамбук и Лилии, которых ещё не просили, обошли болты.
+    const turn = (x) => (queue.get(x) ? Math.max(at[x] || 0, seen[x]) + queue.get(x) * 2 * WISH_TURN : at[x] || 0);
+    keep('wishSeen', seen);
     // Желание стоит свой срок, потом место получает тот, кого не просили дольше всех. Нужное игроку, то есть поставленное не нами, остаётся.
     const pick = (list, n) => { const stay = list.filter((x) => have.includes(x) && (!mine.has(x) || fresh(x))).slice(0, n); return [...stay, ...list.filter((x) => !stay.includes(x)).sort((a, b) => turn(a) - turn(b)).slice(0, n - stay.length)]; };
     const rare = [...queue.keys()], some = Math.min(gratis.length, Math.max(1, have.length - rare.length)); // бесплатные подарки идут сотнями: им хватает одного места, остальные редкому
