@@ -6486,6 +6486,31 @@ def test_clear_super_mining_hybrid_balances_singles(web):
     assert sorted(e["itemId"] for e in site.did("placeFromStorage")) == ["SG", "WG"]
 
 
+@pytest.mark.parametrize(("chosen", "trip", "least", "most"), [
+    ({}, 60_000, 2, 3.1),  # три ящика по минуте, а не 15 минут, как было до 31.12.2026
+    ({"careful": False}, 60_000, 2, 3.1),
+    ({"clearSuper": False}, 60_000, 14.9, 15.1),
+    ({}, 900_000, 14.9, 15.2),  # галочка есть, а бонуса в игре нет: ходка обычная
+])  # fmt: skip
+def test_clear_super_mining_comes_when_the_boxes_are_full(web, chosen, trip, least, most):
+    browser = web(with_items(*workers()))
+    site = browser.site
+    site.trip, site.brains = trip, 3
+    site.extra = {"playerStatus": {"useBrain": 0}}  # с ним тестовый сайт ведёт счёт ходкам
+    site.objects = [o for o in site.objects if o["item"] != "@WG"]
+    site.objects += [site.obj(70 + n, "TREE", 70 + n * 3, 70, materialCount=50) for n in range(2)]
+    site.stored = [{"item": "@WG", "count": 2}]
+    settings = {"goal": "clear", "clearSuper": True} | chosen
+    page = browser.open(**{"autozf.settings": settings})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert site.did("gain")
+    left = (state(page)["nextAt"] - page.evaluate("Date.now()")) / 60e3
+    assert least < left <= most
+    if chosen == {} and trip == 60_000:
+        assert any("наберётся по 3 ящика" in line for line in log_of(page))
+
+
 def test_clear_super_mining_checkbox_is_off_by_default_and_remembered(web):
     browser = web()
     page = browser.open(**{"autozf.guests.1.103.777": busy_day()})

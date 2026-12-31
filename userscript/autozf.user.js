@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.43.2
+// @version      1.43.3
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.43.2';
+  const VERSION = '1.43.3';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -212,7 +212,7 @@
       ['Чего не делает', ['Не покупает постройки, не сажает ради заданий и не дарит вещи со склада. Задания закрываются, только если сошлось само.']], ['Как часто', [OFTEN]]],
     clear: [['По шагам', ['Выбираете остров: Домашний или уже открытый бесплатный остров (либо тот, к которому достроена бесплатная пристань). Закрытые и платные острова выбрать нельзя.', 'Смотрит, что осталось на выбранном острове: деревья, камни или и то и другое, по режиму ниже.', 'Ставит рабочих со склада: обычно сначала пары (они быстрее), а при включённой галочке «Супер добыча» — сначала одиночных (под бонусом два одиночных за 2 мозга рубят вдвое больше пары).', 'Рабочих, которые этому режиму не нужны, отправляет домой, забирает у них готовое и убирает на склад.', 'Повара и других (в том числе с домашнего острова, если чистится другой) убирает, только если не хватает мозгов или места. Продукты начатых блюд возвращаются.', 'Собирает брёвна и камни, сразу открывает найденные сундуки и отправляет рабочих снова.']],
       ['На что тратит', ['Ни на что: ничего не покупает и не продаёт брёвна и камни.']],
-      ['Чего не делает', ['Не сажает и не собирает урожай, к друзьям не ходит.', 'Ничего не удаляет с поля. Исключение одно: грядки, если вы поставили галочку ниже.']], ['Как часто', [OFTEN, 'Когда рубить больше нечего, напишет «Готово».']]],
+      ['Чего не делает', ['Не сажает и не собирает урожай, к друзьям не ходит.', 'Ничего не удаляет с поля. Исключение одно: грядки, если вы поставили галочку ниже.']], ['Как часто', [OFTEN, 'С галочкой «Супер добыча», пока бонус в игре действует, примерно раз в 3 минуты: рабочий набирает три ящика и ждёт, пока их заберут.', 'Когда рубить больше нечего, напишет «Готово».']]],
     crops: [['По шагам', ['Собирает всё созревшее.', 'Сажает растения из вашего списка: по кругу поровну или каждое до нужного количества.', 'Считает, сколько посажено, и показывает это под целью.']],
       ['На что тратит', ['Монеты только на семена.']],
       ['Чего не делает', ['Не продаёт урожай: он копится на складе.', 'Не докупает грядки, не варит, не отправляет рабочих, к друзьям не ходит.', '«Супер-урожай» не включает: это делаете вы.']], ['Как часто', [OFTEN]]],
@@ -4426,6 +4426,14 @@ const walk = guests().walk; // у кого не было мест или лим�
   let walkLeft = true, hurry = false; // walkLeft: обход не закончен; hurry: человек просит начать сейчас
   const WALKS = { guests: 'walkAt', treasure: 'huntAt' }; // цели, которые ходят раз в сутки, и где лежит срок следующего обхода
   const walkRest = () => (WALKS[goal()] ? Math.min(DAY, Math.max(0, store.get(WALKS[goal()] + '.' + store.get('user', ''), 0) - Date.now())) : 0);
+  // «Супер-добыча»: ходка длится минуту, рабочий копит три ящика и встаёт, пока их не заберут. Через сколько первый из них наберёт свои три; null — ускорения сейчас нет.
+  const BOXES = 3, QUICK = 2 * MINUTE;
+  function boxesFull() {
+    if (!clearing() || !settings.clearSuper) return null;
+    const crew = G.filter((o) => isWorker(o) && o.target && o.target.id), trip = (o) => o.jobEndTime - o.jobStartTime, quick = (o) => trip(o) > 0 && trip(o) <= QUICK;
+    if (!crew.some(quick)) return null; // галочка стоит, а бонус в игре не включён или кончился
+    return Math.max(0, Math.min(...crew.map((o) => { const n = (o.materials || []).length; return n >= BOXES ? 0 : quick(o) ? o.jobEndTime + (BOXES - 1 - n) * trip(o) - now() : Infinity; })));
+  }
   async function full() { // полный круг; возвращает, сколько ждать следующего
     const began = Date.now();
     walkLeft = true; freshRound(); careNote();
@@ -4456,9 +4464,10 @@ const walk = guests().walk; // у кого не было мест или лим�
     const times = ripe() || idleCook() || (risen && on('bury') && (S.burySlots || []).some((x) => x.enabled && !x.user)) /* откопались в конце круга, а места для соседей пустые */ ? [t] : [...G.map((o) => o.jobFinishTime || o.jobEndTime), S.buriedBy ? S.buriedUntil : 0].filter((x) => x > t), signed = (n) => (n >= 0 ? '+' : '−') + Math.abs(n).toLocaleString('ru');
     say('круг закончен: опыт ' + signed(S.experience - was.xp) + ', монеты ' + signed(S.gameMoney - was.coins));
     const daily = (touring() || hunting()) && !walkLeft, [least, most] = settings.careful ? [15, 60] : [1, 15], back = settings.careful && WALKS[goal()] && walkLeft, ready1 = back ? 0 : times.length ? Math.min(...times) - t : most * MINUTE;
-    const wait = daily ? Math.max(began + DAY - Date.now(), MINUTE) : Math.min(Math.max(ready1 + 5e3, least * MINUTE), most * MINUTE);
+    const boxes = daily ? null : boxesFull();
+    const wait = daily ? Math.max(began + DAY - Date.now(), MINUTE) : boxes !== null ? Math.max(boxes + 1e3, MINUTE) : Math.min(Math.max(ready1 + 5e3, least * MINUTE), most * MINUTE);
     if (settings.careful && !daily) {
-      const why = back ? 'обход не закончен, потом вернусь к оставшимся' : ready1 + 5e3 < least * MINUTE ? 'круги идут не чаще раза в ' + least + ' минут' : ready1 < most * MINUTE ? 'раньше ничего не созреет и рабочие не вернутся' : 'готового долго не будет, проверю раз в час';
+      const why = boxes !== null ? 'супер добыча, к этому времени у рабочих наберётся по ' + BOXES + ' ящика' : back ? 'обход не закончен, потом вернусь к оставшимся' : ready1 + 5e3 < least * MINUTE ? 'круги идут не чаще раза в ' + least + ' минут' : ready1 < most * MINUTE ? 'раньше ничего не созреет и рабочие не вернутся' : 'готового долго не будет, проверю раз в час';
       if (told.pause !== why) say('жду ' + Math.round(wait / MINUTE) + ' мин: ' + why);
       told.pause = why;
     }
