@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.43.1
+// @version      1.43.2
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.43.1';
+  const VERSION = '1.43.2';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -3925,7 +3925,10 @@ const walk = guests().walk; // у кого не было мест или лим�
     const never = stuckMissions(); // то, что просили для задания, которое не закрыть, тоже уступает место
     for (const q of activeMissions()) if (never.has(bare(q.item))) for (const t of needs().missions[bare(q.item)].tasks) if (t.type === 'cook') for (const g of (needs().recipe[bare((t.item || [])[0])] || {}).ingridients || []) parts.add(bare(g.item));
     const mine = new Set(store.get('wishes.' + user, [])); // что ставили сами: постройку уже могли достроить или отложить, а желание держало бы место вечно
-    const at = store.get('wishAt.' + user, {}), t0 = Date.now(), fresh = (x) => t0 - (at[x] || 0) < WISH_TURN, turn = (x) => (at[x] || 0) + (queue.get(x) || 0) * 2 * WISH_TURN;
+    const at = store.get('wishAt.' + user, {}), t0 = Date.now(), fresh = (x) => t0 - (at[x] || 0) < WISH_TURN, was = store.get('wishSeen.' + user, {}), seen = Object.fromEntries([...queue.keys()].map((x) => [x, was[x] || t0]));
+    // Срок ожидания у второй и третьей группы идёт с того дня, как вещь понадобилась: 31.12.2026 Бамбук и Лилии, которых ещё не просили, обошли болты.
+    const turn = (x) => (queue.get(x) ? Math.max(at[x] || 0, seen[x]) + queue.get(x) * 2 * WISH_TURN : at[x] || 0);
+    keep('wishSeen', seen);
     // Желание стоит свой срок, потом место получает тот, кого не просили дольше всех. Нужное игроку, то есть поставленное не нами, остаётся.
     const pick = (list, n) => { const stay = list.filter((x) => have.includes(x) && (!mine.has(x) || fresh(x))).slice(0, n); return [...stay, ...list.filter((x) => !stay.includes(x)).sort((a, b) => turn(a) - turn(b)).slice(0, n - stay.length)]; };
     const rare = [...queue.keys()], some = Math.min(gratis.length, Math.max(1, have.length - rare.length)); // бесплатные подарки идут сотнями: им хватает одного места, остальные редкому

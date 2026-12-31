@@ -3881,7 +3881,7 @@ def test_wishes_for_a_quest_gift_that_is_never_free(web, goal):
     assert "GARLIC" in [e["itemId"] for e in site.did("add")]
 
 
-def wishes(web, slots, *, ours=(), hours=None, storage=None, free=0, goal="story"):
+def wishes(web, slots, *, ours=(), hours=None, storage=None, free=0, goal="story", seen=None):
     """Задание просит дом 3-го уровня. Возвращает, что бот поставил в желания, и его записи."""
     parts = [thing(x, gift=True) for x in ("PIPE", "BOLT", "NUT", "WOOD", "TILE", "OLD")]
     more, quest = doing(("upgradeBuilding", HOUSE, 1, {"level": 3}))
@@ -3896,6 +3896,7 @@ def wishes(web, slots, *, ours=(), hours=None, storage=None, free=0, goal="story
         "autozf.settings": {"goal": goal}, "autozf.guests.1.103.777": busy_day(),
         "autozf.wishes.1.103.777": list(ours),
         "autozf.wishAt.1.103.777": {k: now - h * 36e5 for k, h in (hours or {}).items()},
+        "autozf.wishSeen.1.103.777": {k: now - h * 36e5 for k, h in (seen or {}).items()},
     })  # fmt: skip
     launch(page)
     wait_state(page, "s.cycles === 1 && s.nextAt && !s.problem")
@@ -3932,6 +3933,20 @@ def test_wishes_take_turns(web, ours, hours, expected):
     asked, _, page = wishes(web, ["@PIPE", "@BOLT"], ours=ours, hours=hours)
     assert asked == expected
     assert any("(вместо: " in line for line in log_of(page)) == bool(expected)
+
+
+@pytest.mark.parametrize(
+    ("seen", "first"), [({}, "BOLT"), ({"PIPE": 20}, "BOLT"), ({"PIPE": 40}, "PIPE")]
+)
+def test_what_we_can_make_does_not_jump_the_queue(web, monkeypatch, seen, first):
+    """31.12.2026: Бамбук и Лилии ещё не просили ни разу, и они обошли болты, которые взять негде."""
+    mark = "const self = (i) => from.has(i)"
+    assert SOURCE.count(mark) == 1
+    monkeypatch.setitem(
+        globals(), "SOURCE", SOURCE.replace(mark, "const self = (i) => i === 'PIPE' || from.has(i)")
+    )
+    asked, _, _ = wishes(web, [None], hours={"BOLT": 14, "NUT": 13, "WOOD": 13}, seen=seen)
+    assert asked == [(first, 0)]
 
 
 def test_wish_that_stays_after_its_turn_starts_a_new_term(web):
