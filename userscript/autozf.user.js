@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.43.3
+// @version      1.43.4
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.43.3';
+  const VERSION = '1.43.4';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -463,6 +463,14 @@
     if ((e.action === 'sell' && e.itemId && setOf(e.itemId)) || (e.action === 'sendGift' && setOf((e.gift || {}).item))) return true; // не продаём и не дарим вовсе
     return [...(e.action === 'remoteExchange' ? e.give || [] : []), ...spent.flatMap((c) => c.materials || [])].some((x) => setOf(x.item) && !freeSet(x.item));
   }
+  // «Суперы» (просьба 31.12.2026): ускорители на время. Время идёт с включения, поэтому включает их только игрок. Со склада бот их не берёт, не продаёт и не дарит,
+  // а подарок, который включился бы от одного принятия, оставляет в окне подарков.
+  const buffOf = (id) => { const i = IT[bare(id || '')]; return i ? [i, ...[i.item, ...(i.items || []).map((x) => (x && x.item) || x)].filter((x) => typeof x === 'string').map((x) => IT[bare(x)])].find((x) => x && /Buff$/.test(x.type || '')) : undefined; };
+  const isSuper = (id) => /^(boxStorage|storageBox|buffBox)$|Buff$/.test((IT[bare(id || '')] || {}).type || '') && !!buffOf(id);
+  const burns = (g) => /Buff$|^buffBox$/.test((IT[bare((g || {}).item || '')] || {}).type || ''); // набор (boxStorage) ложится на склад и ждёт, сам бонус включается сразу
+  const spendsSuper = (e) => isSuper(e.itemId) || isSuper((e.gift || {}).item) || (['applyGift', 'cancelGift'].includes(e.action) && burns((S.gifts || []).find((g) => g.id === (e.gift || {}).id)));
+  // Сколько ещё действует бонус этого вида. field и most: у некоторых под тем же именем обычный срок (растения 12 часов), это не ускорение.
+  const buffLeft = (type, field, most) => Math.max(0, ...((S.buffs || {}).list || []).map((x) => [IT[bare(typeof x.item === 'string' ? x.item : (x.item || {}).id)] || {}, (x.expire || {}).endDate || 0]).filter(([i]) => i.type === type && i[field] <= most).map(([, end]) => end - now()));
   // Зомбаксы (просьба 25.12.2026 «исключить все возможности траты»). У каждого действия своя проверка: что игра списывает за него, когда его шлёт сам игрок.
   // Не нашли предмет или цену, действия нет ни здесь, ни в GRATIS, — не отправляем. Откуда известно: docs/client.md, «Где игра берёт зомбаксы».
   const paidThing = (i) => !!(i.buyCash || i.saleBuyCash || i.buyReal || i.originalBuyReal), wantsCash = (list) => (list || []).some((m) => bare(m.item || '') === 'CASH');
@@ -519,7 +527,7 @@
     return out;
   }
   function harmless(e) { // последняя проверка перед отправкой: ничего за зомбаксы
-    if (!ALLOWED.has(e.action)) return false;
+    if (!ALLOWED.has(e.action) || spendsSuper(e)) return false;
     if (parcel) return ['gameState', 'getInfo'].includes(e.action) || (e.action === 'sendGift' && e.gift.user === parcel.uid && e.gift.count === 1 && parcel.ids.has(bare(e.gift.item)) && (S.collectionItems[bare(e.gift.item)] || 0) > 0);
     if (takesSet(e) || costly(e)) return false;
     const i = IT[bare(e.itemId || '')];
@@ -1279,7 +1287,7 @@
     const W = (map[0] || []).length * 2 || 128, H = map.length * 2 || 128;
     const cells = new Array(W * H).fill(null), wall = { price: Infinity };
     const mark = (o, value) => { const [x, y, w, h] = rectOf(o); for (let i = Math.max(0, x); i < Math.min(W, x + w); i++) for (let j = Math.max(0, y); j < Math.min(H, y + h); j++) cells[i * H + j] = cells[i * H + j] ? wall : value; };
-    const pair = /Double$/.test(IT[itemId].type), yields = (o) => !settings.clearSuper && pair && T(o) === kind + 'Grave' && movable(o);
+    const pair = /Double$/.test(IT[itemId].type), yields = (o) => !superNow() && pair && T(o) === kind + 'Grave' && movable(o);
     const price = (o) => (yields(o) ? 1e8 : !isWorker(o) && movable(o) ? (atHome(o) ? 1 : 10) : !beds || !isBed(o) ? Infinity : T(o) !== 'seed' ? 1e2 : o.jobFinishTime <= now() ? 1e4 : 1e6);
     for (let i = 0; i < W; i++) for (let j = 0; j < H; j++) if (!isOpen(i, j)) cells[i * H + j] = wall;
     for (const o of G) if (!gone.has(o.id)) mark(o, { o, price: price(o) });
@@ -1301,7 +1309,7 @@
   // Кто работает: по очереди виду, у которого пока меньше сил; обычно внутри вида сначала пары, а при «Супер добыче» — сначала одиночные. Мозгов больше, чем есть, не занимаем.
   function chooseCrew(units, limit, room) {
     const kinds = Object.keys(room).filter((k) => room[k] > 0), force = { wood: 0, stone: 0 }, count = { wood: 0, stone: 0 }, crew = [];
-    const singlesFirst = settings.clearSuper === true;
+    const singlesFirst = superNow();
     const rest = [...units].sort((a, b) => (singlesFirst ? a.pair - b.pair : b.pair - a.pair) || a.cost - b.cost || a.rank - b.rank);
     const next = (k) => count[k] < room[k] && rest.find((u) => u.kind === k && u.cost <= limit);
     for (;;) {
@@ -1361,7 +1369,7 @@
   const tallyUp = (list) => Object.entries(list.reduce((a, id) => ({ ...a, [id]: (a[id] || 0) + 1 }), {})).map(([id, n]) => nm(id) + ' (' + n + ')').join(', ') || 'нет';
   const teams = (list) => ['wood', 'stone'].map((k) => { const n = (pair) => list.filter((u) => u.kind === k && u.pair === pair).length; return (k === 'wood' ? 'дровосеки' : 'камнетёсы') + ': пар ' + n(true) + ', одиночных ' + n(false); }).join('; ');
   function planText(p) {
-    return 'очистка' + (home ? '' : ' («' + nm(place) + '»)') + ': режим «' + CUTS[settings.clearFirst] + '»' + (settings.clearSuper ? ', супер добыча (сначала одиночные)' : '') + ', удаление грядок ' + (settings.clearPlots ? 'разрешено' : 'запрещено') + '. Мозги: всего ' + p.total + (p.temporary ? ' (временных ' + p.temporary + ')' : '') + (selfBrain() ? ', занят персонажем 1' : '') + ', у других рабочих ' + p.others + ', очистке можно отдать до ' + p.limit + '. На поле ' + teams(p.field) + '. На складе ' + teams(p.shelf);
+    return 'очистка' + (home ? '' : ' («' + nm(place) + '»)') + ': режим «' + CUTS[settings.clearFirst] + '»' + (!settings.clearSuper ? '' : superNow() ? ', супер добыча (сначала одиночные)' : ', бонус «Супер-добыча» сейчас не действует: порядок обычный') + ', удаление грядок ' + (settings.clearPlots ? 'разрешено' : 'запрещено') + '. Мозги: всего ' + p.total + (p.temporary ? ' (временных ' + p.temporary + ')' : '') + (selfBrain() ? ', занят персонажем 1' : '') + ', у других рабочих ' + p.others + ', очистке можно отдать до ' + p.limit + '. На поле ' + teams(p.field) + '. На складе ' + teams(p.shelf);
   }
   function whyNoMore(p) { // только то, что бот посчитал сам
     const why = [], left = p.shelf.filter((u) => p.room[u.kind] > 0), n = {};
@@ -1382,7 +1390,7 @@
     if (idle.length) why.push('стоят без работы: ' + tallyUp(idle.map((u) => u.item)) + (idle.every((u) => u.cost > p.spare) ? ', мозгов свободно ' + p.spare : ''));
     return why.join('; ');
   }
-  let crewNow = null, toldPlan = '', toldSum = '', roomNote = '', clearErr = '', toldClearErr = ''; // crewNow: кому давать работу; null: всем, это не «Очистка»
+  let toldKept = '', crewNow = null, toldPlan = '', toldSum = '', roomNote = '', clearErr = '', toldClearErr = ''; // crewNow: кому давать работу; null: всем, это не «Очистка»
   // Как это делает игрок: собрать готовое, отправить домой, забрать то, что осталось, и пустого убрать на склад.
   async function storeAway(list, why, stay = false) { // list: объекты с поля; вернёт, все ли ушли
     const ids = list.map((o) => o.id), here = () => ids.map((id) => G.find((o) => o.id === id)).filter(Boolean), sent = [], dropped = [];
@@ -1453,7 +1461,7 @@
       if (G.some((o) => o.id === me || (bare(o.item) === u.item && o.x === spot.x && o.y === spot.y))) { put.push(u); spare -= u.cost; }
       else { banned.set(u.item, Date.now() + 36e5); say('не удалось поставить «' + nm(u.item) + '»: сервер его не поставил' + answerTo('placeFromStorage') + '. Час не пробую', true); }
     }
-    if (put.length) say('поставил со склада: ' + tallyUp(put.map((u) => u.item)) + '. Причина: ' + [...new Set(put.map((u) => u.item))].map((x) => nm(x) + (settings.clearSuper ? ' — супер добыча (1 мин)' : ' делает ходку за ' + Math.round((IT[x].gainTime || 0) / 60) + ' мин') + ', занимает мозгов ' + brainCost({ item: '@' + x })).join('; '));
+    if (put.length) say('поставил со склада: ' + tallyUp(put.map((u) => u.item)) + '. Причина: ' + [...new Set(put.map((u) => u.item))].map((x) => nm(x) + (superNow() ? ' — супер добыча (1 мин)' : ' делает ходку за ' + Math.round((IT[x].gainTime || 0) / 60) + ' мин') + ', занимает мозгов ' + brainCost({ item: '@' + x })).join('; '));
     if (!alive()) return say('расстановка рабочих прервана, продолжу её при следующем запуске', true);
     // 3. Итог по тому, что получилось.
     p = clearPlan();
@@ -1615,7 +1623,9 @@
     tally('works'); step = '';
     refusalNote(); goalNote();
   }
-  const boost = () => Math.max(0, ...((S.buffs || {}).list || []).filter((x) => (IT[bare(typeof x.item === 'string' ? x.item : (x.item || {}).id)] || {}).type === 'fixHarvestTimeBuff').map((x) => ((x.expire || {}).endDate || 0) - now()));
+  const boost = () => buffLeft('fixHarvestTimeBuff', 'harvestTime', 600);
+  const mining = () => buffLeft('fixGainTimeBuff', 'gainTime', 120); // только «Супер-добыча» и кофе для рабочих: урожай, поиск и «Минутка» рубку не ускоряют
+  const superNow = () => settings.clearSuper && mining() > 0;
   // Цель «Растить урожай»: { mode: 'cycle' | 'count', list: [{ id, n }], then }. По кругу поровну; или сначала нужное число, потом then.
   function cropPlan(who = store.get('user', '')) {
     const p = store.get('plan.' + who, null) || {}, good = (x) => typeof x === 'string' && /^[A-Z]\w{0,40}$/.test(x);
@@ -1631,7 +1641,7 @@
   }
   function goalNote() { // что показать под целью
     if (goal() === 'none') return;
-    const out = { goal: goal(), isle: place, isleName: place === 'main' ? 'Домашний' : nm(place), err: goal() === 'clear' ? clearErr : '', room: goal() === 'clear' ? roomNote : '', wood: targets('wood').length, stone: targets('stone').length, workers: G.filter(isWorker).length, busy: G.filter((o) => isWorker(o) && o.jobEndTime > now()).length, boost: boost() ? Date.now() + boost() : 0, growing: G.filter((o) => T(o) === 'seed').length,
+    const out = { goal: goal(), isle: place, isleName: place === 'main' ? 'Домашний' : nm(place), err: goal() === 'clear' ? clearErr : '', room: goal() === 'clear' ? roomNote : '', wood: targets('wood').length, stone: targets('stone').length, workers: G.filter(isWorker).length, busy: G.filter((o) => isWorker(o) && o.jobEndTime > now()).length, boost: boost() ? Date.now() + boost() : 0, mining: mining() ? Date.now() + mining() : 0, growing: G.filter((o) => T(o) === 'seed').length,
       event: (S.remoteTrickTreating || []).length + (S.remoteThanksgiving || []).length + Object.entries(spent).reduce((a, [k, n]) => a + (k === 'tree' ? 0 : n), 0), kinds: goal() === 'guests' ? [...eventKinds().map((k) => [nm(k), givenOf(k) + (spent[k] || 0), LIMIT.kind]), ['сборы с Чудо-ели', cones().length, FEST.trees]] : [] };
     const was = store.get('goalNow.' + user, {}), done = (x, k) => (k === 'both' ? !x.wood && !x.stone : !x[k]), mode = settings.clearFirst;
     if (goal() === 'clear' && !clearErr && place === settings.clearIsland && done(out, mode) && was.goal === 'clear' && (was.isle || 'main') === place && !done(was, mode)) say((home ? 'остров очищен' : 'остров «' + nm(place) + '» очищен') + (mode === 'both' ? ': на открытой земле не осталось ни деревьев, ни камней' : ' (режим «' + CUTS[mode] + '»): на открытой земле не осталось ' + (mode === 'wood' ? 'деревьев' : 'камней')));
@@ -2852,7 +2862,8 @@
     step = 'crops';
     let picked = 0;
     let refuse = goal() === 'story' ? openTasks('cancelGift').reduce((a, x) => a + x.left, 0) : 0; // «Откажись от подарков»: только от бесплатных
-    if (on('takeGifts')) for (const g of S.gifts || []) ev.push({ type: 'gift', action: refuse > 0 && g.free && refuse-- ? 'cancelGift' : 'applyGift', gift: { id: g.id } });
+    const untaken = (S.gifts || []).filter(burns), gifts = (S.gifts || []).filter((g) => !burns(g));
+    if (on('takeGifts')) for (const g of gifts) ev.push({ type: 'gift', action: refuse > 0 && g.free && refuse-- ? 'cancelGift' : 'applyGift', gift: { id: g.id } });
     // ежедневный бонус: рулетка раз в сутки, когда наступило dailyBonus.playFrom (plan_daily_bonus)
     if (on('bonus') && S.dailyBonus && S.dailyBonus.playFrom != null && S.dailyBonus.playFrom <= t) { ev.push({ type: 'dailyBonus', action: 'play' }); say('ежедневный бонус'); }
     if (on('crops')) for (const o of route(G.filter((x) => T(x) === 'slag' || (T(x) === 'seed' && x.jobFinishTime <= t)))) {
@@ -2908,9 +2919,11 @@
     for (const [id, n] of Object.entries(swaps)) { ev.push(item('collect', { itemId: id, count: n })); say('меняю коллекцию «' + nm(id) + '» (' + n + ')' + (openTasks('collect').some((t) => t.items.includes(id)) ? ': просит задание' : on('allSets') ? ': разрешён полный обмен' : ': нужна награда, ' + ((IT[id] || {}).prizes || []).map((p) => bare(p.item || '')).filter((x) => x !== 'XP' && (IT[x] || {}).type === 'storage').map(nm).join(', '))); }
     if (ordinary()) setsNote(swaps);
     if (on('answer')) invited(S.gifts || []);
-    if ((S.gifts || []).length && on('takeGifts')) {
-      const thanks = S.gifts.filter((g) => /спасибо/i.test(g.msg || '')).length; // такие шлёт сама игра, когда хозяин забирает наш пряник
-      say('принял подарков из окна подарков: ' + S.gifts.length + (thanks ? ', из них в благодарность за наш стук ' + thanks : ''));
+    const keeps = [...new Set(untaken.map((g) => nm(bare(g.item))))].join(', ');
+    if (keeps !== toldKept && on('takeGifts')) { toldKept = keeps; if (keeps) say('оставил в окне подарков: ' + keeps + '. Это ускоритель, он включился бы сразу. Примите его сами, когда будет нужно'); }
+    if (gifts.length && on('takeGifts')) {
+      const thanks = gifts.filter((g) => /спасибо/i.test(g.msg || '')).length; // такие шлёт сама игра, когда хозяин забирает наш пряник
+      say('принял подарков из окна подарков: ' + gifts.length + (thanks ? ', из них в благодарность за наш стук ' + thanks : ''));
     }
     if (reap.length) { await take(await act(reap)); await restart(); }
     tally('crops'); step = 'works';
@@ -4429,7 +4442,7 @@ const walk = guests().walk; // у кого не было мест или лим�
   // «Супер-добыча»: ходка длится минуту, рабочий копит три ящика и встаёт, пока их не заберут. Через сколько первый из них наберёт свои три; null — ускорения сейчас нет.
   const BOXES = 3, QUICK = 2 * MINUTE;
   function boxesFull() {
-    if (!clearing() || !settings.clearSuper) return null;
+    if (!clearing() || !superNow()) return null;
     const crew = G.filter((o) => isWorker(o) && o.target && o.target.id), trip = (o) => o.jobEndTime - o.jobStartTime, quick = (o) => trip(o) > 0 && trip(o) <= QUICK;
     if (!crew.some(quick)) return null; // галочка стоит, а бонус в игре не включён или кончился
     return Math.max(0, Math.min(...crew.map((o) => { const n = (o.materials || []).length; return n >= BOXES ? 0 : quick(o) ? o.jobEndTime + (BOXES - 1 - n) * trip(o) - now() : Infinity; })));
@@ -5149,7 +5162,7 @@ const walk = guests().walk; // у кого не было мест или лим�
     const first = h('select', { ariaLabel: 'Режим очистки' }, ...['wood', 'stone', 'both'].map((k) => option(k, CUTS[k])));
     const superMine = h('input', { type: 'checkbox' });
     const plots = h('input', { type: 'checkbox' });
-    const clear = h('div', {}, h('label', {}, 'Остров', isle), h('p', { className: 'soft', textContent: 'Выбрать можно только Домашний или бесплатный остров (уже открыт или достроена пристань). Закрытые острова показаны для справки и выбрать их нельзя. Если чистится не домашний остров и не хватает мозгов, бот может убрать на склад рабочих с домашнего острова.' }), h('label', {}, 'Режим', first), h('label', { className: 'tick' }, superMine, 'Супер добыча (приоритет одиночных рабочих)'), h('p', { className: 'soft', textContent: 'Включайте на время бонуса «Супер добыча»: все рабочие рубят за минуту, поэтому два одиночных за 2 мозга добывают вдвое больше пары. Приоритет переходит на одиночных (пары могут быть убраны на склад ради мозгов).' }), h('label', { className: 'tick' }, plots, 'Разрешить удаление грядок, в том числе с растениями'), h('p', { className: 'soft', textContent: 'Только если рабочему со склада не хватает места: столько грядок, сколько он займёт, сначала пустые. Растущий урожай на них пропадёт. Другие объекты не удаляются никогда.' })), crops = h('div', { className: 'plan' });
+    const clear = h('div', {}, h('label', {}, 'Остров', isle), h('p', { className: 'soft', textContent: 'Выбрать можно только Домашний или бесплатный остров (уже открыт или достроена пристань). Закрытые острова показаны для справки и выбрать их нельзя. Если чистится не домашний остров и не хватает мозгов, бот может убрать на склад рабочих с домашнего острова.' }), h('label', {}, 'Режим', first), h('label', { className: 'tick' }, superMine, 'Супер добыча (приоритет одиночных рабочих)'), h('p', { className: 'soft', textContent: 'Сам бонус включаете вы: в игре на складе, кнопкой «Использовать». Бот его не тратит. Сначала включите бонус, потом запускайте бота. Галочка действует, только пока идёт «Супер-добыча» или кофе для рабочих; «Супер-урожай», «Супер-поиск» и «Минутка» рубку не ускоряют. Под бонусом рабочие рубят за минуту, поэтому два одиночных за 2 мозга добывают вдвое больше пары. Приоритет переходит на одиночных (пары могут быть убраны на склад ради мозгов).' }), h('label', { className: 'tick' }, plots, 'Разрешить удаление грядок, в том числе с растениями'), h('p', { className: 'soft', textContent: 'Только если рабочему со склада не хватает места: столько грядок, сколько он займёт, сначала пустые. Растущий урожай на них пропадёт. Другие объекты не удаляются никогда.' })), crops = h('div', { className: 'plan' });
     const yards = h('input', { type: 'checkbox' }), story1 = h('div', {}, h('label', { className: 'tick' }, yards, 'Разрешить убирать пустые грядки под постройки'), h('p', { className: 'soft', textContent: 'Когда новой постройке негде встать. Грядки с растениями не трогает, под одну постройку убирает не больше ' + YARD.most + ', на ферме оставляет не меньше ' + YARD.leave + '.' }));
     const go = () => { if (working() && !shared.phase) resume(); };
     yards.onchange = () => { setting('storyPlots', yards.checked); go(); };
@@ -5192,7 +5205,7 @@ const walk = guests().walk; // у кого не было мест или лим�
       if (mark !== drawn) { drawn = mark; drawPlan(p, list); }
       const fresh = now1.goal === g;
       const isleHead = now1.isle && now1.isle !== 'main' ? 'Остров «' + (now1.isleName || now1.isle) + '». ' : '';
-      status.textContent = g === 'clear' ? (!fresh ? '' : now1.err ? now1.err : (now1.isle || 'main') !== settings.clearIsland ? '' : (settings.clearFirst === 'both' ? now1.wood || now1.stone : now1[settings.clearFirst]) ? isleHead + 'Осталось: деревьев ' + now1.wood + ', камней ' + now1.stone + '. Рабочих ' + now1.workers + ', заняты ' + now1.busy + '.' + (now1.room && !settings.clearPlots ? ' ' + now1.room : '') : isleHead + 'Готово: в этом режиме на открытой земле рубить больше нечего.')
+      status.textContent = g === 'clear' ? (!fresh ? '' : now1.err ? now1.err : (now1.isle || 'main') !== settings.clearIsland ? '' : (settings.clearFirst === 'both' ? now1.wood || now1.stone : now1[settings.clearFirst]) ? isleHead + 'Осталось: деревьев ' + now1.wood + ', камней ' + now1.stone + '. Рабочих ' + now1.workers + ', заняты ' + now1.busy + '.' + (now1.room && !settings.clearPlots ? ' ' + now1.room : '') + (now1.mining > Date.now() ? ' «Супер-добыча» действует до ' + new Date(now1.mining).toLocaleString('ru', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) + '.' : settings.clearSuper ? ' «Супер-добыча» в игре сейчас не включена, поэтому порядок обычный.' : '') : isleHead + 'Готово: в этом режиме на открытой земле рубить больше нечего.')
         : g === 'crops' ? (!p.list.length ? 'Добавьте хотя бы одно растение, иначе сажать будет нечего.' : 'Посажено: ' + p.list.map((x) => name(x.id) + ' ' + num(done[x.id] || 0) + (p.mode === 'count' ? ' из ' + num(x.n) : '')).join(', ') + (p.mode === 'count' && done[p.then] && !p.list.some((x) => x.id === p.then) ? ', потом ' + name(p.then) + ' ' + num(done[p.then]) : '') + '.') + (fresh && now1.boost > Date.now() ? ' «Супер-урожай» действует до ' + new Date(now1.boost).toLocaleString('ru', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) + '.' : '')
         : g === 'guests' ? walkText() : g === 'treasure' ? huntText(store.get('huntSum.' + me, null)) : fresh && now1.story ? storyText(now1.story, g) : '';
       status.hidden = !status.textContent;
