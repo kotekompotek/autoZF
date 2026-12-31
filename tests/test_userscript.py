@@ -172,7 +172,7 @@ def wait_state(page, condition):
         page.wait_for_function(
             f"(() => {{ const s = JSON.parse(localStorage.getItem('autozf.state') || '{{}}');"
             f" return {condition}; }})()",
-            timeout=60_000,  # закрытая вкладка изредка держит замок ещё полминуты, новая его ждёт (видно по записи 30.12.2026)
+            timeout=120_000,  # закрытая вкладка держит замок до минуты (31.12.2026: 61,5 с), новая его ждёт
         )
     except Error as error:
         try:
@@ -3881,9 +3881,12 @@ def test_wishes_for_a_quest_gift_that_is_never_free(web, goal):
     assert "GARLIC" in [e["itemId"] for e in site.did("add")]
 
 
-def wishes(web, slots, *, ours=(), hours=None, storage=None, free=0, goal="story", seen=None):
+def wishes(
+    web, slots, *, ours=(), hours=None, storage=None, free=0, goal="story", seen=None, cash=()
+):
     """Задание просит дом 3-го уровня. Возвращает, что бот поставил в желания, и его записи."""
-    parts = [thing(x, gift=True) for x in ("PIPE", "BOLT", "NUT", "WOOD", "TILE", "OLD")]
+    names = ("PIPE", "BOLT", "NUT", "WOOD", "TILE", "OLD")
+    parts = [thing(x, gift=True, **({"buyCash": 2} if x in cash else {})) for x in names]
     more, quest = doing(("upgradeBuilding", HOUSE, 1, {"level": 3}))
     first = needs(TILE=1, **({PEACE: free} if free else {}))
     house = building(HOUSE, first, needs(PIPE=20, BOLT=15), needs(NUT=15, WOOD=15))
@@ -3947,6 +3950,30 @@ def test_what_we_can_make_does_not_jump_the_queue(web, monkeypatch, seen, first)
     )
     asked, _, _ = wishes(web, [None], hours={"BOLT": 14, "NUT": 13, "WOOD": 13}, seen=seen)
     assert asked == [(first, 0)]
+
+
+@pytest.mark.parametrize(("slots", "ours", "cash", "expected"), [
+    # три детали за зомбаксы и одно место продукту, хотя деталей хватило бы на все четыре
+    ([None] * 4, [], ["BOLT", "NUT", "WOOD"], {"BOLT", "NUT", "WOOD", "PIPE"}),
+    ([None] * 3, [], ["BOLT", "NUT", "WOOD"], {"BOLT", "NUT", "PIPE"}),
+    ([None], [], ["BOLT"], {"BOLT"}),  # место одно: оно детали
+    ([None] * 2, [], ["WOOD"], {"WOOD", "PIPE"}),
+    (["@PIPE", None], [], ["BOLT", "NUT"], {"BOLT"}),  # продукт поставил игрок: второго не надо
+])  # fmt: skip
+def test_wishes_keep_one_place_for_what_friends_give_in_bulk(web, slots, ours, cash, expected):
+    asked, _, _ = wishes(web, slots, ours=ours, cash=cash)
+    assert {x for x, _ in asked} == expected
+
+
+@pytest.mark.parametrize(("ours", "expected"), [(["PIPE"], [("BOLT", 0)]), ([], [])])
+def test_a_less_needed_part_gives_way_at_once(web, monkeypatch, ours, expected):
+    """Сосед-бот дарит в сутки одну деталь из желаний: труба, которую мы делаем сами, перехватила бы болт."""
+    mark = "const self = (i) => from.has(i)"
+    assert SOURCE.count(mark) == 1
+    source = SOURCE.replace(mark, "const self = (i) => i === 'PIPE' || from.has(i)")
+    monkeypatch.setitem(globals(), "SOURCE", source)
+    asked, _, _ = wishes(web, ["@PIPE"], ours=ours, hours={"PIPE": 1}, cash=["PIPE", "BOLT"])
+    assert asked == expected  # поставленное игроком не трогаем
 
 
 def test_wish_that_stays_after_its_turn_starts_a_new_term(web):

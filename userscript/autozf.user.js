@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.43.2
+// @version      1.44.0
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.43.2';
+  const VERSION = '1.44.0';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -3932,7 +3932,12 @@ const walk = guests().walk; // у кого не было мест или лим�
     // Желание стоит свой срок, потом место получает тот, кого не просили дольше всех. Нужное игроку, то есть поставленное не нами, остаётся.
     const pick = (list, n) => { const stay = list.filter((x) => have.includes(x) && (!mine.has(x) || fresh(x))).slice(0, n); return [...stay, ...list.filter((x) => !stay.includes(x)).sort((a, b) => turn(a) - turn(b)).slice(0, n - stay.length)]; };
     const rare = [...queue.keys()], some = Math.min(gratis.length, Math.max(1, have.length - rare.length)); // бесплатные подарки идут сотнями: им хватает одного места, остальные редкому
-    const best = [...pick(gratis, some), ...pick(rare, have.length - some)], todo = best.filter((x) => !have.includes(x));
+    // Раз в сутки сосед-бот дарит одну вещь из желаний, и всегда ту, что игра продаёт за зомбаксы (8 ночей из 8, docs/client.md). Поэтому такие места держат только самые нужные детали:
+    // менее нужная рядом перехватила бы подарок. Одно место остаётся продуктам и краскам: их соседи не берут, зато друзья дарят помногу.
+    const own = rare.filter((x) => have.includes(x) && !mine.has(x)).slice(0, have.length - some), rest = rare.filter((x) => !own.includes(x)), dear = (x) => IT[x].buyCash > 0, room = have.length - some - own.length;
+    const parted = rest.filter(dear), grown = rest.filter((x) => !dear(x)), soft = Math.min(grown.length, Math.max(room > 1 && !own.some((x) => !dear(x)) ? 1 : 0, room - parted.length));
+    const top = [0, 1, 2].reduce((a, r) => [...a, ...pick(parted.filter((x) => queue.get(x) === r), room - soft - a.length)], []);
+    const best = [...pick(gratis, some), ...own, ...top, ...pick(grown, soft)], todo = best.filter((x) => !have.includes(x));
     const slots = have.map((w, i) => [w, i]).filter(([w]) => !w || ((free.has(w) || parts.has(w) || mine.has(w)) && !best.includes(w))).sort((a, b) => !!a[0] - !!b[0]).map(([, i]) => i);
     // «Сюжет»: места заняты тем, чего не просят ни стройки, ни задания, а подаркам для них встать некуда. Уступает столько мест, сколько нужно.
     const need = todo.filter((x) => free.has(x)).length;
