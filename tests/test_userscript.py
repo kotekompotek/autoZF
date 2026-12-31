@@ -3687,6 +3687,125 @@ def test_ready_sets_come_before_a_long_crop(web, chosen, gone):
     assert sum(e["count"] for e in site.did("collect")) == gone
 
 
+SWAPS = {"goal": "story", "setTrades": True, "upgrade": False}
+SHOP = {"id": "SHOP", "type": "traderGrave", "name": "Торговец", "objAnim": ["small"]}
+
+
+def swap_farm(web, chosen, offers, own=9, later=0, deal="", lots=(), extra=()):
+    """Школе из задания нужны три болта. Торговцы друзей 20, 21… предлагают (отдаём, получаем)."""
+    ids = ("C_1", "C_33", *SACRED)
+    sets = [
+        STARS | {"id": c, "name": "Набор " + c, "items": [f"@{c}_1"], "prizes": []} for c in ids
+    ]
+    rows = [*sets, *(STAR | {"id": c + "_1", "name": "Вещь " + c} for c in ids), SHOP,
+            thing("CR_53", sellCoins=2000), thing("CR_99"), thing("PAINT"),
+            building("HUT", needs(PAINT=1), needs(CR_53=3)),
+            quest_of("Q_1", ("upgradeBuilding", "HUT", 1, {"level": 2})),
+            quest_of("Q_9", ("collect", "C_1", later), ("collect", "C_33", 9), chapter="@chapter_love"), *extra]  # fmt: skip
+    browser = web(with_items(*rows))
+    site = browser.site
+    site.deal = deal
+    site.objects += [site.obj(50, "HUT", 50, 50, level=0), site.obj(51, "SHOP", 60, 60)]
+    site.missions = [OPEN, OPEN | {"item": "@Q_9", "disabled": True}]
+    site.extra = {"wishlist": [None] * 5, "collectionItems": {c + "_1": own for c in ids}}
+    site.friends = list(range(20, 20 + len(offers)))
+    side = lambda x: [{"item": f"@{i}", "count": n} for i, n in x.items()]
+    site.fest = {
+        f"1.103.{20 + n}": [
+            site.obj(30, "SHOP", 20, 20, started=True, countExchange=1, user=None, give=side(get), want=side(pay))
+        ]
+        for n, (pay, get) in enumerate(offers)
+    }  # fmt: skip
+    title = lambda i: "Набор " + i if i.startswith("C_") else i
+    for number, pay, get in lots:
+        site.swaps += swap_with_form(number, [(title(i), n) for i, n in get.items()], [(title(i), n) for i, n in pay.items()])  # fmt: skip
+        site.lots[str(number)] = (side(pay), side(get))
+    page = browser.open(**{"autozf.settings": SWAPS | chosen})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    return site, page, [e["give"][0]["item"][1:] for e in site.did("remoteExchange")]
+
+
+@pytest.mark.parametrize(("chosen", "pay", "get", "later", "made"), [
+    ({}, {"C_1": 4}, {"CR_53": 3}, 0, 1),
+    ({"setTrades": False}, {"C_1": 4}, {"CR_53": 3}, 0, 0),
+    ({"setTrades": False, "friendTrades": True}, {"C_1": 4}, {"CR_53": 3}, 0, 0),
+    ({}, {"C_1": 10}, {"CR_53": 3}, 0, 0),  # столько наборов нет
+    ({}, {"C_1": 4}, {"CR_53": 3}, 5, 1),
+    ({}, {"C_1": 5}, {"CR_53": 3}, 5, 0),  # пять из девяти попросит сюжет
+    ({}, {"C_1": 4}, {"CR_99": 3}, 0, 0),  # не та деталь
+    ({}, {"C_1": 4}, {"CR_53": 18}, 0, 0),  # дороже, чем игра даёт получить за сутки
+    ({}, {"C_1_1": 4}, {"CR_53": 3}, 0, 0),  # вещи из коллекций по одной не отдаём
+    ({}, {"PAINT": 1}, {"CR_53": 3}, 0, 0),
+    ({}, {"C_33": 3}, {"CR_53": 3}, 0, 1),  # «Любовные» разрешены и из запаса сюжета
+    ({}, {"C_33": 4}, {"CR_53": 3}, 0, 0),  # но не больше одной за деталь
+    ({}, {"C_33": 5}, {"CR_53": 9}, 0, 0),  # лишние болты в счёт не идут
+    *[({"allSets": True}, {c: 1}, {"CR_53": 3}, 0, 0) for c in SACRED],
+    *[({}, {"C_1": 1, c: 1}, {"CR_53": 3}, 0, 0) for c in SACRED],
+])  # fmt: skip
+def test_spare_sets_go_to_a_friends_trader_for_rare_parts(web, chosen, pay, get, later, made):
+    _, page, gone = swap_farm(web, chosen, [(pay, get)], later=later)
+    assert len(gone) == made
+    if made:
+        assert any("обмен сверен со складом: CR_53 0 → 3" in e["text"] for e in state(page)["log"])
+
+
+def test_swaps_end_when_there_are_enough_parts(web):
+    site, _, gone = swap_farm(web, {}, [({"C_1": 1}, {"CR_53": 2})] * 4)
+    assert len(gone) == 2  # нужно три болта: два, потом ещё два, больше незачем
+    assert site.storage["CR_53"] == 4
+
+
+@pytest.mark.parametrize(("deal", "tries", "told"), [
+    ("robbed", 1, "Больше так не меняюсь"),
+    ("late", 3, "коллекции на месте"),
+    ("gift", 3, "детали лежат в окне подарков"),
+])  # fmt: skip
+def test_swaps_stop_when_the_parts_do_not_come(web, deal, tries, told):
+    """Набор ушёл, а деталей нет: дальше решает человек. Просто отказ обменов не останавливает."""
+    _, page, gone = swap_farm(web, {}, [({"C_1": 1}, {"CR_53": 1})] * 3, deal=deal)
+    assert len(gone) == tries
+    assert any(told in e["text"] for e in state(page)["log"])
+    stop = page.evaluate("JSON.parse(localStorage['autozf.swapStop.1.103.777'] || 'null')")
+    assert bool(stop) == (deal == "robbed")
+
+
+@pytest.mark.parametrize(("chosen", "taken"), [({}, ["12"]), ({"setTrades": False}, [])])
+def test_spare_sets_go_to_the_best_offer_of_the_site(web, chosen, taken):
+    lots = [(11, {"C_1": 6}, {"CR_53": 3}), (12, {"C_1": 2}, {"CR_53": 3}),
+            (13, {"C_29": 1}, {"CR_53": 3}), (14, {"C_1": 1}, {"CR_99": 9})]  # fmt: skip
+    site, page, _ = swap_farm(web, chosen, [], lots=lots)
+    posts = [p.split("/")[2] for p, _ in site.posts if "obmen" in p]
+    assert posts == taken
+    if taken:
+        assert any("обмен сверен со складом" in e["text"] for e in state(page)["log"])
+
+
+def test_swaps_are_off_until_chosen(web):
+    _, page, _ = sets_farm(web, {})
+    tab(page, "Что делать")
+    assert not page.get_by_label("Менять лишние коллекции на редкие детали").is_checked()
+
+
+@pytest.mark.parametrize(("bolts", "first"), [(0, "CUPID"), (9, "SCHOOL")])
+def test_story_first_finishes_what_closes_a_quest(web, bolts, first):
+    """31.12.2026: краски хватало Купидону целиком, но она ждала Школу, которой не хватало ещё и болтов."""
+    school = building("SCHOOL", needs(PAINT=2), needs(CR_53=9))
+    cupid = building("CUPID", needs(PAINT=2), needs(INK=1))
+    rows = [thing("PAINT"), thing("INK"), thing("CR_53"), school, cupid,
+            quest_of("Q_1", ("upgradeBuilding", "SCHOOL", 1, {"level": 2}), chapter="@chapter_love"),
+            quest_of("Q_2", ("upgradeBuilding", "CUPID", 1, {"level": 2}), chapter="@chapter_help")]  # fmt: skip
+    browser = web(with_items(*rows))
+    site = browser.site
+    site.objects += [site.obj(50, "SCHOOL", 50, 50, level=0), site.obj(51, "CUPID", 60, 50, level=0)]  # fmt: skip
+    site.missions = [OPEN, OPEN | {"item": "@Q_2"}]
+    site.storage |= {"PAINT": 2, "INK": 1, "CR_53": bolts}
+    page = browser.open(**{"autozf.settings": {"goal": "story"}, "autozf.guests.1.103.777": busy_day()})  # fmt: skip
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert site.did("upgrade")[0]["objId"] == {"SCHOOL": 50, "CUPID": 51}[first]
+
+
 def test_sets_for_parts_are_off_until_chosen(web):
     _, page, _ = sets_farm(web, {})
     tab(page, "Что делать")
