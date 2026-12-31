@@ -3691,7 +3691,7 @@ SWAPS = {"goal": "story", "setTrades": True, "upgrade": False}
 SHOP = {"id": "SHOP", "type": "traderGrave", "name": "Торговец", "objAnim": ["small"]}
 
 
-def swap_farm(web, chosen, offers, own=9, later=0, deal="", lots=(), extra=()):
+def swap_farm(web, chosen, offers, own=9, later=0, deal="", lots=(), extra=(), **stored):
     """Школе из задания нужны три болта. Торговцы друзей 20, 21… предлагают (отдаём, получаем)."""
     ids = ("C_1", "C_33", *SACRED)
     sets = [
@@ -3720,7 +3720,7 @@ def swap_farm(web, chosen, offers, own=9, later=0, deal="", lots=(), extra=()):
     for number, pay, get in lots:
         site.swaps += swap_with_form(number, [(title(i), n) for i, n in get.items()], [(title(i), n) for i, n in pay.items()])  # fmt: skip
         site.lots[str(number)] = (side(pay), side(get))
-    page = browser.open(**{"autozf.settings": SWAPS | chosen})
+    page = browser.open(**{"autozf.settings": SWAPS | chosen, **stored})
     launch(page)
     wait_state(page, "s.cycles === 1 && s.nextAt")
     return site, page, [e["give"][0]["item"][1:] for e in site.did("remoteExchange")]
@@ -3748,6 +3748,18 @@ def test_spare_sets_go_to_a_friends_trader_for_rare_parts(web, chosen, pay, get,
     assert len(gone) == made
     if made:
         assert any("обмен сверен со складом: CR_53 0 → 3" in e["text"] for e in state(page)["log"])
+
+
+@pytest.mark.parametrize(("on", "made"), [(True, 1), (False, 0)])
+def test_trader_is_checked_when_we_answer_a_knock(web, on, made):
+    """31.12.2026: обход друзей кончился утром, и пять болтов за три «Любовных» прошли мимо."""
+    guests = busy_day() | {"came": ["1.103.20"], "answered": []}
+    chosen = {"setTrades": on, "visits": False}
+    offer = ({"C_33": 3}, {"CR_53": 5})
+    site, page, gone = swap_farm(web, chosen, [offer], **{"autozf.guests.1.103.777": guests})
+    assert len(gone) == made
+    assert site.storage.get("CR_53", 0) == 5 * made
+    assert any(e["text"].startswith("ответный стук: зашёл к") for e in state(page)["log"])
 
 
 def test_swaps_end_when_there_are_enough_parts(web):

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.43.0
+// @version      1.43.1
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.43.0';
+  const VERSION = '1.43.1';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -3879,6 +3879,8 @@ const walk = guests().walk; // у кого не было мест или лим�
       if (ev.length) sentTo.push(u);
       if (ev.length || !p) answered.push(u); else wait[u] = Date.now() + 36e5; // мест или лимита нет: зайдём через час
       if (ev.length) { await take(await act(ev)); gifts += ev.length; }
+      const deal = v && alive() ? friendDeal(v.gameObjects) : null; // обход друзей раз в сутки, а сюда заходим весь день
+      if (deal) await dealWith(deal);
     }
     saveGuests();
     if (!todo.length) return;
