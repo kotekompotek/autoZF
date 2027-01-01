@@ -2034,7 +2034,30 @@ def test_old_consent_is_asked_again_when_terms_change(web):
 
 def workers():
     kinds = {"WG2": "woodGraveDouble", "SG": "stoneGrave", "ROCK": "stone"}
-    return [{"id": i, "type": t, "name": i, "objAnim": ["small"]} for i, t in kinds.items()]
+    return [
+        *({"id": i, "type": t, "name": i, "objAnim": ["small"]} for i, t in kinds.items()),
+        *supers(),
+    ]
+
+
+def supers():
+    """Ускорители и наборы с ними, как в справочнике игры."""
+    kinds = {"GAIN1": ("Gain", "gain", 60), "COOK_1": ("Cook", "cooking", 60)}
+    kinds |= {"HARVEST_1": ("Harvest", "harvest", 300), "HARVEST_4": ("Harvest", "harvest", 43200)}
+    kinds |= {"DIGGER1": ("Digger", "digging", 1800), "GAIN9": ("Gain", "gain", 3600)}
+    rows = []
+    for i, (kind, field, seconds) in kinds.items():
+        buff, name = "BUFF_FIX_" + i, "Супер " + i
+        kind = {"type": f"fix{kind}TimeBuff", f"{field}Time": seconds, "name": name}
+        rows.append({"id": buff, **kind})
+        rows.append({"id": "BS_" + buff, "type": "boxStorage", "items": [{"item": "@" + buff}]})
+        rows[-1] |= {"name": "Набор " + i, "sellCoins": 5}
+    return rows
+
+
+def running(*buffs, left=3_600_000):
+    """Действующие ускорители в состоянии игры: часы тестового сайта начинаются с нуля."""
+    return [{"item": "@BUFF_FIX_" + i, "expire": {"type": "time", "endDate": left}} for i in buffs]
 
 
 def test_goal_clear_places_stored_workers_and_buys_nothing(web):
@@ -6458,6 +6481,7 @@ def test_clear_remote_island_stores_home_workers_for_brains(web):
 def test_clear_super_mining_prefers_singles_and_replaces_pair(web):
     browser = web(with_items(*workers()))
     site = browser.site
+    site.buffs = running("GAIN1")
     site.objects = [o for o in site.objects if o["item"] != "@WG"]
     site.objects += [
         site.obj(61, "WG2", 60, 60),
@@ -6477,6 +6501,7 @@ def test_clear_super_mining_prefers_singles_and_replaces_pair(web):
 def test_clear_super_mining_uses_pairs_when_singles_run_out(web):
     browser = web(with_items(*workers()))
     site = browser.site
+    site.buffs = running("GAIN1")
     site.objects = [o for o in site.objects if o["item"] != "@WG"]
     site.objects += [
         site.obj(70, "TREE", 70, 70, materialCount=5),
@@ -6494,6 +6519,7 @@ def test_clear_super_mining_uses_pairs_when_singles_run_out(web):
 def test_clear_super_mining_hybrid_balances_singles(web):
     browser = web(with_items(*workers()))
     site = browser.site
+    site.buffs = running("GAIN1")
     site.objects = [o for o in site.objects if o["item"] != "@WG"]
     site.objects += [
         site.obj(70, "TREE", 70, 70, materialCount=5),
@@ -6511,6 +6537,105 @@ def test_clear_super_mining_hybrid_balances_singles(web):
     launch(page)
     wait_state(page, "s.cycles === 1 && s.nextAt")
     assert sorted(e["itemId"] for e in site.did("placeFromStorage")) == ["SG", "WG"]
+
+
+@pytest.mark.parametrize(("chosen", "trip", "least", "most"), [
+    ({}, 60_000, 2, 3.1),  # три ящика по минуте, а не 15 минут, как было до 31.12.2026
+    ({"careful": False}, 60_000, 2, 3.1),
+    ({"clearSuper": False}, 60_000, 14.9, 15.1),
+    ({}, 900_000, 14.9, 15.2),  # галочка есть, а бонуса в игре нет: ходка обычная
+])  # fmt: skip
+def test_clear_super_mining_comes_when_the_boxes_are_full(web, chosen, trip, least, most):
+    browser = web(with_items(*workers()))
+    site = browser.site
+    site.trip, site.brains = trip, 3
+    site.buffs = running("GAIN1") if trip == 60_000 else []
+    site.extra = {"playerStatus": {"useBrain": 0}}  # с ним тестовый сайт ведёт счёт ходкам
+    site.objects = [o for o in site.objects if o["item"] != "@WG"]
+    site.objects += [site.obj(70 + n, "TREE", 70 + n * 3, 70, materialCount=50) for n in range(2)]
+    site.stored = [{"item": "@WG", "count": 2}]
+    settings = {"goal": "clear", "clearSuper": True} | chosen
+    page = browser.open(**{"autozf.settings": settings})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert site.did("gain")
+    left = (state(page)["nextAt"] - page.evaluate("Date.now()")) / 60e3
+    assert least < left <= most
+    if chosen == {} and trip == 60_000:
+        assert any("наберётся по 3 ящика" in line for line in log_of(page))
+
+
+@pytest.mark.parametrize(("buffs", "first"), [
+    (["GAIN1"], "WG"),
+    ([], "WG2"),  # галочка стоит, а бонуса нет
+    (["HARVEST_1", "COOK_1", "DIGGER1"], "WG2"),  # суперы другие: рубку не ускоряют
+    (["GAIN9"], "WG2"),  # тот же вид, но ходка не короче обычной
+    (["GAIN1", "ended"], "WG2"),
+])  # fmt: skip
+def test_clear_super_mining_works_only_while_its_own_bonus_is_on(web, buffs, first):
+    browser = web(with_items(*workers()))
+    site = browser.site
+    site.buffs = running(*[b for b in buffs if b != "ended"], left=1 if "ended" in buffs else 3.6e6)
+    site.objects = [o for o in site.objects if o["item"] != "@WG"]
+    site.objects += [site.obj(70 + n, "TREE", 70 + n * 3, 70, materialCount=5) for n in range(3)]
+    site.stored = [{"item": "@WG", "count": 2}, {"item": "@WG2", "count": 1}]
+    site.brains = 2
+    page = browser.open(**{"autozf.settings": {"goal": "clear", "clearSuper": True}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert site.did("placeFromStorage")[0]["itemId"] == first
+    said = any("«Супер-добыча» сейчас не действует" in line for line in log_of(page))
+    assert said == (first == "WG2")
+
+
+@pytest.mark.parametrize("goal", ["none", "story", "clear", "helper"])
+def test_supers_are_left_for_the_player(web, goal):
+    """Набор с ускорителем ложится на склад, а сам ускоритель включился бы сразу: его не берём."""
+    browser = web(with_items(*workers()))
+    site = browser.site
+    site.gifts = [
+        {"id": 1, "item": "@BUFF_FIX_GAIN1", "count": 1, "free": True},
+        {"id": 2, "item": "@BS_BUFF_FIX_GAIN1", "count": 1},
+        {"id": 3, "item": "@CLOVER", "count": 1},
+    ]
+    site.storage |= {"BS_BUFF_FIX_HARVEST_1": 3, "BS_BUFF_FIX_COOK_1": 1}
+    settings = {"goal": goal, "sellExtra": True, "oldStock": True}
+    page = browser.open(**{"autozf.settings": settings})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert sorted(e["gift"]["id"] for e in site.did("applyGift")) == [2, 3]
+    assert not site.did("cancelGift") and not site.did("useStorageItem")
+    assert not [e for e in site.events if "BUFF" in json.dumps(e)]
+    log = log_of(page)
+    assert any("оставил в окне подарков: Супер GAIN1" in line for line in log)
+    assert any("принял подарков из окна подарков: 2" in line for line in log)
+
+
+def test_guard_stops_every_way_to_spend_a_super(web):
+    """Последняя проверка перед отправкой: даже если ошибётся другая часть скрипта."""
+    pack, buff = "BS_BUFF_FIX_GAIN1", "BUFF_FIX_GAIN1"
+    tries = [
+        {"type": "item", "action": "useStorageItem", "itemId": pack},
+        {"type": "item", "action": "sell", "itemId": pack, "count": 1},
+        {"type": "item", "action": "buy", "itemId": buff},
+        {"type": "gift", "action": "sendGift", "gift": {"item": "@" + pack, "count": 1}},
+        {"type": "gift", "action": "applyGift", "gift": {"id": 1}},
+        {"type": "gift", "action": "cancelGift", "gift": {"id": 1}},
+        {"type": "item", "action": "sell", "itemId": "CLOVER", "count": 1},  # обычное проходит
+    ]
+    mark = "    if (on('workers') && !remoteClear) ev.push(...diggers(desk));"
+    source = with_items(*workers())
+    assert source.count(mark) == 1
+    browser = web(source.replace(mark, mark + f" ev.push(...{json.dumps(tries)});"))
+    site = browser.site
+    site.gifts = [{"id": 1, "item": "@" + buff, "count": 1, "free": True}]
+    site.storage |= {pack: 3, "CLOVER": 50}
+    page = browser.open(**{"autozf.settings": {"goal": "none", "oldStock": True}})
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert "CLOVER" in {e["itemId"] for e in site.did("sell")}
+    assert not site.did("applyGift") and not site.did("cancelGift")
+    assert not [e for e in site.events if "BUFF" in json.dumps(e)]
 
 
 def test_clear_super_mining_checkbox_is_off_by_default_and_remembered(web):

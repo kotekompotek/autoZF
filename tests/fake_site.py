@@ -111,6 +111,7 @@ class FakeSite:
         self.pit = {"state": "DIGGING", "users": [{"user": "x", "depth": 7}]}  # яма друга
         self.guarded, self.opened = set(), set()  # у кого сторож; у кого открывали сундуки
         self.orchards, self.ripe, self.watered = set(), set(), []  # сады; созревшие; кого полили
+        self.trip = 0
         self.fest, self.extra = {}, {}  # что ещё стоит у друга; добавка к состоянию игрока
         self.areas, self.islands, self.track_home_brains = (
             [],
@@ -509,6 +510,8 @@ class FakeSite:
             if busy + cost(target) + self.extra["playerStatus"]["useBrain"] > self.brains:
                 return {"type": "alert", "msg": "SERVER_NO_BRAINS"}
             target |= {"jobEndTime": 9_000_000, "target": {"id": event["extraId"]}}
+            if self.trip:  # ходка заданной длины, как при «Супер-добыче»
+                target |= {"jobStartTime": 0, "jobEndTime": self.trip}
         if action == "moveToStorage":
             ground.remove(target)
             row = next((x for x in self.stored if x["item"] == target["item"]), None)
