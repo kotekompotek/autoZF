@@ -1298,6 +1298,39 @@ def test_promo_code_is_tried_again_only_when_it_can_still_work(web, verdict, tim
     assert said and verdict.split("</b>")[0][3:] in said[-1]
 
 
+@pytest.mark.parametrize(("goal", "answer"), [
+    ("none", None), ("guests", None),
+    ("guests", {"status": 502, "body": ""}),  # обрыв: следующая проверка по расписанию, работа идёт
+    ("guests", {"status": 403, "body": ""}),  # запрет: полная остановка, как везде
+])  # fmt: skip
+def test_new_promo_code_is_noticed_during_the_pause(web, goal, answer):
+    """«Ходить в гости» ходит раз в сутки: ждать круга коду нельзя, запас у него мал."""
+    often = "settings.promoAuto ? MINUTE * 30"
+    assert SOURCE.count(often) == 1
+    browser = web(SOURCE.replace(often, "settings.promoAuto ? 4000"))
+    site = browser.site
+    page = browser.open(**{"autozf.settings": {"goal": goal, "promoAuto": True}} | QUIET)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    planned = state(page)["nextAt"]
+    if answer:
+        site.failing = lambda url, data: answer if url.endswith("/news") else None
+    site.articles = {24: ARTICLES[24]}
+    if answer and answer["status"] == 403:
+        wait_halt(page)
+        return
+    if answer:
+        wait_state(page, "s.log.some((x) => x.text.includes('новости не прочитаны'))")
+        site.failing = None
+    for _ in range(150):
+        if codes_sent(site):
+            break
+        page.wait_for_timeout(200)
+    assert codes_sent(site) == ["SORRY-1412"]
+    after = state(page)
+    assert after["cycles"] == 1 and after["nextAt"] == planned and after["active"]
+
+
 def test_promo_codes_wait_for_the_player_by_default(web):
     browser = web()
     browser.site.articles = ARTICLES

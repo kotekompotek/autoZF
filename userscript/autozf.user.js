@@ -3697,16 +3697,32 @@ const walk = guests().walk; // у кого не было мест или лим�
     return out;
   }
   async function readNews() {
-    if (!(settings.promo || settings.promoAuto) || Date.now() - newsAt < NEWS_EVERY()) return;
+    const who = user || store.get('user', ''); // в паузе игра может быть ещё не открыта
+    if (!who || !(settings.promo || settings.promoAuto) || Date.now() - newsAt < NEWS_EVERY()) return;
     newsAt = Date.now();
-    const all = await newsCodes(), used = store.get('promoDone.' + user, []).map(sameCode), live = all.filter((c) => !used.includes(sameCode(c.code)) && !(c.till && c.till <= Date.now()));
+    const all = await newsCodes(), used = store.get('promoDone.' + who, []).map(sameCode), live = all.filter((c) => !used.includes(sameCode(c.code)) && !(c.till && c.till <= Date.now()));
     const mine = live.length ? sameCode(flat((await page('/promo')).querySelector('main'))) : '', codes = live.filter((c) => !mine.includes(sameCode(c.code))); // «Мои промокоды»: что ввели раньше руками
-    const known = store.get('promo.' + user, []).map((c) => c.code);
+    const known = store.get('promo.' + who, []).map((c) => c.code);
     for (const c of codes) if (!known.includes(c.code) && !settings.promoAuto) say('в новостях новый промокод ' + c.code + ': кнопка на главной вкладке');
-    keep('promo', codes);
+    store.set('promo.' + who, codes);
     if (settings.promoAuto) for (const c of codes.sort((a, b) => (a.till || Infinity) - (b.till || Infinity))) { // сначала те, что кончаются раньше
       if (!alive()) return;
       say('промокод ' + c.code + (c.prize ? ' (' + c.prize + ')' : '') + ': ' + (await usePromo(c.code)));
+    }
+  }
+  // Пауза между кругами. Круг бывает раз в час, а у «Ходить в гости» раз в сутки, поэтому при автовводе новости смотрим и в паузе.
+  async function restBetween(ms) {
+    for (const end = Date.now() + ms; ;) {
+      const left = Math.max(0, end - Date.now()), part = settings.promoAuto && !shared.trouble ? Math.min(left, Math.max(1000, newsAt + NEWS_EVERY() + 1000 - Date.now())) : left, due = Date.now() + part;
+      await nap(part, 'loop');
+      if (!alive() || Date.now() < due - 500 || due >= end) return; // остановили, разбудили раньше или пауза вышла
+      try { await readNews(); } catch (e) {
+        if (e.kind === 'net') { say('новости не прочитаны: ' + e.message + onWhat(e) + ' Посмотрю в следующий раз', false, e.more); continue; }
+        const wait = trouble(e, true);
+        if (!alive()) return;
+        shared.nextAt = Date.now() + wait; publish();
+        return nap(wait, 'loop');
+      }
     }
   }
   async function usePromo(code) { // возвращает ответ сайта
@@ -4777,7 +4793,7 @@ const walk = guests().walk; // у кого не было мест или лим�
       shared.phase = ''; shared.nextAt = Date.now() + delay;
       publish();
       renew(); // новая версия уже стоит: самое время перейти на неё
-      await nap(delay, 'loop');
+      await restBetween(delay);
     }
     wake();
     await flow;
