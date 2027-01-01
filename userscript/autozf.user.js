@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         autoZF
 // @namespace    https://github.com/kotekompotek/autoZF
-// @version      1.44.1
+// @version      1.44.2
 // @description  Сам играет в «Зомби Ферму»: урожай, постройки, задания, гости. Кнопка autoZF на сайте игры.
 // @author       kotekompotek
 // @icon         https://zombiefarm.top/apple-touch-icon.png
@@ -22,7 +22,7 @@
 // При любом изменении файла поднимайте @version и VERSION: иначе Tampermonkey не обновит скрипт.
 (() => {
   'use strict';
-  const VERSION = '1.44.1';
+  const VERSION = '1.44.2';
   // Внутри страницы сайта скрипт не работает, только называет свою версию: так основная страница узнаёт про обновление, см. checkInstalled().
   if (window.top !== window.self) { document.documentElement.setAttribute('data-autozf-version', VERSION); return; }
   // Скрипт пришёл через загрузчик, autozf-loader.user.js: Tampermonkey проверяет новую версию при каждом открытии страницы сайта.
@@ -107,7 +107,7 @@
       ['bonus', 'Забирать ежедневный бонус', '', true],
       ['freeGifts', 'Раз в сутки дарить друзьям бесплатный подарок', 'Со склада ничего не уходит.', true],
       ['promo', 'Находить промокоды в новостях', 'Код появится на главной вкладке, активируете его вы одной кнопкой.', true],
-      ['promoAuto', 'Активировать их без вас', 'Сайт пишет, что коды для живых игроков, а не для ботов. Включайте, только если поддержка письменно разрешила это вашему аккаунту.', false, { danger: true }],
+      ['promoAuto', 'Активировать их без вас', 'Новости смотрит раз в полчаса при любой цели, каждый код вводит один раз, просроченные пропускает. Ускорители из кодов ложатся на склад, включаете их вы. Сайт пишет, что коды для живых игроков, а не для ботов. Включайте, только если поддержка письменно разрешила это вашему аккаунту.', false, { danger: true }],
       ['giftMsg', 'Подпись к подарку', 'Можно оставить пустой.', '', { max: 100 }],
     ]],
     ['В гостях у друзей', [
@@ -3669,20 +3669,61 @@ const walk = guests().walk; // у кого не было мест или лим�
   // Промокоды из новостей. Страница /promo просит, чтобы коды доставались живым игрокам, а не ботам, и запас у кода
   // ограничен. Поэтому обычно скрипт только находит код, а активирует его человек кнопкой на панели; сам он вводит
   // коды, если человек включил promoAuto, получив на это письменное разрешение поддержки.
+  // Берём только коды из новостей администрации: ни подбора, ни кодов от игроков. Каждый вводим один раз, просроченные и уже введённые пропускаем.
   let newsAt = 0;
-  async function readNews() {
-    if (!settings.promo || Date.now() - newsAt < 3 * 36e5) return;
-    newsAt = Date.now();
-    const text = (d) => ((d.querySelector('main') || d.body).textContent || '').replace(/\s+/g, ' ');
-    const news = text(await page('/news')), mine = text(await page('/promo')).toUpperCase(), used = store.get('promoDone.' + user, []), codes = [];
-    for (const m of news.matchAll(/промокод\s*:\s*([A-Z0-9][A-Z0-9-]{4,30}[A-Z0-9])(?![A-Z0-9-])(.{0,300})/gi)) {
-      const code = m[1].toUpperCase(), prize = /Награды?:\s*(.*?)\s*(?:Активировать|Промокод|Читать|$)/i.exec(m[2]);
-      if (!used.includes(code) && !mine.includes(code) && !codes.some((c) => c.code === code)) codes.push({ code, prize: prize ? prize[1] : '' });
+  const NEWS_EVERY = () => (settings.promoAuto ? MINUTE * 30 : 3 * 36e5); // запас у кода бывает на 100 активаций: кто вводит сам, смотрит чаще
+  const sameCode = (x) => x.toUpperCase().replace(/[^A-Z0-9]/g, ''); // сайт не различает большие буквы и дефисы
+  const POSTS = 20, flat = (d) => (d ? d.textContent || '' : '').replace(/\s+/g, ' ').trim();
+  function codesIn(text) { // [{ code, prize, till }]: «Промокод: X», «Промокод — X», «Промокод действует до 31.12.2026»
+    const out = [], till = (s) => { const m = /(?:действует|действителен|активен)\s+до\s+(\d{1,2})\.(\d{1,2})\.(\d{4})/i.exec(s); return m ? Date.UTC(+m[3], m[2] - 1, +m[1] + 1) - 3 * 36e5 : 0; }; // конец этого дня по Москве. «До 01.01.2027» сайт понял как «до наступления 1 января» (проверено 01.01.2027), но вдруг другой код иначе: одна попытка ничего не стоит
+    const found = [...text.matchAll(/промокод\s*[:—–-]\s*([A-Z0-9][A-Z0-9-]{3,30}[A-Z0-9])(?![A-Z0-9-])/gi)];
+    found.forEach((m, i) => {
+      const code = m[1].toUpperCase(), rest = text.slice(m.index + m[0].length, found[i + 1] ? found[i + 1].index : m.index + 1200), prize = /награды\s*:\s*(.*?)\s*(?:🔗|📌|📅|активировать|количество активаций|промокод|читать|$)/i.exec(rest);
+      if (/\d|-/.test(code) && !out.some((c) => c.code === code)) out.push({ code, prize: prize ? prize[1].slice(0, 300) : '', till: till(rest) });
+    });
+    return out;
+  }
+  async function newsCodes() { // в списке длинная новость обрезана, и срок кода остаётся за обрезом: такую открываем целиком, один раз
+    const list = await page('/news'), posts = [...list.querySelectorAll('article')].filter((a) => a.querySelector('a[href^="/news/"]')).slice(0, POSTS), was = store.get('newsRead', {}), read = {}, out = [];
+    if (!posts.length) return codesIn(flat(list.querySelector('main') || list.body));
+    for (const a of posts) {
+      const url = a.querySelector('a[href^="/news/"]').getAttribute('href'), text = flat(a);
+      if (!/^\/news\/\d+$/.test(url)) continue;
+      const same = was[url] && was[url].n === text.length; // новость могли поправить: тогда читаем заново
+      read[url] = same ? was[url] : { n: text.length, codes: /промокод/i.test(text) || a.querySelector('.news-more') ? codesIn(flat((await page(url)).querySelector('main'))) : [] };
+      for (const c of read[url].codes) if (!out.some((x) => x.code === c.code)) out.push(c);
     }
-    const known = store.get('promo.' + user, []).map((c) => c.code);
+    store.set('newsRead', read);
+    return out;
+  }
+  async function readNews() {
+    const who = user || store.get('user', ''); // в паузе игра может быть ещё не открыта
+    if (!who || !(settings.promo || settings.promoAuto) || Date.now() - newsAt < NEWS_EVERY()) return;
+    newsAt = Date.now();
+    const all = await newsCodes(), used = store.get('promoDone.' + who, []).map(sameCode), live = all.filter((c) => !used.includes(sameCode(c.code)) && !(c.till && c.till <= Date.now()));
+    const mine = live.length ? sameCode(flat((await page('/promo')).querySelector('main'))) : '', codes = live.filter((c) => !mine.includes(sameCode(c.code))); // «Мои промокоды»: что ввели раньше руками
+    const known = store.get('promo.' + who, []).map((c) => c.code);
     for (const c of codes) if (!known.includes(c.code) && !settings.promoAuto) say('в новостях новый промокод ' + c.code + ': кнопка на главной вкладке');
-    keep('promo', codes);
-    if (settings.promoAuto) for (const c of codes) say('промокод ' + c.code + ': ' + (await usePromo(c.code)));
+    store.set('promo.' + who, codes);
+    if (settings.promoAuto) for (const c of codes.sort((a, b) => (a.till || Infinity) - (b.till || Infinity))) { // сначала те, что кончаются раньше
+      if (!alive()) return;
+      say('промокод ' + c.code + (c.prize ? ' (' + c.prize + ')' : '') + ': ' + (await usePromo(c.code)));
+    }
+  }
+  // Пауза между кругами. Круг бывает раз в час, а у «Ходить в гости» раз в сутки, поэтому при автовводе новости смотрим и в паузе.
+  async function restBetween(ms) {
+    for (const end = Date.now() + ms; ;) {
+      const left = Math.max(0, end - Date.now()), part = settings.promoAuto && !shared.trouble ? Math.min(left, Math.max(1000, newsAt + NEWS_EVERY() + 1000 - Date.now())) : left, due = Date.now() + part;
+      await nap(part, 'loop');
+      if (!alive() || Date.now() < due - 500 || due >= end) return; // остановили, разбудили раньше или пауза вышла
+      try { await readNews(); } catch (e) {
+        if (e.kind === 'net') { say('новости не прочитаны: ' + e.message + onWhat(e) + ' Посмотрю в следующий раз', false, e.more); continue; }
+        const wait = trouble(e, true);
+        if (!alive()) return;
+        shared.nextAt = Date.now() + wait; publish();
+        return nap(wait, 'loop');
+      }
+    }
   }
   async function usePromo(code) { // возвращает ответ сайта
     const form = (await page('/promo')).querySelector('form[action="/promo"]');
@@ -3690,9 +3731,14 @@ const walk = guests().walk; // у кого не было мест или лим�
     const body = new URLSearchParams(new FormData(form));
     body.set('code', code);
     const d = new DOMParser().parseFromString(await (await request('/promo', { method: 'POST', body })).text(), 'text/html');
-    const who = store.get('user', ''), told = d.querySelector('[role=alert], [role=status], .flash, .alert, .notice, .error');
-    store.set('promoDone.' + who, [...store.get('promoDone.' + who, []), code].slice(-50));
-    store.set('promo.' + who, store.get('promo.' + who, []).filter((c) => c.code !== code));
+    const who = store.get('user', ''), told = d.querySelector('.promo-result, [role=alert], [role=status], .flash, .alert, .notice, .error');
+    // Почта не подтверждена или просят подождать: код ещё можно ввести. Остальные ответы окончательные: принят, истёк, разобрали, уже вводили. Больше трёх попыток не делаем.
+    const again = /почт|слишком част|позже/i.test(flat(told)), tries = store.get('promoTries.' + who, {}), n = (tries[code] || 0) + 1;
+    store.set('promoTries.' + who, { ...tries, [code]: n });
+    if (!again || n >= 3) {
+      store.set('promoDone.' + who, [...store.get('promoDone.' + who, []), code].slice(-50));
+      store.set('promo.' + who, store.get('promo.' + who, []).filter((c) => c.code !== code));
+    }
     const lines = told ? [...(told.querySelectorAll('*').length ? told.querySelectorAll('*') : [told])].filter((x) => !x.children.length).map((x) => x.textContent.replace(/\s+/g, ' ').trim()).filter((t) => t.length > 1) : [];
     return lines.length ? lines.map((t) => t.replace(/[.\s]+$/, '')).join('. ') : 'Код отправлен. Что ответил сайт, видно на странице «Промокод».';
   }
@@ -4465,7 +4511,8 @@ const walk = guests().walk; // у кого не было мест или лим�
     if (home) farmDetail();
     shareReport(); // первый отчёт не ждёт конца круга
     if (alive()) { doing('Встречает гостей'); await stage('guests', async () => { await hostGuests(); await answerKnocks(); }); }
-    if (alive() && (ordinary() || goal() === 'guests')) { doing('Читает Беседку, новости и обмены'); try { if (ordinary() || on('besedka')) await readBesedka(); if (ordinary()) { await readNews(); await readTrades(); } } catch (e) { if (e.kind !== 'net') throw e; say('Беседка, новости и обмены прочитаны не полностью: ' + e.message + onWhat(e) + ' Круг продолжаю', false, e.more); } } // без неё круг тоже полезен
+    if (alive() && (ordinary() || settings.promoAuto)) { doing('Читает новости'); try { await readNews(); } catch (e) { if (e.kind !== 'net') throw e; newsAt = 0; say('новости прочитаны не полностью: ' + e.message + onWhat(e) + ' Круг продолжаю', false, e.more); } } // коды ждут не цели, а игрока
+    if (alive() && (ordinary() || goal() === 'guests')) { doing('Читает Беседку и обмены'); try { if (ordinary() || on('besedka')) await readBesedka(); if (ordinary()) await readTrades(); } catch (e) { if (e.kind !== 'net') throw e; say('Беседка и обмены прочитаны не полностью: ' + e.message + onWhat(e) + ' Круг продолжаю', false, e.more); } } // без неё круг тоже полезен
     if (alive()) { doing('Раздаёт подарки'); await stage('gifts', wishGifts); }
     // «Ходить в гости»: один проход, только ивентовые постройки. Обычные ёлки в этой цели не нужны совсем.
     if (alive() && touring()) await stage('knocks', eventWalk);
@@ -4746,7 +4793,7 @@ const walk = guests().walk; // у кого не было мест или лим�
       shared.phase = ''; shared.nextAt = Date.now() + delay;
       publish();
       renew(); // новая версия уже стоит: самое время перейти на неё
-      await nap(delay, 'loop');
+      await restBetween(delay);
     }
     wake();
     await flow;

@@ -1233,6 +1233,115 @@ def test_promo_code_is_entered_only_when_allowed(web):
     assert [d["code"] for p, d in site.posts if p == "/promo"] == [["SORRY-1412"]]
 
 
+def codes_sent(site):
+    return [d["code"][0] for p, d in site.posts if p == "/promo"]
+
+
+def news_again(page, site):
+    """Открывает вкладку заново: бот продолжает сам и снова смотрит новости."""
+    before = site.paths.count("/news")
+    page.reload()
+    for _ in range(600):
+        if site.paths.count("/news") > before and state(page)["nextAt"]:
+            return
+        page.wait_for_timeout(200)
+    raise AssertionError("новости не прочитаны заново")
+
+
+LONG = "Дорогие фермеры! " + "Спасибо, что вы с нами. " * 12
+ARTICLES = {
+    26: LONG + "🎁 Промокод — ZOMBIE-5000 Вас ждут: Действует до 01.01.2099 Играть",
+    25: LONG
+    + "🎁 Промокод: ZOMBIE-100 Награды: - 5 зомбаксов; 📅 Промокод действует до 31.12.2020",
+    24: LONG + "🎟 Промокод: SORRY-1412 🔢 Количество активаций: 500 Награды: 🌱 Супер-урожай",
+    23: LONG + "🎁 Промокод: OLD-CODE Награды: 1 000 монет",
+    22: LONG + "В окне «Новое» есть кнопка «ПРОМОКОД». Код вводится тут же.",
+}
+
+
+@pytest.mark.parametrize("goal", ["none", "story", "clear", "crops", "guests"])
+def test_promo_codes_are_entered_once_and_expired_are_skipped(web, goal):
+    """Тире вместо двоеточия, срок за обрезом списка, уже введённый код: так бывает на сайте."""
+    browser = web()
+    site = browser.site
+    site.articles, site.entered = ARTICLES, "Вы уже активировали: OLD-CODE"
+    stored = {"autozf.settings": {"goal": goal, "promoAuto": True}} | QUIET
+    page = browser.open(**stored)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert codes_sent(site) == ["ZOMBIE-5000", "SORRY-1412"]  # первым тот, у которого есть срок
+    read = [p for p in site.paths if "/news/" in p]
+    assert len(read) == len(ARTICLES)
+    page.evaluate("localStorage.setItem('autozf.promoDone.1.103.777', '[]')")
+    site.entered = "OLD-CODE ZOMBIE-5000 SORRY-1412"
+    news_again(page, site)
+    assert len(codes_sent(site)) == 2
+    assert [p for p in site.paths if "/news/" in p] == read  # прочитанное второй раз не открываем
+
+
+@pytest.mark.parametrize(("verdict", "times"), [
+    ("<b>Срок промокода истёк</b><p>Этот код больше не действует.</p>", 1),  # ответ сайта 01.01.2027
+    ("<b>Подтвердите почту</b>", 3),
+])  # fmt: skip
+def test_promo_code_is_tried_again_only_when_it_can_still_work(web, verdict, times):
+    browser = web()
+    site = browser.site
+    site.articles = {24: ARTICLES[24]}
+    site.verdict = f'<div class="card promo-result promo-warn" role="status">{verdict}</div>'
+    page = browser.open(**{"autozf.settings": {"promoAuto": True}} | QUIET)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    for _ in range(3):
+        news_again(page, site)
+    assert codes_sent(site) == ["SORRY-1412"] * times
+    said = [line for line in log_of(page) if "промокод SORRY-1412 (" in line]
+    assert said and verdict.split("</b>")[0][3:] in said[-1]
+
+
+@pytest.mark.parametrize(("goal", "answer"), [
+    ("none", None), ("guests", None),
+    ("guests", {"status": 502, "body": ""}),  # обрыв: следующая проверка по расписанию, работа идёт
+    ("guests", {"status": 403, "body": ""}),  # запрет: полная остановка, как везде
+])  # fmt: skip
+def test_new_promo_code_is_noticed_during_the_pause(web, goal, answer):
+    """«Ходить в гости» ходит раз в сутки: ждать круга коду нельзя, запас у него мал."""
+    often = "settings.promoAuto ? MINUTE * 30"
+    assert SOURCE.count(often) == 1
+    browser = web(SOURCE.replace(often, "settings.promoAuto ? 4000"))
+    site = browser.site
+    page = browser.open(**{"autozf.settings": {"goal": goal, "promoAuto": True}} | QUIET)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    planned = state(page)["nextAt"]
+    if answer:
+        site.failing = lambda url, data: answer if url.endswith("/news") else None
+    site.articles = {24: ARTICLES[24]}
+    if answer and answer["status"] == 403:
+        wait_halt(page)
+        return
+    if answer:
+        wait_state(page, "s.log.some((x) => x.text.includes('новости не прочитаны'))")
+        site.failing = None
+    for _ in range(150):
+        if codes_sent(site):
+            break
+        page.wait_for_timeout(200)
+    assert codes_sent(site) == ["SORRY-1412"]
+    after = state(page)
+    assert after["cycles"] == 1 and after["nextAt"] == planned and after["active"]
+
+
+def test_promo_codes_wait_for_the_player_by_default(web):
+    browser = web()
+    browser.site.articles = ARTICLES
+    page = browser.open(**QUIET)
+    launch(page)
+    wait_state(page, "s.cycles === 1 && s.nextAt")
+    assert not codes_sent(browser.site)
+    shown = page.locator(".panel .promo").all_inner_texts()
+    assert len(shown) == 3 and not any("ZOMBIE-100" in text for text in shown)
+
+
 def test_error_note_goes_away_with_the_next_try(web):
     slow = "    const text = await (await request('/zombiesp/items'"
     assert SOURCE.count(slow) == 1
