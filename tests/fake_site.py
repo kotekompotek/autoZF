@@ -112,6 +112,7 @@ class FakeSite:
         self.guarded, self.opened = set(), set()  # у кого сторож; у кого открывали сундуки
         self.orchards, self.ripe, self.watered = set(), set(), []  # сады; созревшие; кого полили
         self.trip = 0
+        self.articles, self.entered, self.verdict = {}, "", ""
         self.fest, self.extra = {}, {}  # что ещё стоит у друга; добавка к состоянию игрока
         self.areas, self.islands, self.track_home_brains = (
             [],
@@ -197,6 +198,9 @@ class FakeSite:
                 lot := self.lots.pop(url.path.split("/")[2], None)
             ):
                 self.trade(*lot)
+            if url.path == "/promo" and self.verdict:  # ответ на код: та же страница с карточкой
+                body = self.html(url.path, "").replace("<form", self.verdict + "<form", 1)
+                return route.fulfill(content_type="text/html; charset=utf-8", body=body)
             return route.fulfill(content_type="text/html", body=self.refuse or SENT)
         headers = {"content-type": "text/html; charset=utf-8"}
         if self.csp:
@@ -246,8 +250,22 @@ class FakeSite:
             body = self.swaps
         elif path == "/news":
             body = f"<main>{self.news}</main>"
+            if self.articles:  # как на сайте: длинная новость в списке обрезана
+                body = (
+                    "<main>"
+                    + "".join(
+                        f'<article class="card news-full"><h2><a href="/news/{n}">Новость {n}</a></h2>'
+                        f'<div class="news-body"><p>{text[:120]}</p></div><p class="news-more">'
+                        f'<a href="/news/{n}">Читать полностью →</a></p></article>'
+                        for n, text in self.articles.items()
+                    )
+                    + "</main>"
+                )
+        elif path.startswith("/news/"):
+            body = f"<main><article>{self.articles[int(path[6:])]}</article></main>"
         elif path == "/promo":
-            body = '<main><form method="post" action="/promo"><input name="csrf" value="t">'
+            body = f"<main><p>{self.entered}</p>"
+            body += '<form method="post" action="/promo"><input name="csrf" value="t">'
             body += '<input name="code"><button>Ок</button></form></main>'
         elif path == "/players":
             newest = parse_qs(query).get("sort") == ["id-desc"]
